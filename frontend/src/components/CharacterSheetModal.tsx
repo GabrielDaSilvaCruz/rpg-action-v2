@@ -48,6 +48,10 @@ interface CharacterSheetModalProps {
     }
   ) => void;
   onRollDice: (die: number, modifier?: number) => void;
+  onStartAttackAim?: (
+    attackerId: string,
+    attack: { name: string; bonus: number; damage: string }
+  ) => void;
   onClose: () => void;
 }
 
@@ -67,6 +71,7 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
   users,
   onSaveSheet,
   onRollDice,
+  onStartAttackAim,
   onClose,
 }) => {
   const canView = canUserViewSheet(mini, role);
@@ -671,6 +676,23 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
                     placeholder="1d8+3 Cortante"
                     className="w-40 px-2.5 py-1.5 text-xs bg-[#161b24] border border-stone-700 rounded-lg text-stone-200 disabled:opacity-70"
                   />
+                  {onStartAttackAim && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onStartAttackAim(mini.id, {
+                          name: atk.name || 'Ataque',
+                          bonus: parseAttackBonus(atk.bonus),
+                          damage: atk.damage || '',
+                        })
+                      }
+                      title={`Direcionar ataque "${atk.name}" no tabuleiro em linha reta + rolar d20 ${atk.bonus}`}
+                      className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-rose-600/25 hover:bg-rose-500 hover:text-stone-950 border border-rose-500/50 rounded-lg text-rose-200 transition-colors cursor-pointer"
+                    >
+                      <Swords className="w-3.5 h-3.5" />
+                      <span>Atacar</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onRollDice(20, parseAttackBonus(atk.bonus))}

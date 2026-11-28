@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   AnnotationKind,
+  AttackEffectEvent,
   BASE_THICKNESS,
   DiceRollEvent,
   ELEVATION_STEP,
@@ -97,7 +98,7 @@ interface TabletopViewportProps {
   userName: string;
   userColor: string;
   isLobby: boolean;
-  toolMode: 'interact' | 'sculpt' | 'annotate' | 'measure';
+  toolMode: 'interact' | 'sculpt' | 'annotate' | 'measure' | 'attack';
   sculptBrush: SculptBrush;
   annotationBrush: AnnotationBrush;
   measureRule: MeasureRule;
@@ -106,6 +107,8 @@ interface TabletopViewportProps {
   selectedMiniId: string | null;
   selectedAnnotationId: string | null;
   followShoulderCamera?: boolean;
+  attackEffect?: AttackEffectEvent | null;
+  onTriggerAttack?: (attackerId: string, target: { targetId?: string; x: number; z: number }) => void;
   cameraCommand: { preset: CameraPreset; seq: number } | null;
   onSelectMini: (id: string | null) => void;
   onSelectAnnotation: (id: string | null) => void;
@@ -386,6 +389,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   selectedMiniId,
   selectedAnnotationId,
   followShoulderCamera = false,
+  attackEffect = null,
+  onTriggerAttack,
   cameraCommand,
   onSelectMini,
   onSelectAnnotation,
@@ -423,6 +428,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     selectedMiniId,
     selectedAnnotationId,
     followShoulderCamera,
+    onTriggerAttack,
     onSelectMini,
     onSelectAnnotation,
     onMoveMini,
@@ -454,6 +460,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     selectedMiniId,
     selectedAnnotationId,
     followShoulderCamera,
+    onTriggerAttack,
     onSelectMini,
     onSelectAnnotation,
     onMoveMini,
@@ -479,6 +486,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     syncRemoteRulers: (rulers: Record<string, RulerMeasurement> | undefined) => void;
     syncDiceRolls: (rolls: DiceRollEvent[], state: RoomState) => void;
     applyCameraPreset: (preset: CameraPreset) => void;
+    triggerAttackVisual: (effect: AttackEffectEvent) => void;
     syncBoardBounds: (cols: number, rows: number) => void;
     updateSelectionVisuals: (selectedId: string | null) => void;
     updateLayerVisuals: (layer: 'all' | 'characters' | 'props') => void;
@@ -690,13 +698,43 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     });
     const minisRoot = new THREE.Group();
     const annotationsRoot = new THREE.Group();
+    const attackEffectsRoot = new THREE.Group();
+    const attackAimGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, 0, 1),
+    ]);
+    const attackAimMat = new THREE.LineBasicMaterial({
+      color: 0xf43f5e,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const attackAimLine = new THREE.Line(attackAimGeo, attackAimMat);
+    attackAimLine.visible = false;
+    attackEffectsRoot.add(attackAimLine);
+    const activeAttacks: Array<{
+      group: THREE.Group;
+      start: THREE.Vector3;
+      end: THREE.Vector3;
+      beamMat: THREE.MeshBasicMaterial;
+      orb: THREE.Mesh;
+      orbMat: THREE.MeshBasicMaterial;
+      fireball: THREE.Mesh;
+      fireballMat: THREE.MeshBasicMaterial;
+      ring: THREE.Mesh;
+      ringMat: THREE.MeshBasicMaterial;
+      light: THREE.PointLight;
+      sparks: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; mat: THREE.MeshBasicMaterial }>;
+      age: number;
+      duration: number;
+      disposables: Array<{ dispose: () => void }>;
+    }> = [];
     const raycastFloorPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(initialCols, initialRows),
       new THREE.MeshBasicMaterial({ visible: false })
     );
     raycastFloorPlane.rotation.x = -Math.PI / 2;
     raycastFloorPlane.position.set((initialCols - 1) / 2, 0, (initialRows - 1) / 2);
-    scene.add(tilesRoot, collisionOverlayRoot, minisRoot, annotationsRoot, raycastFloorPlane);
+    scene.add(tilesRoot, collisionOverlayRoot, minisRoot, annotationsRoot, attackEffectsRoot, raycastFloorPlane);
 
     let boardCols = initialCols;
     let boardRows = initialRows;
@@ -1514,6 +1552,113 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       cameraTargetPos = new THREE.Vector3(mini.x + 3.8, surfY + 4.5, mini.z + 4.8);
     };
 
+    const triggerAttackVisual = (effect: AttackEffectEvent) => {
+      audioSynth.playAttackExplosion();
+      const rs = propsRef.current.roomState;
+      const fromY = getSurfaceYForCoord(rs, Math.round(effect.fromX), Math.round(effect.fromZ)) + 0.85;
+      const toY = getSurfaceYForCoord(rs, Math.round(effect.toX), Math.round(effect.toZ)) + 0.85;
+      const start = new THREE.Vector3(effect.fromX, fromY, effect.fromZ);
+      const end = new THREE.Vector3(effect.toX, toY, effect.toZ);
+      const dir = new THREE.Vector3().subVectors(end, start);
+      const dist = Math.max(0.1, dir.length());
+
+      const group = new THREE.Group();
+      const disposables: Array<{ dispose: () => void }> = [];
+
+      // Linha/raio brilhante do atacante até o inimigo
+      const beamGeo = new THREE.CylinderGeometry(0.055, 0.055, dist, 8);
+      const beamMat = new THREE.MeshBasicMaterial({
+        color: effect.color || '#f97316',
+        transparent: true,
+        opacity: 0.95,
+      });
+      const beam = new THREE.Mesh(beamGeo, beamMat);
+      beam.position.copy(start).add(end).multiplyScalar(0.5);
+      beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+      group.add(beam);
+      disposables.push(beamGeo, beamMat);
+
+      // Projétil energético que corre pela linha
+      const orbGeo = new THREE.SphereGeometry(0.18, 12, 12);
+      const orbMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 1 });
+      const orb = new THREE.Mesh(orbGeo, orbMat);
+      orb.position.copy(start);
+      group.add(orb);
+      disposables.push(orbGeo, orbMat);
+
+      // Esfera de explosão no alvo
+      const fbGeo = new THREE.SphereGeometry(0.32, 16, 16);
+      const fireballMat = new THREE.MeshBasicMaterial({
+        color: 0xf97316,
+        transparent: true,
+        opacity: 0,
+      });
+      const fireball = new THREE.Mesh(fbGeo, fireballMat);
+      fireball.position.copy(end);
+      fireball.scale.setScalar(0.1);
+      group.add(fireball);
+      disposables.push(fbGeo, fireballMat);
+
+      // Onda de choque (anel)
+      const ringGeo = new THREE.RingGeometry(0.22, 0.38, 24);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+      });
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(end.x, toY - 0.55, end.z);
+      ring.scale.setScalar(0.2);
+      group.add(ring);
+      disposables.push(ringGeo, ringMat);
+
+      // Flash de luz no impacto
+      const light = new THREE.PointLight(0xff7b00, 0, 8);
+      light.position.copy(end);
+      group.add(light);
+
+      // Faíscas da explosão
+      const sparkGeo = new THREE.SphereGeometry(0.065, 6, 6);
+      disposables.push(sparkGeo);
+      const sparks: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; mat: THREE.MeshBasicMaterial }> = [];
+      for (let i = 0; i < 10; i += 1) {
+        const mat = new THREE.MeshBasicMaterial({
+          color: i % 2 === 0 ? 0xfef08a : 0xef4444,
+          transparent: true,
+          opacity: 0,
+        });
+        disposables.push(mat);
+        const mesh = new THREE.Mesh(sparkGeo, mat);
+        mesh.position.copy(end);
+        const angle = (i / 10) * Math.PI * 2 + Math.random() * 0.4;
+        const speed = 2.2 + Math.random() * 2.4;
+        const vel = new THREE.Vector3(Math.cos(angle) * speed, 1.8 + Math.random() * 2.5, Math.sin(angle) * speed);
+        group.add(mesh);
+        sparks.push({ mesh, vel, mat });
+      }
+
+      attackEffectsRoot.add(group);
+      activeAttacks.push({
+        group,
+        start,
+        end,
+        beamMat,
+        orb,
+        orbMat,
+        fireball,
+        fireballMat,
+        ring,
+        ringMat,
+        light,
+        sparks,
+        age: 0,
+        duration: 0.95,
+        disposables,
+      });
+    };
+
     const applyCameraPreset = (preset: CameraPreset) => {
       if (preset === 'top') {
         cameraTargetPos = new THREE.Vector3(7.5, 23, 7.505);
@@ -1583,6 +1728,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       syncRemoteRulers,
       syncDiceRolls,
       applyCameraPreset,
+      triggerAttackVisual,
       syncBoardBounds,
       updateSelectionVisuals,
       updateLayerVisuals,
@@ -1812,12 +1958,35 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           ? 0xa855f7
           : mode === 'measure'
           ? 0x22d3ee
+          : mode === 'attack'
+          ? 0xf43f5e
           : selId
           ? 0x38bdf8
           : 0xfbbf24
       );
 
       pathLine.visible = false;
+      if (mode === 'attack' && rs) {
+        const attacker =
+          (selId && rs.miniatures[selId] && !rs.miniatures[selId].isPropOnly ? rs.miniatures[selId] : null) ||
+          Object.values(rs.miniatures).find(
+            (m) => !m.isPropOnly && !m.sheet?.isMonster && m.ownerName === propsRef.current.userName
+          ) ||
+          Object.values(rs.miniatures).find((m) => !m.isPropOnly && !m.sheet?.isMonster);
+        if (attacker) {
+          const fromY = getSurfaceYForCoord(rs, Math.round(attacker.x), Math.round(attacker.z)) + 0.85;
+          const toY = cell.y + 0.85;
+          const posAttr = attackAimGeo.attributes.position as THREE.BufferAttribute;
+          posAttr.setXYZ(0, attacker.x, fromY, attacker.z);
+          posAttr.setXYZ(1, cell.x, toY, cell.z);
+          posAttr.needsUpdate = true;
+          attackAimLine.visible = true;
+        } else {
+          attackAimLine.visible = false;
+        }
+      } else {
+        attackAimLine.visible = false;
+      }
       propsRef.current.onHoverInfo({ x: cell.x, z: cell.z, distanceCells: null });
     };
 
@@ -1976,6 +2145,66 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       updateMouseFromEvent(e);
       _raycaster.setFromCamera(_mouse, camera);
+
+      // -1. Modo ATACAR: clicar em um inimigo dispara linha de ataque + explosão
+      if (propsRef.current.toolMode === 'attack' && propsRef.current.onTriggerAttack && propsRef.current.roomState) {
+        const rs = propsRef.current.roomState;
+        const targetEntries = Array.from(miniEntries.entries()).filter(([id]) => {
+          const m = rs.miniatures[id];
+          return Boolean(m && !m.isPropOnly);
+        });
+        const hits = _raycaster.intersectObjects(
+          targetEntries.map(([, v]) => v.group),
+          true
+        );
+        let targetId: string | undefined;
+        for (const hit of hits) {
+          if (hit.object.userData?.isShadow || hit.object.userData?.isSelectionRing) continue;
+          let obj: THREE.Object3D | null = hit.object;
+          while (obj && !obj.userData?.miniId) obj = obj.parent;
+          if (obj?.userData?.miniId) {
+            targetId = obj.userData.miniId as string;
+            break;
+          }
+        }
+        const clickedCell = raycastGridCell();
+        if (!targetId && clickedCell) {
+          const matched = Object.values(rs.miniatures).find((m) => {
+            if (m.isPropOnly) return false;
+            const half = (m.footprint || 1) / 2;
+            return Math.abs(clickedCell.x - m.x) <= half && Math.abs(clickedCell.z - m.z) <= half;
+          });
+          if (matched) targetId = matched.id;
+        }
+        if (targetId || clickedCell) {
+          const curSel = propsRef.current.selectedMiniId;
+          let attackerId =
+            curSel && curSel !== targetId && rs.miniatures[curSel] && !rs.miniatures[curSel].isPropOnly
+              ? curSel
+              : null;
+          if (!attackerId) {
+            const curUser = propsRef.current.userName;
+            const minis = Object.values(rs.miniatures);
+            const owned = minis.find(
+              (m) => m.id !== targetId && !m.isPropOnly && !m.sheet?.isMonster && m.ownerName === curUser
+            );
+            const fallback = minis.find(
+              (m) => m.id !== targetId && !m.isPropOnly && !m.sheet?.isMonster
+            );
+            attackerId = owned?.id || fallback?.id || null;
+          }
+          if (attackerId) {
+            attackAimLine.visible = false;
+            const targetMini = targetId ? rs.miniatures[targetId] : undefined;
+            propsRef.current.onTriggerAttack(attackerId, {
+              targetId,
+              x: targetMini ? targetMini.x : clickedCell!.x,
+              z: targetMini ? targetMini.z : clickedCell!.z,
+            });
+          }
+        }
+        return;
+      }
 
       // 0. Se GM está no modo 'annotate', verifica clique em marcador ou posiciona nova anotação
       if (propsRef.current.toolMode === 'annotate' && propsRef.current.role === 'gm') {
@@ -2600,6 +2829,37 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
       });
 
+      // Animação de ataques (linha + projétil + explosão no alvo)
+      for (let i = activeAttacks.length - 1; i >= 0; i -= 1) {
+        const atk = activeAttacks[i];
+        atk.age += dt;
+        const travelDur = 0.14;
+        if (atk.age <= travelDur) {
+          const t = Math.min(1, atk.age / travelDur);
+          atk.orb.position.lerpVectors(atk.start, atk.end, t);
+          atk.beamMat.opacity = 0.95;
+        } else {
+          atk.orbMat.opacity = 0;
+          const impT = Math.min(1, (atk.age - travelDur) / (atk.duration - travelDur));
+          atk.beamMat.opacity = Math.max(0, 0.9 * (1 - impT * 1.4));
+          atk.fireball.scale.setScalar(0.3 + impT * 3.1);
+          atk.fireballMat.opacity = Math.max(0, (1 - impT) * 0.85);
+          atk.ring.scale.setScalar(0.4 + impT * 4.2);
+          atk.ringMat.opacity = Math.max(0, (1 - impT) * 0.9);
+          atk.light.intensity = Math.max(0, (1 - impT * 1.6) * 14);
+          for (const sp of atk.sparks) {
+            sp.mesh.position.addScaledVector(sp.vel, dt);
+            sp.vel.y -= 7.5 * dt;
+            sp.mat.opacity = Math.max(0, 1 - impT);
+          }
+        }
+        if (atk.age >= atk.duration) {
+          attackEffectsRoot.remove(atk.group);
+          atk.disposables.forEach((d) => d.dispose());
+          activeAttacks.splice(i, 1);
+        }
+      }
+
       // Physical 3D Dice Bounce & Settling Simulation
       const rsForDice = propsRef.current.roomState;
       for (let i = activeDice.length - 1; i >= 0; i--) {
@@ -2906,12 +3166,20 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     }
   }, [cameraCommand]);
 
+  const lastAttackIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (attackEffect && attackEffect.id !== lastAttackIdRef.current) {
+      lastAttackIdRef.current = attackEffect.id;
+      sceneSyncRef.current?.triggerAttackVisual(attackEffect);
+    }
+  }, [attackEffect]);
+
   return (
     <div className="relative w-full h-full">
       <div
         ref={mountRef}
         className={`w-full h-full ${
-          toolMode === 'measure' || ((toolMode === 'sculpt' || toolMode === 'annotate') && role === 'gm')
+          toolMode === 'measure' || toolMode === 'attack' || ((toolMode === 'sculpt' || toolMode === 'annotate') && role === 'gm')
             ? 'cursor-crosshair'
             : 'cursor-grab active:cursor-grabbing'
         }`}

@@ -8,6 +8,7 @@ import {
   signOutGoogleAccount,
 } from './services/firestoreSync';
 import {
+  AttackEffectEvent,
   BlockedMovementLogEntry,
   CharacterSheet,
   ClientMessage,
@@ -183,7 +184,14 @@ export default function App() {
   );
   const [connected, setConnected] = useState(false);
 
-  const [toolMode, setToolMode] = useState<'interact' | 'sculpt' | 'annotate' | 'measure'>('interact');
+  const [toolMode, setToolMode] = useState<'interact' | 'sculpt' | 'annotate' | 'measure' | 'attack'>('interact');
+  const [attackEffect, setAttackEffect] = useState<AttackEffectEvent | null>(null);
+  const [pendingAttack, setPendingAttack] = useState<{
+    attackerId: string;
+    name: string;
+    bonus: number;
+    damage: string;
+  } | null>(null);
   const [sculptBrush, setSculptBrush] = useState<SculptBrush>({
     terrain: 'stone',
     elevation: 0,
@@ -1102,6 +1110,14 @@ export default function App() {
             setSelectedAnnotationId((curr) => (curr === msg.payload.id ? null : curr));
             break;
 
+          case 'attack:triggered': {
+            const targetSceneId = msg.payload.sceneId || msg.payload.effect?.sceneId;
+            if (!targetSceneId || targetSceneId === viewSceneIdRef.current) {
+              setAttackEffect(msg.payload.effect);
+            }
+            break;
+          }
+
           case 'ruler:updated':
             setRoomState((prev) => {
               const nextRulers = { ...(prev.rulers || {}) };
@@ -1719,6 +1735,47 @@ export default function App() {
       });
     },
     [role, recordHistory, sendWs]
+  );
+
+  const handleTriggerAttack = useCallback(
+    (attackerId: string, target: { targetId?: string; x: number; z: number }) => {
+      const attacker = roomStateRef.current.miniatures?.[attackerId];
+      if (!attacker) return;
+      const targetMini = target.targetId ? roomStateRef.current.miniatures?.[target.targetId] : undefined;
+      if (targetMini && targetMini.id === attacker.id) return;
+      const toX = targetMini ? targetMini.x : target.x;
+      const toZ = targetMini ? targetMini.z : target.z;
+      const effect: AttackEffectEvent = {
+        id: `atk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        fromX: attacker.x,
+        fromZ: attacker.z,
+        toX,
+        toZ,
+        color: attacker.color || '#f97316',
+        attackerName: attacker.name,
+        targetName: targetMini?.name,
+        sceneId: viewSceneIdRef.current,
+        timestamp: Date.now(),
+      };
+      setAttackEffect(effect);
+      setToolMode('interact');
+      sendWs({ type: 'attack:trigger', payload: { effect, sceneId: viewSceneIdRef.current } });
+      if (pendingAttack && pendingAttack.attackerId === attackerId) {
+        sendWs({ type: 'dice:roll', payload: { die: 20, modifier: pendingAttack.bonus } });
+        setPendingAttack(null);
+      }
+    },
+    [pendingAttack, sendWs]
+  );
+
+  const handleStartAttackAim = useCallback(
+    (attackerId: string, attack: { name: string; bonus: number; damage: string }) => {
+      setSheetMiniId(null);
+      setSelectedMiniId(attackerId);
+      setPendingAttack({ attackerId, ...attack });
+      setToolMode('attack');
+    },
+    []
   );
 
   const handlePlaceAnnotation = useCallback(
@@ -2882,6 +2939,8 @@ export default function App() {
         selectedMiniId={selectedMiniId}
         selectedAnnotationId={selectedAnnotationId}
         followShoulderCamera={followShoulderCamera}
+        attackEffect={attackEffect}
+        onTriggerAttack={handleTriggerAttack}
         cameraCommand={cameraCommand}
         onSelectMini={setSelectedMiniId}
         onSelectAnnotation={setSelectedAnnotationId}
@@ -2915,6 +2974,24 @@ export default function App() {
         >
           {showCollisionAreas ? '👁 Ocultar blocos invisíveis' : '👁 Ver blocos invisíveis'}
         </button>
+      )}
+
+      {!inLobby && toolMode === 'attack' && (
+        <div className="fixed left-1/2 top-12 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border border-rose-500/70 bg-rose-950/90 px-3.5 py-1.5 text-xs font-semibold text-rose-100 shadow-lg">
+          <span>
+            ⚔️ {pendingAttack ? `Mirando: ${pendingAttack.name}` : 'Modo Ataque'} — clique no inimigo ou direção para disparar
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setPendingAttack(null);
+              setToolMode('interact');
+            }}
+            className="rounded-full bg-rose-800/80 px-2 py-0.5 text-[11px] text-white hover:bg-rose-700 cursor-pointer"
+          >
+            Cancelar
+          </button>
+        </div>
       )}
 
       {!inLobby && role === 'gm' && contextMenu && (
@@ -2954,6 +3031,7 @@ export default function App() {
             users={roomState.users}
             onSaveSheet={handleSaveSheet}
             onRollDice={handleRollDice}
+            onStartAttackAim={handleStartAttackAim}
             onClose={() => setSheetMiniId(null)}
           />
         )}

@@ -644,6 +644,22 @@ export class RoomsGateway implements OnGatewayConnection, OnGatewayDisconnect {
           break;
         }
 
+        case 'attack:trigger': {
+          if (msg.payload?.effect) {
+            const targetSceneId =
+              msg.payload.sceneId ||
+              msg.payload.effect.sceneId ||
+              session.user.currentSceneId ||
+              room.activeSceneId ||
+              'scene-default';
+            this.broadcast(room.roomId, {
+              type: 'attack:triggered',
+              payload: { effect: msg.payload.effect, sceneId: targetSceneId },
+            });
+          }
+          break;
+        }
+
         case 'dice:roll': {
           const die = Math.max(2, Math.min(100, Math.round(msg.payload?.die || 20)));
           const modifier = Math.round(msg.payload?.modifier || 0);

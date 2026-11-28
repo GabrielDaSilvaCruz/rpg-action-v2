@@ -127,7 +127,7 @@ interface TabletopHUDProps {
   onGoogleSignOut: () => void;
   onSaveCloud: () => void;
   onLoadCloud: () => void;
-  toolMode: 'interact' | 'sculpt' | 'annotate' | 'measure';
+  toolMode: 'interact' | 'sculpt' | 'annotate' | 'measure' | 'attack';
   sculptBrush: SculptBrush;
   showCollisionAreas: boolean;
   onPaintTile?: (cell: import('../types/vtt').TileCell) => void;
@@ -149,7 +149,7 @@ interface TabletopHUDProps {
   redoLabel?: string;
   onUndo: () => void;
   onRedo: () => void;
-  onSetToolMode: (mode: 'interact' | 'sculpt' | 'annotate' | 'measure') => void;
+  onSetToolMode: (mode: 'interact' | 'sculpt' | 'annotate' | 'measure' | 'attack') => void;
   onSetSculptBrush: (brush: SculptBrush) => void;
   onSetShowCollisionAreas: (show: boolean) => void;
   onSetAnnotationBrush: (brush: AnnotationBrush) => void;
@@ -2196,6 +2196,19 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                     >
                       <Ruler className="w-3.5 h-3.5" />
                       <span>Regua (M)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSetToolMode(toolMode === 'attack' ? 'interact' : 'attack')}
+                      title="Atacar inimigo: selecione seu personagem (opcional) e clique no alvo"
+                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        toolMode === 'attack'
+                          ? 'bg-rose-500 text-stone-950 font-semibold'
+                          : 'text-rose-300 hover:text-white'
+                      }`}
+                    >
+                      <Swords className="w-3.5 h-3.5" />
+                      <span>Atacar</span>
                     </button>
 
                     <span className="h-4 w-px bg-stone-800 mx-0.5" aria-hidden="true" />
@@ -4574,6 +4587,19 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       >
                         <Ruler className="w-3.5 h-3.5" />
                         <span>Regua (M)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onSetToolMode(toolMode === 'attack' ? 'interact' : 'attack')}
+                        title="Atacar inimigo: clique no alvo para disparar o ataque"
+                        className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                          toolMode === 'attack'
+                            ? 'bg-rose-500 text-stone-950 font-semibold'
+                            : 'text-rose-300 hover:text-white'
+                        }`}
+                      >
+                        <Swords className="w-3.5 h-3.5" />
+                        <span>Atacar</span>
                       </button>
                     </div>
 

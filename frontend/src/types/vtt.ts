@@ -163,6 +163,19 @@ export interface BlockedMovementLogEntry {
   targetZ: number;
 }
 
+export interface AttackEffectEvent {
+  id: string;
+  fromX: number;
+  fromZ: number;
+  toX: number;
+  toZ: number;
+  color?: string;
+  attackerName?: string;
+  targetName?: string;
+  sceneId?: string;
+  timestamp: number;
+}
+
 export type MapPresetId = 'crypt' | 'tavern' | 'arena' | 'blank' | 'dungeon-gate' | (string & {});
 
 export type AnnotationKind = 'marker' | 'circle' | 'square' | 'cone' | 'line' | 'portal';
@@ -390,6 +403,7 @@ export type ClientMessage =
   | { type: 'annotation:create'; payload: { annotation: MapAnnotation; sceneId?: string } }
   | { type: 'annotation:update'; payload: { id: string; patch: Partial<MapAnnotation>; sceneId?: string } }
   | { type: 'annotation:delete'; payload: { id: string; sceneId?: string } }
+  | { type: 'attack:trigger'; payload: { effect: AttackEffectEvent; sceneId?: string } }
   | {
       type: 'ruler:update';
       payload: {
@@ -454,6 +468,7 @@ export type ServerMessage =
   | { type: 'annotation:created'; payload: { annotation: MapAnnotation; sceneId?: string } }
   | { type: 'annotation:updated'; payload: { annotation: MapAnnotation; sceneId?: string } }
   | { type: 'annotation:deleted'; payload: { id: string; sceneId?: string } }
+  | { type: 'attack:triggered'; payload: { effect: AttackEffectEvent; sceneId?: string } }
   | { type: 'ruler:updated'; payload: { ruler: RulerMeasurement } }
   | { type: 'map:restored'; payload: any }
   | { type: 'room:preset_applied'; payload: any }
