@@ -2,18 +2,38 @@
  * Resolves HTTP API and WebSocket URLs between Frontend (Next.js) and Backend (NestJS).
  */
 function getConfiguredBackendOrigin(): string {
+  const nextUrl = typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_BACKEND_URL : undefined;
+  const windowUrl =
+    typeof window !== 'undefined'
+      ? (window as Window & { __BACKEND_URL__?: string }).__BACKEND_URL__
+      : undefined;
+  const configuredOrigin = (windowUrl || nextUrl || '').trim();
+
   if (typeof window !== 'undefined') {
-    // Quando acessando por ngrok, túnel externo ou proxy reverso (porta 8080):
-    // usa a mesma origem para HTTP e WSS relativo (evita bloqueios de CORS e SSL)
-    if (
-      (window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') ||
-      window.location.port === '8080'
-    ) {
+    const externalHost =
+      (window.location.hostname !== 'localhost' &&
+        window.location.hostname !== '127.0.0.1' &&
+        window.location.hostname !== '[::1]') ||
+      window.location.port === '8080';
+    if (externalHost) {
+      if (configuredOrigin) {
+        try {
+          const configuredHostname = new URL(configuredOrigin).hostname;
+          if (
+            configuredHostname !== 'localhost' &&
+            configuredHostname !== '127.0.0.1' &&
+            configuredHostname !== '[::1]'
+          ) {
+            return configuredOrigin.replace(/\/+$/, '');
+          }
+        } catch {
+          return configuredOrigin.replace(/\/+$/, '');
+        }
+      }
       return '';
     }
   }
-  const nextUrl = typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_BACKEND_URL : undefined;
-  const raw = (nextUrl || (typeof window !== 'undefined' && (window as any).__BACKEND_URL__) || 'http://localhost:3001').trim();
+  const raw = configuredOrigin || 'http://localhost:3001';
   return raw.replace(/\/+$/, '');
 }
 

@@ -1,0 +1,848 @@
+import React, { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { Bot, Copy, KeyRound, LogOut, Send, Settings2, ShieldAlert, X } from 'lucide-react';
+import { CURATED_3D_CATALOG } from '../utils/assetCatalog';
+import { AiScenarioPlan, extractScenarioPlan } from '../utils/aiScenario';
+import { Role, RoomState } from '../types/vtt';
+import { canUserViewSheet } from '../utils/sheetTemplates';
+import {
+  AiAccount,
+  AiChatMessage,
+  AiProviderId,
+  AiProviderSettings,
+  AiTaskId,
+  askAiAssistant,
+  deleteAiProviderSettings,
+  getAiProviderSettings,
+  loginAiAccount,
+  registerAiAccount,
+  saveAiProviderSettings,
+} from '../services/aiAssistant';
+
+interface AIAssistantDialogProps {
+  roomState: RoomState | null;
+  role: Role;
+  userName: string;
+  onClose: () => void;
+  onApplyScenario?: (plan: AiScenarioPlan, mode?: 'replace' | 'new') => void;
+}
+
+const SESSION_TOKEN_KEY = 'rpg-ai-session-token';
+
+const PROVIDERS: { id: AiProviderId; label: string; defaultModel: string }[] = [
+  { id: 'openai', label: 'OpenAI', defaultModel: 'gpt-4o-mini' },
+  { id: 'gemini', label: 'Google Gemini', defaultModel: 'gemini-2.5-flash' },
+  { id: 'anthropic', label: 'Anthropic Claude', defaultModel: 'claude-3-5-haiku-latest' },
+  { id: 'openai-compatible', label: 'Outro compatível com OpenAI', defaultModel: '' },
+];
+
+const FREE_PRESETS: { label: string; baseUrl: string; model: string; url: string }[] = [
+  {
+    label: 'Groq (grátis)',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    model: 'llama-3.3-70b-versatile',
+    url: 'https://console.groq.com/keys',
+  },
+  {
+    label: 'OpenRouter (modelos :free)',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    model: 'meta-llama/llama-3.3-70b-instruct:free',
+    url: 'https://openrouter.ai/keys',
+  },
+];
+
+const TASKS: { id: AiTaskId; label: string; hint: string }[] = [
+  {
+    id: 'session',
+    label: 'Planejar sessão',
+    hint: 'Peça uma aventura, cenas, desafios ou ganchos para a próxima sessão.',
+  },
+  {
+    id: 'scenario',
+    label: 'Criar cenário',
+    hint: 'Descreva o local, clima, objetivo e desafios que quer para o cenário.',
+  },
+  {
+    id: 'character-sheet',
+    label: 'Criar ficha',
+    hint: 'Descreva o personagem, nível e estilo. Revise regras e valores antes de salvar.',
+  },
+];
+
+function buildRoomContext(
+  roomState: RoomState | null,
+  role: Role,
+  userName: string
+): Record<string, unknown> {
+  if (!roomState) return {};
+
+  const allTiles = Object.values(roomState.tiles || {});
+  const terrainCounts: Record<string, number> = {};
+  const propCounts: Record<string, number> = {};
+  for (const tile of allTiles) {
+    terrainCounts[tile.terrain] = (terrainCounts[tile.terrain] || 0) + 1;
+    if (tile.prop !== 'none') propCounts[tile.prop] = (propCounts[tile.prop] || 0) + 1;
+  }
+
+  const miniatures = Object.values(roomState.miniatures || {})
+    .filter((mini) => role === 'gm' || !mini.sheet?.hiddenFromPlayers)
+    .slice(0, 60)
+    .map((mini) => ({
+      name: mini.name,
+      type: mini.isPropOnly ? 'scenery' : mini.sheet?.isMonster ? 'monster' : 'character',
+      x: mini.x,
+      z: mini.z,
+      footprint: mini.footprint,
+      hp: mini.hp,
+      maxHp: mini.maxHp,
+      sheet:
+        mini.sheet && canUserViewSheet(mini, role)
+          ? {
+              raceOrType: mini.sheet.raceOrType,
+              classOrRole: mini.sheet.classOrRole,
+              levelOrCr: mini.sheet.levelOrCr,
+              ac: mini.sheet.ac,
+              speed: mini.sheet.speed,
+              stats: mini.sheet.stats,
+              attacks: mini.sheet.attacks,
+              abilities: mini.sheet.abilities,
+              equipment: mini.sheet.equipment,
+            }
+          : undefined,
+    }));
+
+  const annotations = Object.values(roomState.annotations || {})
+    .filter((annotation) => role === 'gm' || !annotation.gmOnly)
+    .slice(0, 80)
+    .map((annotation) => ({
+      kind: annotation.kind,
+      x: annotation.x,
+      z: annotation.z,
+      radius: annotation.radius,
+      label: annotation.label,
+    }));
+
+  const letters: Record<string, string> = {
+    void: '.', stone: 's', grass: 'g', wood: 'w', cobble: 'c', water: '~', lava: 'L',
+  };
+  const terrainGrid: string[] = [];
+  const elevationGrid: string[] = [];
+  for (let z = 0; z < roomState.rows; z += 1) {
+    let tRow = '';
+    let eRow = '';
+    for (let x = 0; x < roomState.cols; x += 1) {
+      const tile = roomState.tiles?.[`${x},${z}`];
+      tRow += tile ? letters[tile.terrain] || '?' : '.';
+      eRow += tile && tile.terrain !== 'void' ? String(tile.elevation) : '0';
+    }
+    terrainGrid.push(tRow);
+    elevationGrid.push(eRow);
+  }
+  const tileProps = allTiles
+    .filter((tile) => tile.prop !== 'none')
+    .slice(0, 250)
+    .map((tile) => [tile.x, tile.z, tile.prop, tile.propRotation]);
+  const collisionBlocks = allTiles
+    .filter((tile) => tile.collision === true)
+    .slice(0, 300)
+    .map((tile) => [tile.x, tile.z]);
+  const sceneObjects = Object.values(roomState.miniatures || {})
+    .filter((mini) => mini.isPropOnly)
+    .slice(0, 120)
+    .map((mini) => ({
+      asset: (mini.assetId || '').replace(/^cat:/, '') || mini.name,
+      x: mini.x,
+      z: mini.z,
+    }));
+
+  return {
+    boardSummary: `Tabuleiro atual: ${roomState.cols} colunas (x de 0 a ${roomState.cols - 1}) x ${roomState.rows} linhas (z de 0 a ${roomState.rows - 1}). Use toda a área quando pedido.`,
+    board: {
+      cols: roomState.cols,
+      rows: roomState.rows,
+      maxX: roomState.cols - 1,
+      maxZ: roomState.rows - 1,
+      presetName: roomState.presetName,
+    },
+    sceneName: roomState.activeSceneId
+      ? roomState.scenes?.[roomState.activeSceneId]?.name
+      : undefined,
+    existingScenes: Object.values(roomState.scenes || {})
+      .slice(0, 30)
+      .map((scene) => scene.name),
+    terrainLegend: '. vazio, s pedra, g grama, w madeira, c ladrilho/calçamento, ~ água, L lava; linhas = z, colunas = x',
+    terrainGrid,
+    elevationGrid,
+    tileProps,
+    collisionBlocks,
+    sceneObjects,
+    objectCatalog: CURATED_3D_CATALOG.map((item) => ({
+      id: item.id,
+      name: item.name,
+      category: item.category,
+      prop: item.isPropOnly,
+      size: item.footprint,
+    })),
+    roomId: roomState.roomId,
+    portals: annotations.filter((annotation) => annotation.kind === 'portal'),
+    terrainCounts,
+    propCounts,
+    miniatures,
+    annotations,
+    requestingUser: role === 'gm' ? 'Mestre' : userName,
+  };
+}
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Ocorreu um erro inesperado.';
+}
+
+export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
+  roomState,
+  role,
+  userName,
+  onClose,
+  onApplyScenario,
+}) => {
+  const [token, setToken] = useState(() =>
+    typeof window === 'undefined' ? '' : window.sessionStorage.getItem(SESSION_TOKEN_KEY) || ''
+  );
+  const [account, setAccount] = useState<AiAccount | null>(null);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [settings, setSettings] = useState<AiProviderSettings[]>([]);
+  const [provider, setProvider] = useState<AiProviderId>('openai');
+  const [model, setModel] = useState(PROVIDERS[0].defaultModel);
+  const [apiKey, setApiKey] = useState('');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [task, setTask] = useState<AiTaskId>('session');
+  const [messages, setMessages] = useState<AiChatMessage[]>([]);
+  const [input, setInput] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadingSettings, setLoadingSettings] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [copyState, setCopyState] = useState<string | null>(null);
+  const messageListRef = useRef<HTMLDivElement | null>(null);
+
+  const configuredProviders = useMemo(
+    () => new Set(settings.map((setting) => setting.provider)),
+    [settings]
+  );
+  const selectedProviderSettings = settings.find((setting) => setting.provider === provider);
+  const currentTask = TASKS.find((item) => item.id === task) || TASKS[0];
+
+  useEffect(() => {
+    const element = messageListRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [messages, loading]);
+
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    setLoadingSettings(true);
+    getAiProviderSettings(token)
+      .then((loaded) => {
+        if (!active) return;
+        setSettings(loaded);
+        if (loaded.length === 0) setSettingsOpen(true);
+        else if (!loaded.some((item) => item.provider === provider)) setProvider(loaded[0].provider);
+      })
+      .catch((loadError: unknown) => {
+        if (!active) return;
+        if (getErrorMessage(loadError).includes('sessão expirou')) {
+          window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
+          setToken('');
+          setSettings([]);
+        }
+        setError(getErrorMessage(loadError));
+      })
+      .finally(() => {
+        if (active) setLoadingSettings(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  useEffect(() => {
+    setModel(selectedProviderSettings?.model || PROVIDERS.find((item) => item.id === provider)?.defaultModel || '');
+    setBaseUrl(selectedProviderSettings?.baseUrl || '');
+    setApiKey('');
+  }, [provider, selectedProviderSettings?.model, selectedProviderSettings?.baseUrl]);
+
+  const submitAccount = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    setNotice(null);
+    setLoading(true);
+    try {
+      const result =
+        authMode === 'register'
+          ? await registerAiAccount(name.trim(), email.trim(), password)
+          : await loginAiAccount(email.trim(), password);
+      window.sessionStorage.setItem(SESSION_TOKEN_KEY, result.token);
+      setToken(result.token);
+      setAccount(result.user);
+      setPassword('');
+      setNotice('Conta conectada. Configure uma chave de IA para começar.');
+      setSettingsOpen(true);
+    } catch (authError: unknown) {
+      setError(getErrorMessage(authError));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const signOut = () => {
+    window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
+    setToken('');
+    setAccount(null);
+    setSettings([]);
+    setMessages([]);
+    setApiKey('');
+    setNotice(null);
+    setError(null);
+  };
+
+  const saveProvider = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!token) return;
+    setError(null);
+    setNotice(null);
+    setLoading(true);
+    try {
+      const saved = await saveAiProviderSettings(token, {
+        provider,
+        model: model.trim(),
+        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+        ...(provider === 'openai-compatible' ? { baseUrl: baseUrl.trim() } : {}),
+      });
+      setSettings((current) => [
+        ...current.filter((setting) => setting.provider !== saved.provider),
+        saved,
+      ]);
+      setApiKey('');
+      setNotice(`${PROVIDERS.find((item) => item.id === provider)?.label || provider} configurado.`);
+    } catch (saveError: unknown) {
+      setError(getErrorMessage(saveError));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const removeProvider = async () => {
+    if (!token || !selectedProviderSettings) return;
+    setError(null);
+    setNotice(null);
+    setLoading(true);
+    try {
+      await deleteAiProviderSettings(token, provider);
+      setSettings((current) => current.filter((setting) => setting.provider !== provider));
+      setApiKey('');
+      setNotice('Configuração removida do servidor.');
+    } catch (removeError: unknown) {
+      setError(getErrorMessage(removeError));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const sendMessage = async (event: FormEvent) => {
+    event.preventDefault();
+    const prompt = input.trim();
+    if (!token || !prompt || loading) return;
+    if (!configuredProviders.has(provider)) {
+      setError('Configure a chave do provedor selecionado antes de enviar mensagens.');
+      setSettingsOpen(true);
+      return;
+    }
+
+    const nextMessages: AiChatMessage[] = [
+      ...messages,
+      { role: 'user', content: prompt },
+    ].slice(-12);
+    setMessages(nextMessages);
+    setInput('');
+    setError(null);
+    setNotice(null);
+    setLoading(true);
+    try {
+      const result = await askAiAssistant(token, {
+        provider,
+        task,
+        messages: nextMessages,
+        context: buildRoomContext(roomState, role, userName),
+      });
+      setMessages((current) => [...current, { role: 'assistant', content: result.content }].slice(-30));
+    } catch (chatError: unknown) {
+      setInput(prompt);
+      setError(getErrorMessage(chatError));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const copyMessage = async (messageId: string, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopyState(messageId);
+      window.setTimeout(() => setCopyState(null), 1500);
+    } catch {
+      setError('Não foi possível copiar. Selecione e copie o texto manualmente.');
+    }
+  };
+
+  const configuredProviderLabel =
+    PROVIDERS.find((item) => item.id === provider)?.label || provider;
+
+  return (
+    <div className="pointer-events-none fixed bottom-3 right-3 top-14 z-[80] flex w-[min(420px,calc(100vw-1.5rem))] items-stretch">
+      <section
+        role="dialog"
+        aria-labelledby="ai-assistant-title"
+        className="pointer-events-auto flex w-full flex-col overflow-hidden rounded-2xl border border-stone-700 bg-[#11151d] text-stone-100 shadow-2xl"
+      >
+        <header className="flex items-center justify-between border-b border-stone-800 px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <Bot className="h-5 w-5 text-amber-300" />
+            <div>
+              <h2 id="ai-assistant-title" className="text-sm font-bold">
+                Assistente de RPG com IA
+              </h2>
+              <p className="text-[11px] text-stone-400">
+                Sessões, cenários e fichas
+                {roomState ? ` · Mapa ${roomState.cols}×${roomState.rows}` : ''}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white"
+            aria-label="Fechar assistente de IA"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </header>
+
+        {!token ? (
+          <form onSubmit={submitAccount} className="space-y-3 overflow-y-auto p-4">
+            <p className="text-xs leading-relaxed text-stone-300">
+              Crie ou entre na sua conta do RPG Ação para guardar suas chaves de IA criptografadas
+              no servidor. A chave não é armazenada no navegador.
+            </p>
+            {authMode === 'register' && (
+              <label className="block text-xs text-stone-300">
+                Nome
+                <input
+                  required
+                  maxLength={100}
+                  autoComplete="name"
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-3 py-2 text-sm text-white"
+                />
+              </label>
+            )}
+            <label className="block text-xs text-stone-300">
+              E-mail
+              <input
+                required
+                type="email"
+                autoComplete="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-3 py-2 text-sm text-white"
+              />
+            </label>
+            <label className="block text-xs text-stone-300">
+              Senha
+              <input
+                required
+                type="password"
+                minLength={6}
+                autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-3 py-2 text-sm text-white"
+              />
+            </label>
+            {error && <p className="text-xs text-rose-300">{error}</p>}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode(authMode === 'login' ? 'register' : 'login');
+                  setError(null);
+                }}
+                className="text-xs text-sky-300 hover:text-sky-200"
+              >
+                {authMode === 'login' ? 'Criar uma conta' : 'Já tenho uma conta'}
+              </button>
+              <button
+                type="submit"
+                disabled={loading}
+                className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-stone-950 hover:bg-amber-400 disabled:opacity-50"
+              >
+                {loading ? 'Aguarde...' : authMode === 'login' ? 'Entrar' : 'Criar conta'}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 px-4 py-2">
+              <span className="text-xs text-stone-400">
+                Conta: <strong className="text-stone-200">{account?.email || 'conectada'}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={signOut}
+                className="flex items-center gap-1 text-[11px] text-stone-400 hover:text-rose-300"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sair
+              </button>
+            </div>
+
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+              <div className="border-b border-stone-800 p-3">
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen((open) => !open)}
+                  className="flex w-full items-center justify-between rounded-lg px-1 py-1 text-left text-xs font-semibold text-amber-200"
+                  aria-expanded={settingsOpen}
+                >
+                  <span className="flex items-center gap-2">
+                    <Settings2 className="h-4 w-4" />
+                    Provedores e chaves
+                    {settings.length > 0 && (
+                      <span className="rounded-full bg-emerald-950 px-2 py-0.5 text-[10px] text-emerald-300">
+                        {settings.length} configurado(s)
+                      </span>
+                    )}
+                  </span>
+                  <span>{settingsOpen ? '−' : '+'}</span>
+                </button>
+
+                {settingsOpen && (
+                  <form onSubmit={saveProvider} className="mt-3 grid gap-2.5 grid-cols-1">
+                    <label className="block text-xs text-stone-300">
+                      Provedor
+                      <select
+                        value={provider}
+                        onChange={(event) => setProvider(event.target.value as AiProviderId)}
+                        className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-2.5 py-2 text-sm text-white"
+                      >
+                        {PROVIDERS.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block text-xs text-stone-300">
+                      Modelo
+                      <input
+                        required
+                        maxLength={120}
+                        value={model}
+                        onChange={(event) => setModel(event.target.value)}
+                        placeholder="Nome do modelo fornecido pela IA"
+                        className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-3 py-2 text-sm text-white"
+                      />
+                    </label>
+                    {provider === 'openai-compatible' && (
+                      <label className="block text-xs text-stone-300 md:col-span-2">
+                        URL HTTPS base do provedor
+                        <input
+                          required
+                          type="url"
+                          maxLength={500}
+                          value={baseUrl}
+                          onChange={(event) => setBaseUrl(event.target.value)}
+                          placeholder="https://seu-provedor.example/v1"
+                          className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-3 py-2 text-sm text-white"
+                        />
+                      </label>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-stone-400 md:col-span-2">
+                      <span>Testar API gratuita:</span>
+                      {FREE_PRESETS.map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => {
+                            setProvider('openai-compatible');
+                            window.setTimeout(() => {
+                              setModel(preset.model);
+                              setBaseUrl(preset.baseUrl);
+                            }, 0);
+                          }}
+                          className="rounded-full border border-emerald-500/40 px-2.5 py-1 text-emerald-300 hover:bg-emerald-950/40"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                      {provider === 'openai-compatible' &&
+                        FREE_PRESETS.filter((preset) => preset.baseUrl === baseUrl).map((preset) => (
+                          <a
+                            key={preset.url}
+                            href={preset.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-sky-300 underline"
+                          >
+                            Obter chave grátis
+                          </a>
+                        ))}
+                    </div>
+                    <label className="block text-xs text-stone-300 md:col-span-2">
+                      Chave da API
+                      <input
+                        type="password"
+                        autoComplete="new-password"
+                        required={!selectedProviderSettings}
+                        value={apiKey}
+                        onChange={(event) => setApiKey(event.target.value)}
+                        placeholder={
+                          selectedProviderSettings
+                            ? 'Configurada; deixe vazio para manter ou informe uma nova'
+                            : 'Cole a chave de API do provedor'
+                        }
+                        className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-3 py-2 text-sm text-white"
+                      />
+                    </label>
+                    <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-stone-500 md:col-span-2">
+                      <KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                      Chaves são criptografadas no backend. Use o app em HTTPS; nunca compartilhe
+                      sua chave no chat.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 md:col-span-2">
+                      <button
+                        type="submit"
+                        disabled={loading || loadingSettings || !model.trim()}
+                        className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                      >
+                        {loading ? 'Salvando...' : 'Salvar configuração'}
+                      </button>
+                      {selectedProviderSettings && (
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={removeProvider}
+                          className="rounded-lg border border-rose-500/40 px-3 py-2 text-xs text-rose-300 hover:bg-rose-950/40 disabled:opacity-50"
+                        >
+                          Remover provedor
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              <div className="flex min-h-0 flex-1 flex-col p-3">
+                <div className="mb-2 flex flex-wrap items-end gap-2">
+                  <label className="min-w-40 flex-1 text-xs text-stone-300">
+                    Tipo de ajuda
+                    <select
+                      value={task}
+                      onChange={(event) => {
+                        setTask(event.target.value as AiTaskId);
+                        setMessages([]);
+                      }}
+                      className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-2.5 py-2 text-sm text-white"
+                    >
+                      {TASKS.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="min-w-40 flex-1 text-xs text-stone-300">
+                    Provedor ativo
+                    <select
+                      value={provider}
+                      onChange={(event) => setProvider(event.target.value as AiProviderId)}
+                      className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-2.5 py-2 text-sm text-white"
+                    >
+                      {PROVIDERS.map((item) => (
+                        <option
+                          key={item.id}
+                          value={item.id}
+                          disabled={!configuredProviders.has(item.id)}
+                        >
+                          {item.label}
+                          {configuredProviders.has(item.id) ? '' : ' (configure acima)'}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <p className="w-full text-[11px] text-stone-500">{currentTask.hint}</p>
+                </div>
+
+                <div
+                  ref={messageListRef}
+                  role="log"
+                  aria-label="Conversa com o assistente de RPG"
+                  className="min-h-36 flex-1 space-y-2 overflow-y-auto rounded-xl border border-stone-800 bg-[#090c11] p-3"
+                >
+                  {messages.length === 0 ? (
+                    <div className="flex h-full min-h-28 flex-col items-center justify-center gap-2 text-center text-xs text-stone-500">
+                      <Bot className="h-7 w-7 text-stone-600" />
+                      <p>
+                        {configuredProviders.has(provider)
+                          ? 'Faça uma pergunta para começar.'
+                          : 'Configure um provedor para iniciar a conversa.'}
+                      </p>
+                    </div>
+                  ) : (
+                    messages.map((message, index) => (
+                      <article
+                        key={`${index}-${message.role}`}
+                        className={`rounded-xl border p-2.5 ${
+                          message.role === 'user'
+                            ? 'ml-8 border-sky-500/20 bg-sky-950/20'
+                            : 'mr-4 border-stone-700 bg-[#151a23]'
+                        }`}
+                      >
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-semibold uppercase tracking-wide text-stone-500">
+                            {message.role === 'user' ? 'Você' : configuredProviderLabel}
+                          </span>
+                          {message.role === 'assistant' && (
+                            <button
+                              type="button"
+                              onClick={() => copyMessage(`${index}`, message.content)}
+                              title="Copiar resposta"
+                              className="flex items-center gap-1 text-[10px] text-stone-500 hover:text-amber-300"
+                            >
+                              <Copy className="h-3 w-3" />
+                              {copyState === `${index}` ? 'Copiado' : 'Copiar'}
+                            </button>
+                          )}
+                        </div>
+                        <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-stone-200">
+                          {message.content}
+                        </p>
+                        {message.role === 'assistant' && role === 'gm' && onApplyScenario && (() => {
+                          const plan = extractScenarioPlan(message.content);
+                          if (!plan) return null;
+                          const isPartialEdit = plan.clear === false;
+                          return (
+                            <div className="mt-2 flex flex-wrap gap-2">
+                              {isPartialEdit ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onApplyScenario(plan, 'replace');
+                                      setNotice(`Alterações "${plan.name || 'IA'}" aplicadas ao mapa atual.`);
+                                    }}
+                                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                                  >
+                                    ✨ Aplicar alterações no mapa
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onApplyScenario(plan, 'new');
+                                      setNotice(`Novo cenário "${plan.name || 'IA'}" criado e aberto.`);
+                                    }}
+                                    className="rounded-lg border border-stone-600 px-3 py-1.5 text-xs font-semibold text-stone-200 hover:bg-stone-800"
+                                  >
+                                    Criar como novo cenário
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onApplyScenario(plan, 'new');
+                                      setNotice(`Novo cenário "${plan.name || 'IA'}" criado e aberto.`);
+                                    }}
+                                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                                  >
+                                    ✨ Criar como novo cenário
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (
+                                        !window.confirm(
+                                          'Isso substitui o mapa atual (dá para desfazer com Ctrl+Z). Continuar?'
+                                        )
+                                      ) {
+                                        return;
+                                      }
+                                      onApplyScenario(plan, 'replace');
+                                      setNotice(`Cenário "${plan.name || 'IA'}" aplicado ao mapa atual.`);
+                                    }}
+                                    className="rounded-lg border border-amber-500/60 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-950/40"
+                                  >
+                                    Substituir mapa atual
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </article>
+                    ))
+                  )}
+                  {loading && token && (
+                    <p className="px-2 py-1 text-xs text-amber-200" aria-live="polite">
+                      A IA está preparando uma resposta...
+                    </p>
+                  )}
+                </div>
+
+                <p className="mt-2 flex items-start gap-1.5 text-[10px] leading-relaxed text-amber-200/70">
+                  <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  Ao gerar, o resumo do mapa atual, objetos visíveis e fichas permitidas para seu
+                  papel será enviado ao provedor selecionado.
+                </p>
+                <form onSubmit={sendMessage} className="mt-2 flex items-end gap-2">
+                  <textarea
+                    value={input}
+                    onChange={(event) => setInput(event.target.value)}
+                    maxLength={6000}
+                    rows={2}
+                    placeholder="Escreva sua ideia ou peça para a IA continuar..."
+                    className="min-h-12 flex-1 resize-y rounded-xl border border-stone-700 bg-[#090c11] px-3 py-2 text-xs text-white placeholder:text-stone-600"
+                    aria-label="Mensagem para o assistente de IA"
+                  />
+                  <button
+                    type="submit"
+                    disabled={loading || !input.trim() || !configuredProviders.has(provider)}
+                    className="flex h-11 items-center gap-1.5 rounded-xl bg-amber-500 px-3 text-xs font-bold text-stone-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    Enviar
+                  </button>
+                </form>
+              </div>
+            </div>
+          </>
+        )}
+
+        {(error || notice) && (
+          <div
+            role={error ? 'alert' : 'status'}
+            className={`border-t px-4 py-2 text-xs ${
+              error
+                ? 'border-rose-500/30 bg-rose-950/20 text-rose-200'
+                : 'border-emerald-500/30 bg-emerald-950/20 text-emerald-200'
+            }`}
+          >
+            {error || notice}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};

@@ -76,3 +76,42 @@ docker compose up --build
    npm install
    npm run dev
    ```
+
+## Assistente de IA
+
+O assistente aparece no botão **IA** da mesa. Para usá-lo, crie uma conta no próprio
+assistente e configure uma chave de OpenAI, Gemini, Anthropic ou de um serviço
+compatível com a API da OpenAI. As chaves são criptografadas no backend e nunca são
+devolvidas à interface.
+
+Configure `JWT_SECRET` e `AI_CREDENTIAL_ENCRYPTION_KEY` em `backend/.env`. O Docker
+Compose monta essa pasta como diretório do backend, e a aplicação carrega as variáveis
+desse arquivo. Gere valores aleatórios separados com `openssl rand -hex 32` e não os
+envie ao Git nem a chats/suporte.
+
+- `JWT_SECRET`: segredo forte usado para assinar os tokens das contas.
+- `AI_CREDENTIAL_ENCRYPTION_KEY`: chave hexadecimal de 32 bytes usada para criptografar
+  as chaves dos provedores. Mantenha o mesmo valor entre reinicializações. Se for
+  perdida ou alterada, as credenciais já armazenadas não poderão ser descriptografadas.
+
+Para instalações existentes, aplique a alteração do schema e gere novamente o cliente
+Prisma antes de iniciar o backend:
+
+```bash
+cd backend
+npx prisma db push
+npx prisma generate
+```
+
+O assistente envia o contexto visível da sala junto com a solicitação, sem incluir
+anotações exclusivas do Mestre nem fichas ocultas para jogadores. As respostas são
+geradas como texto para copiar; elas não alteram automaticamente o tabuleiro ou as
+fichas.
+
+## Colisões do Mestre
+
+Na aba **Mapa**, **Ver colisões** mostra as áreas bloqueadas de casas e objetos 3D como
+volumes translúcidos, apenas para o Mestre. **Apagar colisão** ativa uma borracha que
+remove somente a colisão da casa pintada. Ao selecionar um objeto 3D, os controles
+**Área de colisão X/Z** ajustam largura e profundidade independentemente do tamanho
+visual; a rotação do objeto também é considerada.

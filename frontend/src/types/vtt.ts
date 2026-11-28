@@ -126,6 +126,8 @@ export interface MiniatureData {
   ownerUid?: string;
   isPropOnly?: boolean;
   collision?: boolean | null;
+  collisionWidth?: number | null;
+  collisionDepth?: number | null;
   sheet?: CharacterSheet;
   sceneId?: string; // ID do mapa/cenário em que esta miniatura se encontra
 }
@@ -385,9 +387,9 @@ export type ClientMessage =
   | { type: 'scene:update'; payload: { sceneId: string; patch: Partial<RoomScene> } }
   | { type: 'scene:delete'; payload: { sceneId: string } }
   | { type: 'scene:switch'; payload: { sceneId: string; userId?: string } }
-  | { type: 'annotation:create'; payload: { annotation: MapAnnotation } }
-  | { type: 'annotation:update'; payload: { id: string; patch: Partial<MapAnnotation> } }
-  | { type: 'annotation:delete'; payload: { id: string } }
+  | { type: 'annotation:create'; payload: { annotation: MapAnnotation; sceneId?: string } }
+  | { type: 'annotation:update'; payload: { id: string; patch: Partial<MapAnnotation>; sceneId?: string } }
+  | { type: 'annotation:delete'; payload: { id: string; sceneId?: string } }
   | {
       type: 'ruler:update';
       payload: {
@@ -449,9 +451,9 @@ export type ServerMessage =
   | { type: 'scene:created'; payload: { scene: RoomScene; scenes?: Record<string, RoomScene> } }
   | { type: 'scene:updated'; payload: { sceneId: string; patch: Partial<RoomScene>; scene: RoomScene; scenes?: Record<string, RoomScene> } }
   | { type: 'scene:deleted'; payload: { sceneId: string; scenes: Record<string, RoomScene>; miniatures?: Record<string, MiniatureData>; users?: RoomUser[] } }
-  | { type: 'annotation:created'; payload: { annotation: MapAnnotation } }
-  | { type: 'annotation:updated'; payload: { annotation: MapAnnotation } }
-  | { type: 'annotation:deleted'; payload: { id: string } }
+  | { type: 'annotation:created'; payload: { annotation: MapAnnotation; sceneId?: string } }
+  | { type: 'annotation:updated'; payload: { annotation: MapAnnotation; sceneId?: string } }
+  | { type: 'annotation:deleted'; payload: { id: string; sceneId?: string } }
   | { type: 'ruler:updated'; payload: { ruler: RulerMeasurement } }
   | { type: 'map:restored'; payload: any }
   | { type: 'room:preset_applied'; payload: any }

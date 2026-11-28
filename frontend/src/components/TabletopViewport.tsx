@@ -7,6 +7,7 @@ import {
   BASE_THICKNESS,
   DiceRollEvent,
   ELEVATION_STEP,
+  MapAnnotation,
   MeasureRule,
   MiniatureData,
   PropKind,
@@ -40,6 +41,11 @@ import {
 } from '../engine/modelNormalizer';
 import { createTazoTokenGroup } from '../engine/tazoTokenBuilder';
 import { audioSynth } from '../engine/audioSynth';
+import {
+  getMiniCollisionDimensions,
+  getRotatedCollisionDimensions,
+  hasMiniCollision,
+} from '../utils/collision';
 
 export type CameraPreset = 'iso' | 'top' | 'dramatic';
 
@@ -87,6 +93,7 @@ interface TabletopViewportProps {
   roomState: RoomState | null;
   role: Role;
   gmLayer?: 'all' | 'characters' | 'props';
+  showCollisionAreas?: boolean;
   userName: string;
   userColor: string;
   isLobby: boolean;
@@ -98,6 +105,7 @@ interface TabletopViewportProps {
   localRuler: RulerLineCoords | null;
   selectedMiniId: string | null;
   selectedAnnotationId: string | null;
+  followShoulderCamera?: boolean;
   cameraCommand: { preset: CameraPreset; seq: number } | null;
   onSelectMini: (id: string | null) => void;
   onSelectAnnotation: (id: string | null) => void;
@@ -107,6 +115,8 @@ interface TabletopViewportProps {
   onSculptStrokeStart?: () => void;
   onSculptStrokeEnd?: () => void;
   onPlaceAnnotation: (x: number, z: number) => void;
+  onUpdateAnnotation?: (id: string, patch: Partial<MapAnnotation>) => void;
+  onDeleteAnnotation?: (id: string) => void;
   onLocalRulerChange: (coords: RulerLineCoords | null, isDragging: boolean) => void;
   onHoverInfo: (info: { x: number; z: number; distanceCells: number | null } | null) => void;
   onOpenContextMenu?: (target: ViewportContextMenuTarget) => void;
@@ -363,6 +373,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   roomState,
   role,
   gmLayer = 'all',
+  showCollisionAreas = false,
   userName,
   userColor,
   isLobby,
@@ -374,6 +385,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   localRuler,
   selectedMiniId,
   selectedAnnotationId,
+  followShoulderCamera = false,
   cameraCommand,
   onSelectMini,
   onSelectAnnotation,
@@ -383,6 +395,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   onSculptStrokeStart,
   onSculptStrokeEnd,
   onPlaceAnnotation,
+  onUpdateAnnotation,
+  onDeleteAnnotation,
   onLocalRulerChange,
   onHoverInfo,
   onOpenContextMenu,
@@ -408,6 +422,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     localRuler,
     selectedMiniId,
     selectedAnnotationId,
+    followShoulderCamera,
     onSelectMini,
     onSelectAnnotation,
     onMoveMini,
@@ -416,6 +431,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     onSculptStrokeStart,
     onSculptStrokeEnd,
     onPlaceAnnotation,
+    onUpdateAnnotation,
+    onDeleteAnnotation,
     onLocalRulerChange,
     onHoverInfo,
     onOpenContextMenu,
@@ -436,6 +453,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     localRuler,
     selectedMiniId,
     selectedAnnotationId,
+    followShoulderCamera,
     onSelectMini,
     onSelectAnnotation,
     onMoveMini,
@@ -444,6 +462,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     onSculptStrokeStart,
     onSculptStrokeEnd,
     onPlaceAnnotation,
+    onUpdateAnnotation,
+    onDeleteAnnotation,
     onLocalRulerChange,
     onHoverInfo,
     onOpenContextMenu,
@@ -452,6 +472,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
   const sceneSyncRef = useRef<{
     syncTiles: (state: RoomState) => void;
+    syncCollisionOverlays: (state: RoomState | null, visible: boolean) => void;
     syncMinis: (state: RoomState) => void;
     syncAnnotations: (state: RoomState, activeRole: Role, activeAnnId: string | null) => void;
     syncLocalRuler: (coords: RulerLineCoords | null, rule: MeasureRule, color: string) => void;
@@ -658,6 +679,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     // Dynamic Scene Containers
     const tilesRoot = new THREE.Group();
+    const collisionOverlayRoot = new THREE.Group();
+    const collisionOverlayGeometry = new THREE.BoxGeometry(0.84, 0.14, 0.84);
+    const collisionOverlayMaterial = new THREE.MeshBasicMaterial({
+      color: 0xf43f5e,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
     const minisRoot = new THREE.Group();
     const annotationsRoot = new THREE.Group();
     const raycastFloorPlane = new THREE.Mesh(
@@ -666,7 +696,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     );
     raycastFloorPlane.rotation.x = -Math.PI / 2;
     raycastFloorPlane.position.set((initialCols - 1) / 2, 0, (initialRows - 1) / 2);
-    scene.add(tilesRoot, minisRoot, annotationsRoot, raycastFloorPlane);
+    scene.add(tilesRoot, collisionOverlayRoot, minisRoot, annotationsRoot, raycastFloorPlane);
 
     let boardCols = initialCols;
     let boardRows = initialRows;
@@ -924,6 +954,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     });
 
     const tileEntries = new Map<string, TileVisualEntry>();
+    const collisionOverlayEntries = new Map<string, THREE.Mesh>();
     const miniEntries = new Map<string, MiniVisualEntry>();
     const annotationEntries = new Map<string, AnnotationVisualEntry>();
     const tileRaycastTargets: THREE.Object3D[] = [raycastFloorPlane];
@@ -949,13 +980,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           tileEntries.delete(key);
         }
 
-        if (cell.terrain === 'void') continue;
+        const isVoid = cell.terrain === 'void';
+        if (isVoid && (!cell.prop || cell.prop === 'none')) continue;
 
         const group = new THREE.Group();
         group.position.set(cell.x, 0, cell.z);
         group.userData = { gridX: cell.x, gridZ: cell.z };
 
-        const elevHeight = cell.elevation * ELEVATION_STEP;
+        const elevHeight = isVoid ? 0 : cell.elevation * ELEVATION_STEP;
         if (elevHeight > 0.01) {
           const cliff = new THREE.Mesh(unitBoxGeo, cliffSideMat);
           cliff.scale.set(1, elevHeight, 1);
@@ -973,7 +1005,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         cap.receiveShadow = true;
         cap.castShadow = !isLiquid && cell.elevation > 0;
         cap.userData = { gridX: cell.x, gridZ: cell.z };
-        group.add(cap);
+        if (!isVoid) group.add(cap);
 
         let pointLight: THREE.PointLight | undefined;
         let flameMesh: THREE.Mesh | undefined;
@@ -1005,6 +1037,61 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       rebuildTileRaycastTargets();
+    };
+
+    const syncCollisionOverlays = (state: RoomState | null, visible: boolean) => {
+      collisionOverlayRoot.visible = visible && Boolean(state);
+      if (!collisionOverlayRoot.visible || !state) return;
+
+      const seen = new Set<string>();
+      const getOverlay = (key: string, x: number, z: number) => {
+        let overlay = collisionOverlayEntries.get(key);
+        if (!overlay) {
+          overlay = new THREE.Mesh(collisionOverlayGeometry, collisionOverlayMaterial);
+          overlay.renderOrder = 3;
+          collisionOverlayEntries.set(key, overlay);
+          collisionOverlayRoot.add(overlay);
+        }
+        overlay.userData = { gridX: x, gridZ: z, isCollisionOverlay: true };
+        return overlay;
+      };
+
+      for (const [key, cell] of Object.entries(state.tiles)) {
+        if (cell.collision !== true) continue;
+        const overlayKey = `tile:${key}`;
+        seen.add(overlayKey);
+        const overlay = getOverlay(overlayKey, cell.x, cell.z);
+        overlay.scale.set(1, 1, 1);
+        overlay.rotation.y = 0;
+        const surfaceY =
+          cell.terrain === 'void'
+            ? cell.elevation * ELEVATION_STEP + BASE_THICKNESS
+            : getTileSurfaceY(cell);
+        overlay.position.set(cell.x, surfaceY + 0.07, cell.z);
+      }
+
+      for (const mini of Object.values(state.miniatures || {})) {
+        if (!mini.isPropOnly || !hasMiniCollision(mini)) continue;
+        const overlayKey = `mini:${mini.id}`;
+        seen.add(overlayKey);
+        const overlay = getOverlay(overlayKey, mini.x, mini.z);
+        const dimensions = getMiniCollisionDimensions(mini);
+        const rotated = getRotatedCollisionDimensions(
+          dimensions.width,
+          dimensions.depth,
+          mini.rotationY
+        );
+        overlay.scale.set(rotated.width / 0.84, 1, rotated.depth / 0.84);
+        overlay.rotation.y = 0;
+        const tile = state.tiles[tileKey(Math.round(mini.x), Math.round(mini.z))];
+        overlay.position.set(mini.x, getTileSurfaceY(tile) + 0.07, mini.z);
+      }
+
+      for (const [key, overlay] of collisionOverlayEntries) {
+        if (seen.has(key)) continue;
+        collisionOverlayRoot.remove(overlay);
+        collisionOverlayEntries.delete(key);
+      }
     };
 
     const getSurfaceYForCoord = (state: RoomState | null, gx: number, gz: number) => {
@@ -1489,6 +1576,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     sceneSyncRef.current = {
       syncTiles,
+      syncCollisionOverlays,
       syncMinis,
       syncAnnotations,
       syncLocalRuler,
@@ -1512,6 +1600,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       syncRemoteRulers(propsRef.current.roomState.rulers);
       syncDiceRolls(propsRef.current.roomState.recentRolls || [], propsRef.current.roomState);
     }
+    syncCollisionOverlays(propsRef.current.roomState, showCollisionAreas && role === 'gm');
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -1522,6 +1611,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     let rightDownPos = { x: 0, y: 0 };
     let isPainting = false;
     let isMeasuring = false;
+    let draggingAnnId: string | null = null;
+    let dragAnnMoved = false;
+    let lastDraggedAnnKey = '';
     let measureStart: { x: number; z: number } | null = null;
     let lastMeasureEndKey = '';
     let lastPaintedKey = '';
@@ -1593,7 +1685,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (brush.collisionOnly) {
         const existing = propsRef.current.roomState?.tiles[tileKey(gx, gz)];
         if (brush.erase) {
-          if (existing) emitPaint({ ...existing, collision: false });
+          if (existing?.collision) emitPaint({ ...existing, collision: false });
         } else {
           emitPaint({
             ...(existing || {
@@ -1605,6 +1697,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               propRotation: 0,
             }),
             collision: true,
+            ...(!existing || existing.terrain === 'void' ? { elevation: brush.elevation } : {}),
           });
         }
         audioSynth.playTilePlace();
@@ -1620,9 +1713,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             elevation: brush.elevation,
             prop: brush.prop,
             propRotation: brush.propRotation,
-            ...(brush.collisionMode === 'auto'
-              ? {}
-              : { collision: brush.collisionMode === 'blocked' }),
           };
       emitPaint(cell);
       audioSynth.playTilePlace();
@@ -1687,6 +1777,20 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         pathLine.visible = false;
         propsRef.current.onHoverInfo(null);
         return;
+      }
+
+      if (draggingAnnId && propsRef.current.role === 'gm' && propsRef.current.onUpdateAnnotation) {
+        if (!dragAnnMoved && Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y) > 5) {
+          dragAnnMoved = true;
+        }
+        if (dragAnnMoved) {
+          const k = tileKey(cell.x, cell.z);
+          if (k !== lastDraggedAnnKey) {
+            lastDraggedAnnKey = k;
+            propsRef.current.onUpdateAnnotation(draggingAnnId, { x: cell.x, z: cell.z });
+            audioSynth.playCursorMove();
+          }
+        }
       }
 
       if (isPainting && propsRef.current.toolMode === 'sculpt' && propsRef.current.role === 'gm') {
@@ -1770,9 +1874,63 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
         return;
       }
+
+      if (
+        e.button === 0 &&
+        propsRef.current.role === 'gm' &&
+        (propsRef.current.toolMode === 'interact' || propsRef.current.toolMode === 'annotate') &&
+        propsRef.current.onUpdateAnnotation
+      ) {
+        updateMouseFromEvent(e);
+        _raycaster.setFromCamera(_mouse, camera);
+        const annObjects = Array.from(annotationEntries.values()).map((v) => v.group);
+        const annHits = _raycaster.intersectObjects(annObjects, true);
+        if (annHits.length > 0) {
+          let hitObj: THREE.Object3D | null = annHits[0].object;
+          while (hitObj && !hitObj.userData?.annotationId) {
+            hitObj = hitObj.parent;
+          }
+          const hitAnnId = hitObj?.userData?.annotationId as string | undefined;
+          if (hitAnnId) {
+            // No modo interagir, respeita miniaturas que estejam na frente
+            let blockedByMini = false;
+            if (propsRef.current.toolMode === 'interact') {
+              const miniObjects = Array.from(miniEntries.values()).map((v) => v.group);
+              const miniHits = _raycaster.intersectObjects(miniObjects, true).filter(
+                (h) => !h.object.userData?.isShadow && !h.object.userData?.isSelectionRing
+              );
+              if (miniHits.length > 0 && miniHits[0].distance < annHits[0].distance) {
+                blockedByMini = true;
+              }
+            }
+            if (!blockedByMini) {
+              draggingAnnId = hitAnnId;
+              dragAnnMoved = false;
+              lastDraggedAnnKey = '';
+              controls.enabled = false;
+              return;
+            }
+          }
+        }
+      }
     };
 
     const handlePointerUp = (e: PointerEvent) => {
+      if (draggingAnnId) {
+        const finishedId = draggingAnnId;
+        const moved = dragAnnMoved;
+        draggingAnnId = null;
+        dragAnnMoved = false;
+        lastDraggedAnnKey = '';
+        controls.enabled = true;
+        if (moved) {
+          propsRef.current.onSelectAnnotation(finishedId);
+          propsRef.current.onSelectMini(null);
+          audioSynth.playMiniDrop();
+          return;
+        }
+      }
+
       if (isMeasuring) {
         isMeasuring = false;
         controls.enabled = true;
@@ -1966,10 +2124,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           propsRef.current.onSelectMini(null);
           audioSynth.playMiniDrop();
         }
+        if (propsRef.current.selectedAnnotationId) {
+          propsRef.current.onSelectAnnotation(null);
+          audioSynth.playMiniDrop();
+        }
         return;
       }
 
       const selId = propsRef.current.selectedMiniId;
+      const selAnnId = propsRef.current.selectedAnnotationId;
       const rs = propsRef.current.roomState;
       const maxCols = rs?.cols || 20;
       const maxRows = rs?.rows || 20;
@@ -2036,6 +2199,29 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           }
         }
 
+        // CASO A2: HÁ UM MARCADOR / PORTAL SELECIONADO (MESTRE)
+        if (
+          selAnnId &&
+          propsRef.current.role === 'gm' &&
+          rs?.annotations?.[selAnnId] &&
+          propsRef.current.onUpdateAnnotation
+        ) {
+          const ann = rs.annotations[selAnnId];
+          const targetX = Math.max(0, Math.min(maxCols - 1, Math.round(ann.x) + dx));
+          const targetZ = Math.max(0, Math.min(maxRows - 1, Math.round(ann.z) + dz));
+          if (targetX !== ann.x || targetZ !== ann.z) {
+            propsRef.current.onUpdateAnnotation(ann.id, { x: targetX, z: targetZ });
+            audioSynth.playCursorMove();
+            lastActiveCell = { x: targetX, z: targetZ };
+            const surfY = getSurfaceYForCoord(rs, targetX, targetZ);
+            hoverCursor.visible = true;
+            hoverCursor.position.set(targetX, surfY + 0.015, targetZ);
+            hoverCursor.scale.set(1.15, 1, 1.15);
+            propsRef.current.onHoverInfo({ x: targetX, z: targetZ, distanceCells: null });
+          }
+          return;
+        }
+
         // CASO B: NENHUM OBJETO SELECIONADO -> MOVE O CURSOR DO TABULEIRO (SNAP DISCRETO DE CASA EM CASA)
         if (!lastActiveCell) {
           lastActiveCell = { x: Math.floor(maxCols / 2), z: Math.floor(maxRows / 2) };
@@ -2062,6 +2248,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         // Se tem objeto selecionado -> SOLTA / FIXA NO CHÃO
         if (selId && rs?.miniatures[selId]) {
           propsRef.current.onSelectMini(null);
+          audioSynth.playMiniDrop();
+          return;
+        }
+        if (selAnnId && rs?.annotations?.[selAnnId]) {
+          propsRef.current.onSelectAnnotation(null);
           audioSynth.playMiniDrop();
           return;
         }
@@ -2092,8 +2283,49 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             audioSynth.playMiniPickup();
             return;
           }
+
+          if (isGm) {
+            const foundAnn = Object.values(rs.annotations || {}).find(
+              (a) => Math.round(a.x) === cellX && Math.round(a.z) === cellZ
+            );
+            if (foundAnn) {
+              propsRef.current.onSelectAnnotation(foundAnn.id);
+              audioSynth.playMiniPickup();
+              return;
+            }
+          }
         }
         return;
+      }
+
+      // 3b. ROTAÇÃO OU EXCLUSÃO DE MARCADOR / PORTAL SELECIONADO
+      if (selAnnId && propsRef.current.role === 'gm' && rs?.annotations?.[selAnnId]) {
+        const ann = rs.annotations[selAnnId];
+        if (
+          (e.key === 'e' || e.key === 'E' || e.key === 'r' || e.key === 'R') &&
+          propsRef.current.onUpdateAnnotation
+        ) {
+          e.preventDefault();
+          const nextRot = Math.round((ann.rotationY + Math.PI / 2) / (Math.PI / 2)) * (Math.PI / 2);
+          propsRef.current.onUpdateAnnotation(ann.id, { rotationY: nextRot });
+          audioSynth.playCursorMove();
+          return;
+        } else if ((e.key === 'q' || e.key === 'Q') && propsRef.current.onUpdateAnnotation) {
+          e.preventDefault();
+          const nextRot = Math.round((ann.rotationY - Math.PI / 2) / (Math.PI / 2)) * (Math.PI / 2);
+          propsRef.current.onUpdateAnnotation(ann.id, { rotationY: nextRot });
+          audioSynth.playCursorMove();
+          return;
+        } else if (
+          (e.key === 'Delete' || e.key === 'Backspace') &&
+          propsRef.current.onDeleteAnnotation
+        ) {
+          e.preventDefault();
+          propsRef.current.onDeleteAnnotation(ann.id);
+          propsRef.current.onSelectAnnotation(null);
+          audioSynth.playMiniDrop();
+          return;
+        }
       }
 
       // 3. ROTAÇÃO DE 90º EXATA COM R, E ou Q (PARA ALINHAR MUROS, MESAS E CENÁRIOS PERFEITAMENTE)
@@ -2257,8 +2489,57 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         controls.autoRotate = false;
       }
 
-      // Smooth camera preset damping
-      if (cameraTargetPos && cameraTargetLook) {
+      // Over-the-shoulder follow camera (3rd person behind player's character)
+      if (!propsRef.current.isLobby && propsRef.current.followShoulderCamera) {
+        const rs = propsRef.current.roomState;
+        const curSelId = propsRef.current.selectedMiniId;
+        const curUser = propsRef.current.userName;
+        let followId: string | null = null;
+        if (curSelId && miniEntries.has(curSelId)) {
+          const selMini = rs?.miniatures?.[curSelId];
+          if (selMini && (propsRef.current.role === 'gm' || !selMini.isPropOnly)) {
+            followId = curSelId;
+          }
+        }
+        if (!followId && rs) {
+          const minis = Object.values(rs.miniatures || {});
+          const owned = minis.find(
+            (m) => !m.isPropOnly && !m.sheet?.isMonster && m.ownerName === curUser && miniEntries.has(m.id)
+          );
+          const fallback = minis.find(
+            (m) =>
+              !m.isPropOnly &&
+              !m.sheet?.isMonster &&
+              (!m.ownerName || m.ownerName === curUser) &&
+              miniEntries.has(m.id)
+          );
+          followId = owned?.id || fallback?.id || null;
+        }
+        const followEntry = followId ? miniEntries.get(followId) : null;
+        if (followEntry) {
+          cameraTargetPos = null;
+          cameraTargetLook = null;
+          const pos = followEntry.group.position;
+          const yaw = followEntry.group.rotation.y;
+          const sinY = Math.sin(yaw);
+          const cosY = Math.cos(yaw);
+          // Behind (-forward) and slightly over the right shoulder (-cos, +sin)
+          const desiredPos = new THREE.Vector3(
+            pos.x - sinY * 3.1 - cosY * 0.65,
+            pos.y + 2.35,
+            pos.z - cosY * 3.1 + sinY * 0.65
+          );
+          const desiredLook = new THREE.Vector3(
+            pos.x + sinY * 2.2 - cosY * 0.2,
+            pos.y + 1.15,
+            pos.z + cosY * 2.2 + sinY * 0.2
+          );
+          const k = 1 - Math.exp(-7 * dt);
+          camera.position.lerp(desiredPos, k);
+          controls.target.lerp(desiredLook, k);
+        }
+      } else if (cameraTargetPos && cameraTargetLook) {
+        // Smooth camera preset damping
         const k = 1 - Math.exp(-5.5 * dt);
         camera.position.lerp(cameraTargetPos, k);
         controls.target.lerp(cameraTargetLook, k);
@@ -2536,6 +2817,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       disposeSharedDiceResources();
       Object.values(terrainMaterials).forEach((m) => m.dispose());
       cliffSideMat.dispose();
+      collisionOverlayGeometry.dispose();
+      collisionOverlayMaterial.dispose();
       moteGeo.dispose();
       moteMat.dispose();
       unitBoxGeo.dispose();
@@ -2577,6 +2860,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     sceneSyncRef.current.syncDiceRolls(roomState.recentRolls || [], roomState);
     sceneSyncRef.current.updateLayerVisuals(gmLayer);
   }, [roomState, role, selectedAnnotationId, gmLayer]);
+
+  useEffect(() => {
+    sceneSyncRef.current?.syncCollisionOverlays(
+      roomState,
+      (showCollisionAreas || sculptBrush.collisionOnly) && role === 'gm'
+    );
+  }, [roomState, role, showCollisionAreas, sculptBrush.collisionOnly]);
 
   useEffect(() => {
     sceneSyncRef.current?.updateLayerVisuals(gmLayer);

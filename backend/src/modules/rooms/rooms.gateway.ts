@@ -465,20 +465,33 @@ export class RoomsGateway implements OnGatewayConnection, OnGatewayDisconnect {
         }
 
         case 'annotation:update': {
-          const ann = msg.payload?.annotation || (msg.payload?.id && room.annotations[msg.payload.id]);
-          if (ann) {
-            const targetSceneId = msg.payload.sceneId || ann.sceneId || session.user.currentSceneId || room.activeSceneId || 'scene-default';
-            const updated = { ...(room.annotations[ann.id] || ann), ...(msg.payload.patch || ann) };
+          const targetSceneId =
+            msg.payload?.sceneId ||
+            msg.payload?.annotation?.sceneId ||
+            session.user.currentSceneId ||
+            room.activeSceneId ||
+            'scene-default';
+          const annId = msg.payload?.id || msg.payload?.annotation?.id;
+          const sceneExisting =
+            annId && room.scenes?.[targetSceneId]?.annotations?.[annId];
+          const existing =
+            sceneExisting || (annId && room.annotations[annId]) || msg.payload?.annotation;
+          if (existing && annId) {
+            const updated = {
+              ...existing,
+              ...(msg.payload.patch || msg.payload.annotation || {}),
+              id: annId,
+            };
             if (room.scenes && targetSceneId && room.scenes[targetSceneId]) {
               if (!room.scenes[targetSceneId].annotations) room.scenes[targetSceneId].annotations = {};
-              room.scenes[targetSceneId].annotations[ann.id] = updated;
+              room.scenes[targetSceneId].annotations[annId] = updated;
             }
             if (!msg.payload.sceneId || targetSceneId === room.activeSceneId) {
-              room.annotations[ann.id] = updated;
+              room.annotations[annId] = updated;
             }
             this.broadcast(room.roomId, {
               type: 'annotation:updated',
-              payload: { id: ann.id, patch: msg.payload.patch, annotation: updated, sceneId: targetSceneId },
+              payload: { id: annId, patch: msg.payload.patch, annotation: updated, sceneId: targetSceneId },
             });
             this.schedulePersistToPostgres(room.roomId);
           }

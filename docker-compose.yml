@@ -63,7 +63,6 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       ALLOWED_ORIGINS: "http://localhost:3000"
-      JWT_SECRET: "rpg_super_secret_jwt_key_2026"
       JWT_EXPIRES_IN: "7d"
       STORAGE_DRIVER: local
     volumes:

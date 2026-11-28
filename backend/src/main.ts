@@ -29,6 +29,7 @@ async function bootstrap() {
   app.enableCors({
     origin: '*',
     credentials: true,
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   });
 
   const uploadDir = path.resolve(process.cwd(), 'uploads');

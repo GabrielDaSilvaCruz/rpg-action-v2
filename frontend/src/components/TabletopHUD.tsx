@@ -102,6 +102,7 @@ import {
 } from '../utils/youtubeMusic';
 import { YouTubeSyncPlayer } from './YouTubeSyncPlayer';
 import { ModelPreview3D } from './ModelPreview3D';
+import { AIAssistantDialog } from './AIAssistantDialog';
 import { apiUrl } from '../utils/backendUrl';
 import {
   HERO_SHEET_TEMPLATES,
@@ -113,6 +114,7 @@ import {
 
 interface TabletopHUDProps {
   roomState: RoomState | null;
+  aiRoomState?: RoomState | null;
   connected: boolean;
   role: Role;
   gmLayer?: 'all' | 'characters' | 'props';
@@ -127,6 +129,9 @@ interface TabletopHUDProps {
   onLoadCloud: () => void;
   toolMode: 'interact' | 'sculpt' | 'annotate' | 'measure';
   sculptBrush: SculptBrush;
+  showCollisionAreas: boolean;
+  onPaintTile?: (cell: import('../types/vtt').TileCell) => void;
+  onApplyAiScenario?: (plan: import('../utils/aiScenario').AiScenarioPlan, mode?: 'replace' | 'new') => void;
   annotationBrush: AnnotationBrush;
   measureRule: MeasureRule;
   measureSnap: boolean;
@@ -146,6 +151,7 @@ interface TabletopHUDProps {
   onRedo: () => void;
   onSetToolMode: (mode: 'interact' | 'sculpt' | 'annotate' | 'measure') => void;
   onSetSculptBrush: (brush: SculptBrush) => void;
+  onSetShowCollisionAreas: (show: boolean) => void;
   onSetAnnotationBrush: (brush: AnnotationBrush) => void;
   onSetMeasureRule: (rule: MeasureRule) => void;
   onSetMeasureSnap: (snap: boolean) => void;
@@ -164,6 +170,8 @@ interface TabletopHUDProps {
   onFillBoard: (terrain: TerrainKind) => void;
   onRollDice: (die: number, modifier?: number) => void;
   onCameraPreset: (preset: CameraPreset) => void;
+  followShoulderCamera?: boolean;
+  onToggleShoulderCamera?: () => void;
   onToggleMute: () => void;
   onSwitchRole: (nextRole: Role) => void;
   onOpenSheet: (miniId: string) => void;
@@ -182,7 +190,7 @@ interface TabletopHUDProps {
   onSetTurn: (turnIndex: number) => void;
   onEndCombat: () => void;
   savedScenarios?: SavedScenario[];
-  onSaveCurrentScenario?: (name: string, description?: string) => SavedScenario;
+  onSaveCurrentScenario?: (name: string, description?: string, overwriteId?: string) => SavedScenario;
   onLoadScenario?: (scenarioIdOrPreset: string) => void;
   onDeleteScenario?: (id: string) => void;
   onExportScenario?: (scenario: SavedScenario) => void;
@@ -226,6 +234,8 @@ const FOOTPRINTS: { value: FootprintSize; label: string }[] = [
   { value: 3, label: '3x3' },
   { value: 4, label: '4x4' },
 ];
+
+const COLLISION_SIZES = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4];
 
 const BASE_STYLES: { id: BaseStyle; label: string }[] = [
   { id: 'rune', label: 'Base Runica' },
@@ -284,6 +294,7 @@ const EXTERNAL_REPOS = [
 
 export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   roomState,
+  aiRoomState,
   connected,
   role,
   gmLayer = 'all',
@@ -298,6 +309,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   onLoadCloud,
   toolMode,
   sculptBrush,
+  showCollisionAreas,
+  onPaintTile,
+  onApplyAiScenario,
   annotationBrush,
   measureRule,
   measureSnap,
@@ -317,6 +331,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   onRedo,
   onSetToolMode,
   onSetSculptBrush,
+  onSetShowCollisionAreas,
   onSetAnnotationBrush,
   onSetMeasureRule,
   onSetMeasureSnap,
@@ -335,6 +350,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   onFillBoard,
   onRollDice,
   onCameraPreset,
+  followShoulderCamera = false,
+  onToggleShoulderCamera,
   onToggleMute,
   onSwitchRole,
   onOpenSheet,
@@ -394,11 +411,13 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   }, [roomState?.cols, roomState?.rows]);
   const [diceModifier, setDiceModifier] = useState<number>(0);
   const [showDiceLog, setShowDiceLog] = useState(false);
+  const [showAIAssistant, setShowAIAssistant] = useState(false);
 
   // Modais de Cenários e Biblioteca Pessoal
   const [showSaveScenarioModal, setShowSaveScenarioModal] = useState(false);
   const [newScenarioName, setNewScenarioName] = useState('');
   const [newScenarioDesc, setNewScenarioDesc] = useState('');
+  const [overwriteScenarioId, setOverwriteScenarioId] = useState('');
   const [showScenarioManagerModal, setShowScenarioManagerModal] = useState(false);
   const scenarioImportInputRef = useRef<HTMLInputElement | null>(null);
   const actorImportInputRef = useRef<HTMLInputElement | null>(null);
@@ -1544,6 +1563,21 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
             >
               3D
             </button>
+            {onToggleShoulderCamera && (
+              <button
+                type="button"
+                onClick={onToggleShoulderCamera}
+                aria-pressed={followShoulderCamera}
+                title="Câmera acompanhando pelo ombro do personagem (use WASD para andar e Q/E para girar)"
+                className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                  followShoulderCamera
+                    ? 'bg-amber-500/25 text-amber-300 font-semibold'
+                    : 'text-stone-300 hover:text-white hover:bg-[#1f2633]'
+                }`}
+              >
+                Ombro
+              </button>
+            )}
           </div>
 
           {/* Compact Smart Dice Roller */}
@@ -1605,6 +1639,15 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 <span className="font-mono text-[10px] text-stone-400">
                   ({(roomState?.recentRolls?.length || 0) + blockedMovementLog.length})
                 </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAIAssistant(true)}
+                title="Abrir assistente de IA para sessões, cenários e fichas"
+                className="ml-1 flex items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-950/30 px-2 py-1 text-xs text-violet-200 transition-colors hover:bg-violet-900/50"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>IA</span>
               </button>
             </div>
 
@@ -2383,27 +2426,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         ))}
                       </div>
 
-                      <label className="flex items-center gap-1.5 rounded-lg border border-stone-700/70 bg-[#181d27] px-2 py-1 text-xs text-stone-300">
-                        Colisão
-                        <select
-                          value={sculptBrush.collisionMode}
-                          onChange={(e) => {
-                            const mode = e.target.value;
-                            if (mode === 'auto' || mode === 'blocked' || mode === 'free') {
-                              onSetToolMode('sculpt');
-                              onSetSculptBrush({ ...sculptBrush, collisionMode: mode });
-                            }
-                          }}
-                          className="rounded border border-stone-700 bg-[#0b0e14] px-1.5 py-1 text-stone-100"
-                          aria-label="Comportamento de colisão das casas pintadas"
-                          title="Aplica a configuração de colisão ao pintar casas"
-                        >
-                          <option value="auto">Automática (muros bloqueiam)</option>
-                          <option value="blocked">Bloquear passagem</option>
-                          <option value="free">Permitir passagem</option>
-                        </select>
-                      </label>
-
                       <button
                         type="button"
                         onClick={() => {
@@ -2425,6 +2447,75 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         <Shield className="h-3.5 w-3.5" />
                         <span>Bloco invisível de colisão</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => onSetShowCollisionAreas(!showCollisionAreas)}
+                        title="Mostrar ou ocultar, apenas para o Mestre, as áreas de colisão das casas e objetos."
+                        aria-pressed={showCollisionAreas}
+                        className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors cursor-pointer ${
+                          showCollisionAreas
+                            ? 'border-rose-500/70 bg-rose-950/50 text-rose-200'
+                            : 'border-stone-700/70 bg-[#181d27] text-stone-300 hover:border-stone-500'
+                        }`}
+                      >
+                        {showCollisionAreas ? (
+                          <EyeOff className="h-3.5 w-3.5" />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5" />
+                        )}
+                        <span>{showCollisionAreas ? 'Ocultar colisões' : 'Ver colisões'}</span>
+                      </button>
+                      {showCollisionAreas && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSetToolMode('sculpt');
+                            onSetSculptBrush({
+                              ...sculptBrush,
+                              collisionOnly: true,
+                              erase: true,
+                            });
+                          }}
+                          title="Pinte sobre uma casa translúcida para remover somente sua colisão."
+                          className="flex items-center gap-1.5 rounded-lg border border-rose-500/70 bg-rose-950/50 px-2.5 py-1.5 text-xs text-rose-200 transition-colors hover:bg-rose-900/60 cursor-pointer"
+                        >
+                          <Eraser className="h-3.5 w-3.5" />
+                          <span>Apagar colisão</span>
+                        </button>
+                      )}
+                      {showCollisionAreas && onPaintTile && (() => {
+                        const blocked = Object.values(roomState?.tiles || {}).filter(
+                          (t) => t.collision === true
+                        );
+                        const invisible = blocked.filter((t) => t.terrain === 'void');
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              disabled={invisible.length === 0}
+                              onClick={() => {
+                                if (!window.confirm(`Apagar ${invisible.length} bloco(s) invisível(is)?`)) return;
+                                invisible.forEach((t) => onPaintTile({ ...t, collision: false }));
+                              }}
+                              className="flex items-center gap-1.5 rounded-lg border border-rose-500/70 bg-rose-950/50 px-2.5 py-1.5 text-xs text-rose-200 hover:bg-rose-900/60 disabled:opacity-40 cursor-pointer"
+                            >
+                              <Eraser className="h-3.5 w-3.5" />
+                              <span>Apagar só invisíveis ({invisible.length})</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={blocked.length === 0}
+                              onClick={() => {
+                                if (!window.confirm(`Remover colisão de ${blocked.length} bloco(s)?`)) return;
+                                blocked.forEach((t) => onPaintTile({ ...t, collision: false }));
+                              }}
+                              className="flex items-center gap-1.5 rounded-lg border border-stone-700/70 bg-[#181d27] px-2.5 py-1.5 text-xs text-stone-300 hover:border-stone-500 disabled:opacity-40 cursor-pointer"
+                            >
+                              <span>Limpar todas colisões ({blocked.length})</span>
+                            </button>
+                          </>
+                        );
+                      })()}
 
                       <button
                         type="button"
@@ -3125,35 +3216,91 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           )}
 
                           {selectedMini.isPropOnly && (
-                            <label className="flex items-center gap-1.5 text-xs text-stone-300">
-                              Colisão 3D
-                              <select
-                                value={
-                                  selectedMini.collision === undefined ||
-                                  selectedMini.collision === null
-                                    ? 'auto'
-                                    : selectedMini.collision
-                                    ? 'blocked'
-                                    : 'free'
-                                }
-                                onChange={(e) => {
-                                  const mode = e.target.value;
-                                  if (mode === 'auto') {
-                                    onUpdateMini(selectedMini.id, { collision: null });
-                                  } else if (mode === 'blocked') {
-                                    onUpdateMini(selectedMini.id, { collision: true });
-                                  } else if (mode === 'free') {
-                                    onUpdateMini(selectedMini.id, { collision: false });
+                            <>
+                              <label className="flex items-center gap-1.5 text-xs text-stone-300">
+                                Colisão 3D
+                                <select
+                                  value={
+                                    selectedMini.collision === undefined ||
+                                    selectedMini.collision === null
+                                      ? 'auto'
+                                      : selectedMini.collision
+                                        ? 'blocked'
+                                        : 'free'
                                   }
-                                }}
-                                title="A colisão usa o tamanho da peça; paredes bloqueiam no modo automático."
-                                className="px-2 py-1 text-xs bg-[#181d27] border border-stone-700 rounded-lg text-stone-200"
-                              >
-                                <option value="auto">Automática (muros bloqueiam)</option>
-                                <option value="blocked">Bloquear passagem</option>
-                                <option value="free">Permitir passagem</option>
-                              </select>
-                            </label>
+                                  onChange={(e) => {
+                                    const mode = e.target.value;
+                                    if (mode === 'auto') {
+                                      onUpdateMini(selectedMini.id, { collision: null });
+                                    } else if (mode === 'blocked') {
+                                      onUpdateMini(selectedMini.id, { collision: true });
+                                    } else if (mode === 'free') {
+                                      onUpdateMini(selectedMini.id, { collision: false });
+                                    }
+                                  }}
+                                  title="Paredes bloqueiam no automático; a área abaixo ajusta largura e profundidade do colisor."
+                                  className="px-2 py-1 text-xs bg-[#181d27] border border-stone-700 rounded-lg text-stone-200"
+                                >
+                                  <option value="auto">Automática (muros bloqueiam)</option>
+                                  <option value="blocked">Bloquear passagem</option>
+                                  <option value="free">Permitir passagem</option>
+                                </select>
+                              </label>
+                              <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-stone-700/70 bg-[#181d27] px-2 py-1 text-xs text-stone-300">
+                                <span>Área de colisão:</span>
+                                <label className="flex items-center gap-1">
+                                  X
+                                  <select
+                                    value={selectedMini.collisionWidth ?? selectedMini.footprint}
+                                    onChange={(e) =>
+                                      onUpdateMini(selectedMini.id, {
+                                        collisionWidth: Number(e.target.value),
+                                      })
+                                    }
+                                    aria-label="Largura da colisão do objeto em casas"
+                                    className="rounded border border-stone-700 bg-[#0b0e14] px-1.5 py-1 text-stone-100"
+                                  >
+                                    {COLLISION_SIZES.map((size) => (
+                                      <option key={size} value={size}>
+                                        {size} {size === 1 ? 'casa' : 'casas'}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                                <label className="flex items-center gap-1">
+                                  Z
+                                  <select
+                                    value={selectedMini.collisionDepth ?? selectedMini.footprint}
+                                    onChange={(e) =>
+                                      onUpdateMini(selectedMini.id, {
+                                        collisionDepth: Number(e.target.value),
+                                      })
+                                    }
+                                    aria-label="Profundidade da colisão do objeto em casas"
+                                    className="rounded border border-stone-700 bg-[#0b0e14] px-1.5 py-1 text-stone-100"
+                                  >
+                                    {COLLISION_SIZES.map((size) => (
+                                      <option key={size} value={size}>
+                                        {size} {size === 1 ? 'casa' : 'casas'}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateMini(selectedMini.id, {
+                                      collisionWidth: null,
+                                      collisionDepth: null,
+                                    })
+                                  }
+                                  title="Usar a mesma largura e profundidade do tamanho visual do objeto."
+                                  className="rounded border border-stone-700 px-2 py-1 text-[11px] text-stone-300 hover:bg-stone-700"
+                                >
+                                  Igualar à peça
+                                </button>
+                              </div>
+                            </>
                           )}
 
                           {!selectedMini.isPropOnly && selectedMini.format !== 'image' && (
@@ -4911,6 +5058,33 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               </button>
             </div>
             <div className="space-y-3 text-xs">
+              {savedScenarios.length > 0 && (
+                <div>
+                  <label className="block text-stone-300 mb-1 font-medium">
+                    Salvar como novo ou sobrescrever existente:
+                  </label>
+                  <select
+                    value={overwriteScenarioId}
+                    onChange={(e) => {
+                      const chosenId = e.target.value;
+                      setOverwriteScenarioId(chosenId);
+                      const chosen = savedScenarios.find((s) => s.id === chosenId);
+                      if (chosen) {
+                        setNewScenarioName(chosen.name);
+                        setNewScenarioDesc(chosen.description || '');
+                      }
+                    }}
+                    className="w-full px-3 py-2 bg-[#181d27] border border-stone-700 rounded-lg text-stone-100 focus:outline-none focus:border-emerald-400"
+                  >
+                    <option value="">+ Criar novo cenário</option>
+                    {savedScenarios.map((sc) => (
+                      <option key={sc.id} value={sc.id}>
+                        Sobrescrever: {sc.name} ({sc.cols}×{sc.rows})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div>
                 <label className="block text-stone-300 mb-1 font-medium">Nome do Cenário:</label>
                 <input
@@ -4931,6 +5105,14 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   className="w-full px-3 py-2 bg-[#181d27] border border-stone-700 rounded-lg text-stone-100 placeholder:text-stone-500 focus:outline-none focus:border-emerald-400 resize-none"
                 />
               </div>
+              {(overwriteScenarioId ||
+                savedScenarios.some(
+                  (s) => s.name.trim().toLowerCase() === newScenarioName.trim().toLowerCase()
+                )) && (
+                <p className="text-[11px] text-amber-300 bg-amber-950/30 border border-amber-500/40 rounded-lg px-2.5 py-1.5">
+                  Atenção: isto vai substituir o mapa salvo selecionado (mantendo o mesmo ID para portais).
+                </p>
+              )}
               <p className="text-[11px] text-stone-400">
                 Serão salvos: relevo de elevação, tipos de piso, props 3D, música ambiente e marcadores táticos. Os heróis dos jogadores permanecerão protegidos na transição!
               </p>
@@ -4938,7 +5120,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
             <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-stone-800">
               <button
                 type="button"
-                onClick={() => setShowSaveScenarioModal(false)}
+                onClick={() => {
+                  setOverwriteScenarioId('');
+                  setShowSaveScenarioModal(false);
+                }}
                 className="px-3.5 py-1.5 bg-stone-800 hover:bg-stone-700 text-stone-300 text-xs font-semibold rounded-lg cursor-pointer"
               >
                 Cancelar
@@ -4947,15 +5132,43 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 type="button"
                 onClick={() => {
                   if (!newScenarioName.trim()) return;
-                  onSaveCurrentScenario?.(newScenarioName.trim(), newScenarioDesc.trim());
+                  const targetById = overwriteScenarioId
+                    ? savedScenarios.find((s) => s.id === overwriteScenarioId)
+                    : undefined;
+                  const targetByName = !targetById
+                    ? savedScenarios.find(
+                        (s) => s.name.trim().toLowerCase() === newScenarioName.trim().toLowerCase()
+                      )
+                    : undefined;
+                  const target = targetById || targetByName;
+                  if (
+                    target &&
+                    !window.confirm(`Sobrescrever o cenário salvo "${target.name}" com o mapa atual?`)
+                  ) {
+                    return;
+                  }
+                  onSaveCurrentScenario?.(
+                    newScenarioName.trim(),
+                    newScenarioDesc.trim(),
+                    target?.id
+                  );
+                  setOverwriteScenarioId('');
                   setShowSaveScenarioModal(false);
-                  showToast(`Cenário "${newScenarioName}" salvo com sucesso!`);
+                  showToast(
+                    target
+                      ? `Cenário "${newScenarioName.trim()}" sobrescrito com sucesso!`
+                      : `Cenário "${newScenarioName.trim()}" salvo com sucesso!`
+                  );
                 }}
                 disabled={!newScenarioName.trim()}
-                className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-stone-950 text-xs font-bold rounded-lg shadow cursor-pointer transition-colors flex items-center gap-1.5"
+                className={`px-4 py-1.5 disabled:opacity-50 text-stone-950 text-xs font-bold rounded-lg shadow cursor-pointer transition-colors flex items-center gap-1.5 ${
+                  overwriteScenarioId
+                    ? 'bg-amber-500 hover:bg-amber-400'
+                    : 'bg-emerald-600 hover:bg-emerald-500'
+                }`}
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>Salvar Agora</span>
+                <span>{overwriteScenarioId ? 'Sobrescrever Cenário' : 'Salvar Agora'}</span>
               </button>
             </div>
           </div>
@@ -5029,11 +5242,29 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         <p className="text-xs text-stone-400 line-clamp-1">{sc.description}</p>
                       )}
                       <p className="text-[10px] text-stone-500">
-                        Salvo em {new Date(sc.createdAt).toLocaleString('pt-BR')}
+                        Atualizado em {new Date(sc.updatedAt || sc.createdAt).toLocaleString('pt-BR')}
                       </p>
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (
+                            !window.confirm(
+                              `Sobrescrever o cenário "${sc.name}" com o mapa atual da mesa?`
+                            )
+                          ) {
+                            return;
+                          }
+                          onSaveCurrentScenario?.(sc.name, sc.description, sc.id);
+                          showToast(`Cenário "${sc.name}" sobrescrito com o mapa atual!`);
+                        }}
+                        title="Salvar o mapa atual por cima deste cenário (mantém portais ligados a ele)"
+                        className="px-3 py-1.5 bg-emerald-600/90 hover:bg-emerald-500 text-stone-950 font-bold text-xs rounded-lg cursor-pointer transition-colors shadow"
+                      >
+                        Sobrescrever
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -5195,6 +5426,15 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[130] px-4 py-2 bg-emerald-600 text-stone-950 font-bold text-xs rounded-full shadow-2xl animate-in fade-in slide-in-from-bottom-2 duration-200">
           {libraryToast}
         </div>
+      )}
+      {showAIAssistant && (
+        <AIAssistantDialog
+          roomState={aiRoomState || roomState}
+          role={role}
+          userName={userName}
+          onClose={() => setShowAIAssistant(false)}
+          onApplyScenario={onApplyAiScenario}
+        />
       )}
     </>
   );

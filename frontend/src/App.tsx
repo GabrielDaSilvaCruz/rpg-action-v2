@@ -40,7 +40,15 @@ import {
   exportActorAsJson,
   importActorFromJson,
 } from './utils/actorStorage';
+import { CATALOG_BY_ID } from './utils/assetCatalog';
+import { AiScenarioPlan, VALID_PROPS, VALID_TERRAINS } from './utils/aiScenario';
 import { BOARD_COLS, BOARD_ROWS, buildMapPreset } from './utils/mapPresets';
+import {
+  getMiniCollisionDimensions,
+  getMiniGridBounds,
+  hasMiniCollision,
+  miniCoversCell,
+} from './utils/collision';
 import {
   AnnotationBrush,
   CameraPreset,
@@ -79,7 +87,7 @@ function cloneSnapshot(
   };
 }
 
-const AUTO_BLOCKING_PROPS = new Set<TileCell['prop']>([
+export const AUTO_BLOCKING_PROPS = new Set<TileCell['prop']>([
   'wall',
   'wall_torch',
   'pillar',
@@ -104,7 +112,8 @@ function canMiniOccupy(
   x: number,
   z: number
 ): boolean {
-  const bounds = getMiniGridBounds(x, z, mini.footprint);
+  const { width, depth } = getMiniCollisionDimensions(mini);
+  const bounds = getMiniGridBounds(x, z, width, depth, mini.rotationY);
   const cols = state.cols || 20;
   const rows = state.rows || 20;
 
@@ -115,14 +124,13 @@ function canMiniOccupy(
       }
 
       const tile = state.tiles[tileKey(cellX, cellZ)];
-      const blocksByDefault = tile ? AUTO_BLOCKING_PROPS.has(tile.prop) : false;
-      if (tile?.collision ?? blocksByDefault) return false;
+      if (tile?.collision === true) return false;
       if (
         Object.values(state.miniatures).some(
           (obstacle) =>
             obstacle.id !== mini.id &&
             obstacle.isPropOnly &&
-            (obstacle.collision ?? hasDefaultMiniCollision(obstacle)) &&
+            hasMiniCollision(obstacle) &&
             miniCoversCell(obstacle, cellX, cellZ)
         )
       ) {
@@ -132,28 +140,6 @@ function canMiniOccupy(
   }
 
   return true;
-}
-
-function getMiniGridBounds(x: number, z: number, footprint: MiniatureData['footprint']) {
-  const halfFootprint = footprint / 2;
-  return {
-    minX: Math.ceil(x - halfFootprint - 1e-6),
-    maxX: Math.floor(x + halfFootprint + 1e-6),
-    minZ: Math.ceil(z - halfFootprint - 1e-6),
-    maxZ: Math.floor(z + halfFootprint + 1e-6),
-  };
-}
-
-function miniCoversCell(mini: MiniatureData, x: number, z: number): boolean {
-  const bounds = getMiniGridBounds(mini.x, mini.z, mini.footprint);
-  return x >= bounds.minX && x <= bounds.maxX && z >= bounds.minZ && z <= bounds.maxZ;
-}
-
-function hasDefaultMiniCollision(mini: MiniatureData): boolean {
-  if (!mini.isPropOnly) return false;
-  return /wall|muro|parede/i.test(
-    `${mini.assetId || ''} ${mini.assetName || ''} ${mini.name}`
-  );
 }
 
 function getInitialRoomFromUrl(): string {
@@ -190,6 +176,7 @@ export default function App() {
   const [userColor, setUserColor] = useState(() => savedProfile?.color || '#d97706');
   const [myUserId, setMyUserId] = useState<string>(() => 'u-' + Math.random().toString(36).substring(2, 9));
   const [gmLayer, setGmLayer] = useState<'all' | 'characters' | 'props'>('all');
+  const [showCollisionAreas, setShowCollisionAreas] = useState(false);
 
   const [roomState, setRoomState] = useState<RoomState>(() =>
     createFallbackRoomState(getInitialRoomFromUrl())
@@ -230,6 +217,7 @@ export default function App() {
     preset: CameraPreset;
     seq: number;
   } | null>(null);
+  const [followShoulderCamera, setFollowShoulderCamera] = useState(false);
   const [muted, setMuted] = useState(false);
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [undoStack, setUndoStack] = useState<MapHistoryEntry[]>([]);
@@ -1045,33 +1033,71 @@ export default function App() {
 
           case 'annotation:created':
             setRoomState((prev) => {
-              if (prev.annotations?.[msg.payload.annotation.id]) return prev;
+              const targetSceneId = msg.payload.sceneId || viewSceneIdRef.current;
+              const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+              if (nextScenes && nextScenes[targetSceneId]) {
+                nextScenes[targetSceneId] = {
+                  ...nextScenes[targetSceneId],
+                  annotations: {
+                    ...(nextScenes[targetSceneId].annotations || {}),
+                    [msg.payload.annotation.id]: msg.payload.annotation,
+                  },
+                };
+              }
               return {
                 ...prev,
                 annotations: {
                   ...(prev.annotations || {}),
                   [msg.payload.annotation.id]: msg.payload.annotation,
                 },
+                ...(nextScenes ? { scenes: nextScenes } : {}),
               };
             });
             break;
 
           case 'annotation:updated':
-            setRoomState((prev) => ({
-              ...prev,
-              annotations: {
-                ...(prev.annotations || {}),
-                [msg.payload.annotation.id]: msg.payload.annotation,
-              },
-            }));
+            setRoomState((prev) => {
+              const targetSceneId = msg.payload.sceneId || viewSceneIdRef.current;
+              const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+              if (nextScenes && nextScenes[targetSceneId]) {
+                nextScenes[targetSceneId] = {
+                  ...nextScenes[targetSceneId],
+                  annotations: {
+                    ...(nextScenes[targetSceneId].annotations || {}),
+                    [msg.payload.annotation.id]: msg.payload.annotation,
+                  },
+                };
+              }
+              return {
+                ...prev,
+                annotations: {
+                  ...(prev.annotations || {}),
+                  [msg.payload.annotation.id]: msg.payload.annotation,
+                },
+                ...(nextScenes ? { scenes: nextScenes } : {}),
+              };
+            });
             break;
 
           case 'annotation:deleted':
             setRoomState((prev) => {
-              if (!prev.annotations?.[msg.payload.id]) return prev;
-              const nextAnnotations = { ...prev.annotations };
+              const targetSceneId = msg.payload.sceneId || viewSceneIdRef.current;
+              const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+              if (nextScenes && nextScenes[targetSceneId]?.annotations?.[msg.payload.id]) {
+                const nextSceneAnns = { ...nextScenes[targetSceneId].annotations };
+                delete nextSceneAnns[msg.payload.id];
+                nextScenes[targetSceneId] = {
+                  ...nextScenes[targetSceneId],
+                  annotations: nextSceneAnns,
+                };
+              }
+              const nextAnnotations = { ...(prev.annotations || {}) };
               delete nextAnnotations[msg.payload.id];
-              return { ...prev, annotations: nextAnnotations };
+              return {
+                ...prev,
+                annotations: nextAnnotations,
+                ...(nextScenes ? { scenes: nextScenes } : {}),
+              };
             });
             setSelectedAnnotationId((curr) => (curr === msg.payload.id ? null : curr));
             break;
@@ -1465,9 +1491,75 @@ export default function App() {
 
   const handleCreateMini = useCallback(
     (mini: MiniatureData) => {
+      const targetSceneId = mini.sceneId || viewSceneIdRef.current;
+      const scene = roomStateRef.current.scenes?.[targetSceneId];
+      const cols = scene?.cols || roomStateRef.current.cols || BOARD_COLS;
+      const rows = scene?.rows || roomStateRef.current.rows || BOARD_ROWS;
+      const tiles = scene?.tiles || roomStateRef.current.tiles || {};
+      const isEven = (mini.footprint || 1) % 2 === 0;
+      const minC = isEven ? 0.5 : 0;
+      const maxX = Math.max(minC, isEven ? cols - 0.5 : cols - 1);
+      const maxZ = Math.max(minC, isEven ? rows - 0.5 : rows - 1);
+      const clampCoord = (val: number, max: number) => {
+        const snapped = isEven ? Math.floor(val) + 0.5 : Math.round(val);
+        return Math.max(minC, Math.min(max, Number.isFinite(snapped) ? snapped : minC));
+      };
+
+      let safeX = clampCoord(mini.x, maxX);
+      let safeZ = clampCoord(mini.z, maxZ);
+
+      if (!mini.isPropOnly) {
+        const occupied = new Set<string>();
+        for (const m of Object.values(roomStateRef.current.miniatures || {})) {
+          if (m.id === mini.id || m.isPropOnly) continue;
+          if (m.sceneId && m.sceneId !== targetSceneId) continue;
+          occupied.add(tileKey(Math.round(m.x), Math.round(m.z)));
+        }
+        const isCellValid = (cx: number, cz: number, reqFloor: boolean, reqFree: boolean) => {
+          const cellX = Math.floor(cx);
+          const cellZ = Math.floor(cz);
+          if (cellX < 0 || cellZ < 0 || cellX >= cols || cellZ >= rows) return false;
+          const tile = tiles[tileKey(cellX, cellZ)];
+          if (tile?.collision === true) return false;
+          if (reqFloor && (!tile || tile.terrain === 'void')) return false;
+          if (reqFree && occupied.has(tileKey(Math.round(cx), Math.round(cz)))) return false;
+          return true;
+        };
+        const inRawBounds = mini.x >= 0 && mini.z >= 0 && mini.x < cols && mini.z < rows;
+        if (!(inRawBounds && isCellValid(safeX, safeZ, true, true))) {
+          const centerX = clampCoord(Math.floor(cols / 2), maxX);
+          const centerZ = clampCoord(Math.floor(rows / 2), maxZ);
+          const originX = inRawBounds ? safeX : centerX;
+          const originZ = inRawBounds ? safeZ : centerZ;
+          const passes: Array<[boolean, boolean]> = [
+            [true, true],
+            [false, true],
+            [true, false],
+            [false, false],
+          ];
+          for (const [reqFloor, reqFree] of passes) {
+            let best: { x: number; z: number; dist: number } | null = null;
+            for (let x = minC; x <= maxX + 1e-6; x += 1) {
+              for (let z = minC; z <= maxZ + 1e-6; z += 1) {
+                if (!isCellValid(x, z, reqFloor, reqFree)) continue;
+                const dist = Math.hypot(x - originX, z - originZ);
+                if (!best || dist < best.dist) best = { x, z, dist };
+              }
+            }
+            if (best) {
+              safeX = best.x;
+              safeZ = best.z;
+              break;
+            }
+          }
+        }
+      }
+
       const enrichedMini: MiniatureData = {
         ...(!mini.ownerUid && firebaseUser?.uid ? { ...mini, ownerUid: firebaseUser.uid } : mini),
-        sceneId: mini.sceneId || viewSceneIdRef.current,
+        x: safeX,
+        z: safeZ,
+        sceneId: targetSceneId,
       };
       if (role === 'gm') {
         recordHistory({
@@ -1654,12 +1746,26 @@ export default function App() {
         label: `Marcador ${annotation.label || annotation.kind}`,
         annotation: { ...annotation },
       });
-      setRoomState((prev) => ({
-        ...prev,
-        annotations: { ...(prev.annotations || {}), [annotation.id]: annotation },
-      }));
+      setRoomState((prev) => {
+        const currSceneId = viewSceneIdRef.current;
+        const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+        if (nextScenes && nextScenes[currSceneId]) {
+          nextScenes[currSceneId] = {
+            ...nextScenes[currSceneId],
+            annotations: {
+              ...(nextScenes[currSceneId].annotations || {}),
+              [annotation.id]: annotation,
+            },
+          };
+        }
+        return {
+          ...prev,
+          annotations: { ...(prev.annotations || {}), [annotation.id]: annotation },
+          ...(nextScenes ? { scenes: nextScenes } : {}),
+        };
+      });
       setSelectedAnnotationId(annotation.id);
-      sendWs({ type: 'annotation:create', payload: { annotation } });
+      sendWs({ type: 'annotation:create', payload: { annotation, sceneId: viewSceneIdRef.current } });
     },
     [role, annotationBrush, userName, recordHistory, sendWs]
   );
@@ -1667,7 +1773,10 @@ export default function App() {
   const handleUpdateAnnotation = useCallback(
     (id: string, patch: Partial<MapAnnotation>) => {
       if (role !== 'gm') return;
-      const existing = roomStateRef.current.annotations?.[id];
+      const currSceneId = viewSceneIdRef.current;
+      const existing =
+        roomStateRef.current.scenes?.[currSceneId]?.annotations?.[id] ||
+        roomStateRef.current.annotations?.[id];
       if (!existing) return;
       const nextAnn: MapAnnotation = { ...existing, ...patch };
       recordHistory({
@@ -1679,16 +1788,33 @@ export default function App() {
         timestamp: Date.now(),
       });
       setRoomState((prev) => {
-        if (!prev.annotations?.[id]) return prev;
+        const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+        let updatedScene = false;
+        if (nextScenes && nextScenes[currSceneId]?.annotations?.[id]) {
+          nextScenes[currSceneId] = {
+            ...nextScenes[currSceneId],
+            annotations: {
+              ...nextScenes[currSceneId].annotations,
+              [id]: nextAnn,
+            },
+          };
+          updatedScene = true;
+        }
+        if (!prev.annotations?.[id] && !updatedScene) return prev;
         return {
           ...prev,
-          annotations: {
-            ...prev.annotations,
-            [id]: nextAnn,
-          },
+          ...(prev.annotations?.[id]
+            ? {
+                annotations: {
+                  ...prev.annotations,
+                  [id]: nextAnn,
+                },
+              }
+            : {}),
+          ...(nextScenes ? { scenes: nextScenes } : {}),
         };
       });
-      sendWs({ type: 'annotation:update', payload: { id, patch } });
+      sendWs({ type: 'annotation:update', payload: { id, patch, sceneId: currSceneId } });
     },
     [role, recordHistory, sendWs]
   );
@@ -1696,7 +1822,10 @@ export default function App() {
   const handleDeleteAnnotation = useCallback(
     (id: string) => {
       if (role !== 'gm') return;
-      const existing = roomStateRef.current.annotations?.[id];
+      const currSceneId = viewSceneIdRef.current;
+      const existing =
+        roomStateRef.current.scenes?.[currSceneId]?.annotations?.[id] ||
+        roomStateRef.current.annotations?.[id];
       if (!existing) return;
       recordHistory({
         kind: 'annotation-delete',
@@ -1704,13 +1833,28 @@ export default function App() {
         annotation: { ...existing },
       });
       setRoomState((prev) => {
-        if (!prev.annotations?.[id]) return prev;
-        const next = { ...prev.annotations };
+        const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+        let removedFromScene = false;
+        if (nextScenes && nextScenes[currSceneId]?.annotations?.[id]) {
+          const nextSceneAnns = { ...nextScenes[currSceneId].annotations };
+          delete nextSceneAnns[id];
+          nextScenes[currSceneId] = {
+            ...nextScenes[currSceneId],
+            annotations: nextSceneAnns,
+          };
+          removedFromScene = true;
+        }
+        if (!prev.annotations?.[id] && !removedFromScene) return prev;
+        const next = { ...(prev.annotations || {}) };
         delete next[id];
-        return { ...prev, annotations: next };
+        return {
+          ...prev,
+          annotations: next,
+          ...(nextScenes ? { scenes: nextScenes } : {}),
+        };
       });
       setSelectedAnnotationId((curr) => (curr === id ? null : curr));
-      sendWs({ type: 'annotation:delete', payload: { id } });
+      sendWs({ type: 'annotation:delete', payload: { id, sceneId: currSceneId } });
     },
     [role, recordHistory, sendWs]
   );
@@ -1865,18 +2009,27 @@ export default function App() {
       let targetMinis: Record<string, MiniatureData>;
       let targetAnns: Record<string, MapAnnotation>;
       let sceneTitle: string;
+      let targetCols = curr.cols || BOARD_COLS;
+      let targetRows = curr.rows || BOARD_ROWS;
 
       if (custom) {
         targetTiles = JSON.parse(JSON.stringify(custom.tiles || {}));
         targetMinis = JSON.parse(JSON.stringify(custom.miniatures || {}));
         targetAnns = JSON.parse(JSON.stringify(custom.annotations || {}));
         sceneTitle = custom.name;
+        if (custom.cols) targetCols = custom.cols;
+        if (custom.rows) targetRows = custom.rows;
       } else {
         const preset = buildMapPreset((targetMapId || 'tavern') as MapPresetId);
         targetTiles = preset.tiles;
         targetMinis = preset.miniatures;
         targetAnns = preset.annotations;
         sceneTitle = targetMapId;
+      }
+
+      const currSceneId = viewSceneIdRef.current;
+      for (const m of Object.values(targetMinis)) {
+        m.sceneId = currSceneId;
       }
 
       // Preserva e migra heróis dos jogadores para o novo cenário
@@ -1915,13 +2068,30 @@ export default function App() {
         });
       }
 
-      setRoomState((prev) => ({
-        ...prev,
-        presetName: sceneTitle,
-        tiles: targetTiles,
-        miniatures: targetMinis,
-        annotations: targetAnns,
-      }));
+      setRoomState((prev) => {
+        const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+        if (nextScenes && nextScenes[currSceneId]) {
+          nextScenes[currSceneId] = {
+            ...nextScenes[currSceneId],
+            name: sceneTitle,
+            presetName: sceneTitle,
+            cols: targetCols,
+            rows: targetRows,
+            tiles: targetTiles,
+            annotations: targetAnns,
+          };
+        }
+        return {
+          ...prev,
+          presetName: sceneTitle,
+          cols: targetCols,
+          rows: targetRows,
+          tiles: targetTiles,
+          miniatures: targetMinis,
+          annotations: targetAnns,
+          ...(nextScenes ? { scenes: nextScenes } : {}),
+        };
+      });
 
       setSelectedMiniId(arrival?.miniId || null);
       setSelectedAnnotationId(null);
@@ -1929,7 +2099,10 @@ export default function App() {
       sendWs({
         type: 'map:restore',
         payload: {
+          sceneId: currSceneId,
           presetName: sceneTitle,
+          cols: targetCols,
+          rows: targetRows,
           tiles: targetTiles,
           miniatures: targetMinis,
           annotations: targetAnns,
@@ -1971,6 +2144,262 @@ export default function App() {
       sendWs({ type: 'scene:create', payload: { scene } });
     },
     [effectiveScenes, sendWs]
+  );
+
+  const handleApplyAiScenario = useCallback(
+    (plan: AiScenarioPlan, mode: 'replace' | 'new' = 'replace') => {
+      if (userSessionRef.current.role !== 'gm') return;
+      const currScene = roomStateRef.current.scenes?.[viewSceneIdRef.current];
+      const baseCols = currScene?.cols || roomStateRef.current.cols || BOARD_COLS;
+      const baseRows = currScene?.rows || roomStateRef.current.rows || BOARD_ROWS;
+      const validDim = (v: unknown) =>
+        typeof v === 'number' && Number.isInteger(v) && v >= 4 && v <= 64 ? v : null;
+      const requestedCols = validDim(plan.cols);
+      const requestedRows = validDim(plan.rows);
+      const cols = (mode === 'new' || plan.clear !== false) && requestedCols ? requestedCols : baseCols;
+      const rows = (mode === 'new' || plan.clear !== false) && requestedRows ? requestedRows : baseRows;
+      if (mode === 'replace' && plan.clear !== false && (cols !== baseCols || rows !== baseRows)) {
+        const sceneId = viewSceneIdRef.current;
+        setRoomState((prev) => ({
+          ...prev,
+          cols,
+          rows,
+          scenes: prev.scenes?.[sceneId]
+            ? {
+                ...prev.scenes,
+                [sceneId]: { ...prev.scenes[sceneId], cols, rows },
+              }
+            : prev.scenes,
+        }));
+      }
+      const clampInt = (value: unknown, max: number) =>
+        Math.max(0, Math.min(max - 1, Math.round(Number(value) || 0)));
+      const clampElev = (value: unknown) => Math.max(0, Math.min(4, Math.round(Number(value) || 0)));
+      const planned = new Map<string, TileCell>();
+      const blank = (x: number, z: number): TileCell => ({
+        x,
+        z,
+        terrain: 'void',
+        elevation: 0,
+        prop: 'none',
+        propRotation: 0,
+      });
+      const activeTiles =
+        roomStateRef.current.scenes?.[viewSceneIdRef.current]?.tiles ||
+        roomStateRef.current.tiles ||
+        {};
+      const isPartialReplace = mode === 'replace' && plan.clear === false;
+      const getCell = (x: number, z: number) => {
+        const key = tileKey(x, z);
+        let cell = planned.get(key);
+        if (!cell) {
+          const existing = isPartialReplace ? activeTiles[key] : undefined;
+          cell = existing ? { ...existing } : blank(x, z);
+          planned.set(key, cell);
+        }
+        return cell;
+      };
+
+      for (const fill of plan.fills || []) {
+        if (!VALID_TERRAINS.includes(fill.terrain as TileCell['terrain'])) continue;
+        const x1 = clampInt(Math.min(fill.x1, fill.x2), cols);
+        const x2 = clampInt(Math.max(fill.x1, fill.x2), cols);
+        const z1 = clampInt(Math.min(fill.z1, fill.z2), rows);
+        const z2 = clampInt(Math.max(fill.z1, fill.z2), rows);
+        for (let x = x1; x <= x2; x += 1) {
+          for (let z = z1; z <= z2; z += 1) {
+            const cell = getCell(x, z);
+            cell.terrain = fill.terrain as TileCell['terrain'];
+            cell.elevation = clampElev(fill.elevation);
+          }
+        }
+      }
+      for (const item of plan.props || []) {
+        if (!VALID_PROPS.includes(item.prop as TileCell['prop'])) continue;
+        const cell = getCell(clampInt(item.x, cols), clampInt(item.z, rows));
+        cell.prop = item.prop as TileCell['prop'];
+        cell.propRotation = ((Math.round(Number(item.rotation) || 0) % 4) + 4) % 4;
+        if (item.elevation !== undefined) cell.elevation = clampElev(item.elevation);
+      }
+      for (const block of plan.blocks || []) {
+        const x1 = clampInt(Math.min(block.x1, block.x2 ?? block.x1), cols);
+        const x2 = clampInt(Math.max(block.x1, block.x2 ?? block.x1), cols);
+        const z1 = clampInt(Math.min(block.z1, block.z2 ?? block.z1), rows);
+        const z2 = clampInt(Math.max(block.z1, block.z2 ?? block.z1), rows);
+        for (let x = x1; x <= x2; x += 1) {
+          for (let z = z1; z <= z2; z += 1) {
+            const cell = getCell(x, z);
+            cell.collision = true;
+            if (cell.terrain === 'void' && block.elevation !== undefined) {
+              cell.elevation = clampElev(block.elevation);
+            }
+          }
+        }
+      }
+      for (const block of plan.unblocks || []) {
+        const x1 = clampInt(Math.min(block.x1, block.x2 ?? block.x1), cols);
+        const x2 = clampInt(Math.max(block.x1, block.x2 ?? block.x1), cols);
+        const z1 = clampInt(Math.min(block.z1, block.z2 ?? block.z1), rows);
+        const z2 = clampInt(Math.max(block.z1, block.z2 ?? block.z1), rows);
+        for (let x = x1; x <= x2; x += 1) {
+          for (let z = z1; z <= z2; z += 1) {
+            const cell = getCell(x, z);
+            cell.collision = false;
+          }
+        }
+      }
+
+      const newSceneId = `scene-${Date.now()}`;
+      const targetSceneId = mode === 'new' ? newSceneId : viewSceneIdRef.current;
+      const buildObjects = () => {
+        const created: MiniatureData[] = [];
+        for (const item of plan.objects || []) {
+          const asset = CATALOG_BY_ID[String(item.asset).replace(/^cat:/, '')];
+          if (!asset) continue;
+          const offset = asset.footprint % 2 === 0 ? 0.5 : 0;
+          const isMonster = !asset.isPropOnly && asset.category === 'monster';
+          created.push({
+            id: `mini-${Math.random().toString(36).slice(2, 10)}`,
+            name: String(item.name || asset.name).slice(0, 32),
+            format: asset.format,
+            assetId: `cat:${asset.id}`,
+            assetName: asset.name,
+            remoteUrl: asset.url,
+            x: clampInt(item.x, cols) + offset,
+            z: clampInt(item.z, rows) + offset,
+            rotationY: (((Math.round(Number(item.rotation) || 0) % 4) + 4) % 4) * (Math.PI / 2),
+            footprint: asset.footprint,
+            scaleMultiplier: asset.scaleMultiplier * (Number(item.scale) > 0 ? Math.min(3, Number(item.scale)) : 1),
+            fixZUp: asset.fixZUp,
+            showBase: asset.isPropOnly ? false : asset.showBase,
+            baseStyle: asset.baseStyle,
+            color: asset.color,
+            finish: asset.finish,
+            hp: asset.isPropOnly ? 0 : isMonster ? 40 : 35,
+            maxHp: asset.isPropOnly ? 0 : isMonster ? 40 : 35,
+            ownerName: asset.isPropOnly || isMonster ? '__GM__' : '',
+            isPropOnly: asset.isPropOnly,
+            sceneId: targetSceneId,
+          });
+        }
+        return created;
+      };
+      const spawnObjects = () => buildObjects().forEach((mini) => handleCreateMini(mini));
+      const removeObjectsIn = (areas: Array<{ x1: number; z1: number; x2: number; z2: number }> | 'all') => {
+        for (const mini of Object.values(roomStateRef.current.miniatures)) {
+          if (!mini.isPropOnly) continue;
+          if (mini.sceneId && mini.sceneId !== viewSceneIdRef.current) continue;
+          const inside =
+            areas === 'all' ||
+            areas.some(
+              (a) =>
+                mini.x >= Math.min(a.x1, a.x2) - 0.5 &&
+                mini.x <= Math.max(a.x1, a.x2) + 0.5 &&
+                mini.z >= Math.min(a.z1, a.z2) - 0.5 &&
+                mini.z <= Math.max(a.z1, a.z2) + 0.5
+            );
+          if (inside) handleDeleteMini(mini.id);
+        }
+      };
+
+      if (mode === 'replace') handleSculptStrokeStart();
+      if (mode === 'replace' && plan.clear !== false) {
+        for (const existing of Object.values(activeTiles)) {
+          if (planned.has(tileKey(existing.x, existing.z))) continue;
+          if (existing.terrain === 'void' && existing.prop === 'none' && !existing.collision) continue;
+          handlePaintTile(blank(existing.x, existing.z));
+        }
+      }
+      if (mode === 'replace') {
+        planned.forEach((cell) => handlePaintTile(cell));
+        handleSculptStrokeEnd();
+        if (plan.clear !== false) removeObjectsIn('all');
+        else if (plan.removeObjects?.length) removeObjectsIn(plan.removeObjects);
+        spawnObjects();
+      }
+
+      const newAnnotations: MapAnnotation[] = [];
+      (plan.portals || []).forEach((portal, index) => {
+        newAnnotations.push({
+          id: `ann-${Date.now()}-p${index}-${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'portal',
+          x: clampInt(portal.x, cols),
+          z: clampInt(portal.z, rows),
+          radius: Math.max(1, Math.min(6, Math.round(Number(portal.radius) || 1))),
+          rotationY: 0,
+          color: '#a855f7',
+          label: String(portal.label || portal.targetMapName || 'Portal').slice(0, 60),
+          gmOnly: false,
+          createdBy: userName,
+          targetMapName: portal.targetMapName ? String(portal.targetMapName).slice(0, 80) : undefined,
+          targetX: portal.targetX !== undefined ? Number(portal.targetX) : undefined,
+          targetZ: portal.targetZ !== undefined ? Number(portal.targetZ) : undefined,
+          autoTeleport: false,
+        });
+      });
+      (plan.markers || []).forEach((marker, index) => {
+        newAnnotations.push({
+          id: `ann-${Date.now()}-m${index}-${Math.random().toString(36).slice(2, 5)}`,
+          kind: 'marker',
+          x: clampInt(marker.x, cols),
+          z: clampInt(marker.z, rows),
+          radius: Math.max(1, Math.min(6, Math.round(Number(marker.radius) || 1))),
+          rotationY: 0,
+          color: '#f59e0b',
+          label: String(marker.label || '').slice(0, 60),
+          gmOnly: Boolean(marker.gmOnly),
+          createdBy: userName,
+        });
+      });
+      if (mode === 'new') {
+        const tiles: Record<string, TileCell> = {};
+        planned.forEach((cell, key) => {
+          tiles[key] = cell;
+        });
+        const annotations: Record<string, MapAnnotation> = {};
+        newAnnotations.forEach((annotation) => {
+          annotations[annotation.id] = annotation;
+        });
+        handleCreateScene({
+          id: newSceneId,
+          name: String(plan.name || 'Cenário da IA').slice(0, 60),
+          presetName: 'blank',
+          cols,
+          rows,
+          tiles,
+          annotations,
+        });
+        spawnObjects();
+        return;
+      }
+      for (const annotation of newAnnotations) {
+        recordHistory({
+          kind: 'annotation-create',
+          label: `Marcador ${annotation.label || annotation.kind}`,
+          annotation: { ...annotation },
+        });
+        setRoomState((prev) => {
+          const currSceneId = viewSceneIdRef.current;
+          const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+          if (nextScenes && nextScenes[currSceneId]) {
+            nextScenes[currSceneId] = {
+              ...nextScenes[currSceneId],
+              annotations: {
+                ...(nextScenes[currSceneId].annotations || {}),
+                [annotation.id]: annotation,
+              },
+            };
+          }
+          return {
+            ...prev,
+            annotations: { ...(prev.annotations || {}), [annotation.id]: annotation },
+            ...(nextScenes ? { scenes: nextScenes } : {}),
+          };
+        });
+        sendWs({ type: 'annotation:create', payload: { annotation, sceneId: viewSceneIdRef.current } });
+      }
+    },
+    [handleCreateScene, handleCreateMini, handleDeleteMini, handlePaintTile, handleSculptStrokeStart, handleSculptStrokeEnd, recordHistory, sendWs, userName]
   );
 
   const handleDeleteScene = useCallback(
@@ -2170,9 +2599,10 @@ export default function App() {
   }, [cloneSnapshot, recordHistory, sendWs]);
 
   const handleSaveCurrentScenario = useCallback(
-    (name: string, description?: string) => {
-      const curr = roomStateRef.current;
+    (name: string, description?: string, overwriteId?: string) => {
+      const curr = sceneFilteredRoomState;
       const saved = saveScenario(name, curr.tiles, curr.miniatures, curr.annotations || {}, {
+        id: overwriteId || undefined,
         description,
         cols: curr.cols,
         rows: curr.rows,
@@ -2181,7 +2611,7 @@ export default function App() {
       setSavedScenariosList(getSavedScenarios());
       return saved;
     },
-    []
+    [sceneFilteredRoomState]
   );
 
   const handleDeleteScenario = useCallback((id: string) => {
@@ -2215,6 +2645,9 @@ export default function App() {
     (actor: SavedActorTemplate) => {
       const now = Date.now();
       const id = `actor-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const currScene = roomStateRef.current.scenes?.[viewSceneIdRef.current];
+      const cols = currScene?.cols || roomStateRef.current.cols || BOARD_COLS;
+      const rows = currScene?.rows || roomStateRef.current.rows || BOARD_ROWS;
       const newMini: MiniatureData = {
         id,
         name: actor.name,
@@ -2222,8 +2655,8 @@ export default function App() {
         assetId: actor.assetId,
         assetName: actor.assetName,
         remoteUrl: actor.remoteUrl,
-        x: 8,
-        z: 8,
+        x: Math.floor(cols / 2),
+        z: Math.floor(rows / 2),
         rotationY: 0,
         footprint: actor.footprint,
         scaleMultiplier: actor.scaleMultiplier,
@@ -2239,18 +2672,11 @@ export default function App() {
         sheet: actor.sheet ? JSON.parse(JSON.stringify(actor.sheet)) : undefined,
       };
 
-      setRoomState((prev) => ({
-        ...prev,
-        miniatures: {
-          ...prev.miniatures,
-          [id]: newMini,
-        },
-      }));
+      handleCreateMini(newMini);
       setSelectedMiniId(id);
-      sendWs({ type: 'mini:create', payload: { mini: newMini } });
       audioSynth.playMiniDrop();
     },
-    [sendWs]
+    [handleCreateMini]
   );
 
   const handleDeleteSavedActor = useCallback((id: string) => {
@@ -2443,6 +2869,7 @@ export default function App() {
         roomState={sceneFilteredRoomState}
         role={role}
         gmLayer={gmLayer}
+        showCollisionAreas={showCollisionAreas}
         userName={userName}
         userColor={userColor}
         isLobby={inLobby}
@@ -2454,6 +2881,7 @@ export default function App() {
         localRuler={localRuler}
         selectedMiniId={selectedMiniId}
         selectedAnnotationId={selectedAnnotationId}
+        followShoulderCamera={followShoulderCamera}
         cameraCommand={cameraCommand}
         onSelectMini={setSelectedMiniId}
         onSelectAnnotation={setSelectedAnnotationId}
@@ -2463,6 +2891,8 @@ export default function App() {
         onSculptStrokeStart={handleSculptStrokeStart}
         onSculptStrokeEnd={handleSculptStrokeEnd}
         onPlaceAnnotation={handlePlaceAnnotation}
+        onUpdateAnnotation={handleUpdateAnnotation}
+        onDeleteAnnotation={handleDeleteAnnotation}
         onLocalRulerChange={handleLocalRulerChange}
         onHoverInfo={setHoverInfo}
         onOpenContextMenu={(target) => {
@@ -2470,6 +2900,22 @@ export default function App() {
         }}
         onDismissContextMenu={() => setContextMenu(null)}
       />
+
+      {!inLobby && role === 'gm' && (
+        <button
+          type="button"
+          onClick={() => setShowCollisionAreas((value) => !value)}
+          aria-pressed={showCollisionAreas}
+          title="Mostrar ou ocultar os blocos invisíveis de colisão (apenas o Mestre vê)"
+          className={`fixed left-1/2 top-2 z-40 -translate-x-1/2 rounded-full border px-3 py-1 text-xs font-semibold shadow-lg cursor-pointer ${
+            showCollisionAreas
+              ? 'border-rose-400 bg-rose-950/90 text-rose-100'
+              : 'border-stone-600 bg-[#11151d]/90 text-stone-200 hover:border-stone-400'
+          }`}
+        >
+          {showCollisionAreas ? '👁 Ocultar blocos invisíveis' : '👁 Ver blocos invisíveis'}
+        </button>
+      )}
 
       {!inLobby && role === 'gm' && contextMenu && (
         <BoardContextMenu
@@ -2524,10 +2970,15 @@ export default function App() {
       ) : (
         <TabletopHUD
           roomState={roomState}
+          aiRoomState={sceneFilteredRoomState}
           connected={connected}
           role={role}
           gmLayer={gmLayer}
           onSetGmLayer={setGmLayer}
+          showCollisionAreas={showCollisionAreas}
+          onSetShowCollisionAreas={setShowCollisionAreas}
+          onPaintTile={handlePaintTile}
+          onApplyAiScenario={handleApplyAiScenario}
           userName={userName}
           userColor={userColor}
           firebaseUser={firebaseUser}
@@ -2574,9 +3025,12 @@ export default function App() {
           onResizeBoard={handleResizeBoard}
           onFillBoard={handleFillBoard}
           onRollDice={handleRollDice}
-          onCameraPreset={(preset) =>
-            setCameraCommand((prev) => ({ preset, seq: (prev?.seq || 0) + 1 }))
-          }
+          onCameraPreset={(preset) => {
+            setFollowShoulderCamera(false);
+            setCameraCommand((prev) => ({ preset, seq: (prev?.seq || 0) + 1 }));
+          }}
+          followShoulderCamera={followShoulderCamera}
+          onToggleShoulderCamera={() => setFollowShoulderCamera((prev) => !prev)}
           onToggleMute={handleToggleMute}
           onSwitchRole={handleSwitchRole}
           onOpenSheet={(id) => setSheetMiniId(id)}

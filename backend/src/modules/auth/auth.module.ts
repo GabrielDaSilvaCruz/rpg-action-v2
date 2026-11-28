@@ -12,7 +12,7 @@ import { PrismaService } from '../../infra/database/prisma.service';
     JwtModule.registerAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
-        secret: config.get<string>('JWT_SECRET', 'rpg_super_secret_jwt_key_2026'),
+        secret: config.getOrThrow<string>('JWT_SECRET'),
         signOptions: { expiresIn: config.get<string>('JWT_EXPIRES_IN', '7d') as any },
       }),
     }),
