@@ -43,6 +43,7 @@ import {
   RotateCw,
   Ruler,
   Save,
+  Search,
   ScrollText,
   Shield,
   Skull,
@@ -427,6 +428,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [newScenarioDesc, setNewScenarioDesc] = useState('');
   const [overwriteScenarioId, setOverwriteScenarioId] = useState('');
   const [showScenarioManagerModal, setShowScenarioManagerModal] = useState(false);
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [sheetSearch, setSheetSearch] = useState('');
+  const [scenarioSearch, setScenarioSearch] = useState('');
   const scenarioImportInputRef = useRef<HTMLInputElement | null>(null);
   const actorImportInputRef = useRef<HTMLInputElement | null>(null);
   const [libraryToast, setLibraryToast] = useState<string | null>(null);
@@ -2925,13 +2929,24 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
                     {/* View 1: Curated 3D Models with Live Turntable Preview before Spawn / Apply */}
                     {assetSourceView === 'catalog' && (() => {
+                      const q = catalogSearch.trim().toLowerCase();
                       const filteredCatalog = CURATED_3D_CATALOG.filter((c) => {
-                        if (catalogFilter === 'all') return true;
-                        if (catalogFilter === 'scenery') return Boolean(c.isPropOnly);
-                        return c.category === catalogFilter;
+                        const matchCat =
+                          catalogFilter === 'all'
+                            ? true
+                            : catalogFilter === 'scenery'
+                              ? Boolean(c.isPropOnly)
+                              : c.category === catalogFilter;
+                        if (!matchCat) return false;
+                        if (!q) return true;
+                        return (
+                          c.name.toLowerCase().includes(q) ||
+                          c.id.toLowerCase().includes(q) ||
+                          c.category.toLowerCase().includes(q)
+                        );
                       });
                       const previewItem =
-                        CATALOG_BY_ID[previewCatalogId] ||
+                        (q ? filteredCatalog[0] : CATALOG_BY_ID[previewCatalogId]) ||
                         filteredCatalog[0] ||
                         CURATED_3D_CATALOG[0];
 
@@ -2974,10 +2989,27 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                                 </button>
                               ))}
                             </div>
-                            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                              <span className="text-[11px] text-stone-400">
-                                Clique para pré-visualizar em 3D antes de colocar no mapa
-                              </span>
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 w-full">
+                              <div className="relative flex-1 min-w-[200px] max-w-sm">
+                                <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                <input
+                                  type="text"
+                                  value={catalogSearch}
+                                  onChange={(e) => setCatalogSearch(e.target.value)}
+                                  placeholder="Pesquisar objetos de cenário, heróis ou monstros..."
+                                  className="w-full pl-8 pr-7 py-1 text-xs bg-[#0b0e14] border border-stone-700/80 rounded-lg text-stone-100 placeholder:text-stone-500 focus:outline-none focus:border-amber-500/70"
+                                />
+                                {catalogSearch && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setCatalogSearch('')}
+                                    aria-label="Limpar pesquisa"
+                                    className="absolute right-2 top-1/2 -translate-y-1/2 text-stone-400 hover:text-white cursor-pointer"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
                               <button
                                 type="button"
                                 onClick={() => {
@@ -3939,12 +3971,23 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
                 {/* GM Tab: Character & Monster Sheets + 1-Click Monster Sheet Creator */}
                 {gmTab === 'sheets' && (() => {
+                  const sq = sheetSearch.trim().toLowerCase();
+                  const matchesSheet = (m: MiniatureData) => {
+                    if (!sq) return true;
+                    const s = resolveMiniSheet(m);
+                    return (
+                      m.name.toLowerCase().includes(sq) ||
+                      (m.ownerName || '').toLowerCase().includes(sq) ||
+                      (s.classOrRole || '').toLowerCase().includes(sq) ||
+                      (s.raceOrType || '').toLowerCase().includes(sq)
+                    );
+                  };
                   const actors = allMinis.filter((m) => !m.isPropOnly);
                   const heroMinis = actors.filter(
-                    (m) => !m.sheet?.isMonster && m.ownerName !== '__GM__'
+                    (m) => !m.sheet?.isMonster && m.ownerName !== '__GM__' && matchesSheet(m)
                   );
                   const monsterMinis = actors.filter(
-                    (m) => m.sheet?.isMonster || m.ownerName === '__GM__'
+                    (m) => (m.sheet?.isMonster || m.ownerName === '__GM__') && matchesSheet(m)
                   );
 
                   return (
@@ -4204,6 +4247,26 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       </div>
 
                       {/* Roster strips: Heroes & Monsters */}
+                      <div className="relative max-w-sm">
+                        <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={sheetSearch}
+                          onChange={(e) => setSheetSearch(e.target.value)}
+                          placeholder="Pesquisar personagem, herói, classe ou monstro..."
+                          className="w-full pl-8 pr-7 py-1 text-xs bg-[#0b0e14] border border-stone-700/80 rounded-lg text-stone-100 placeholder:text-stone-500 focus:outline-none focus:border-amber-500/70"
+                        />
+                        {sheetSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setSheetSearch('')}
+                            aria-label="Limpar pesquisa"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-stone-400 hover:text-white cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                         <div className="space-y-1">
                           <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-300">
@@ -5608,6 +5671,29 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               </div>
             </div>
 
+            {savedScenarios.length > 0 && (
+              <div className="relative shrink-0">
+                <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={scenarioSearch}
+                  onChange={(e) => setScenarioSearch(e.target.value)}
+                  placeholder="Pesquisar cenários salvos por nome ou descrição..."
+                  className="w-full pl-9 pr-8 py-1.5 text-xs bg-[#0c0f15] border border-stone-700/80 rounded-lg text-stone-100 placeholder:text-stone-500 focus:outline-none focus:border-amber-500/70"
+                />
+                {scenarioSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setScenarioSearch('')}
+                    aria-label="Limpar pesquisa de cenários"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
               {savedScenarios.length === 0 ? (
                 <div className="p-8 text-center bg-[#0c0f15] border border-dashed border-stone-800 rounded-xl space-y-2">
@@ -5616,8 +5702,23 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                     Crie seu mapa (esculpindo relevo, adicionando pinheiros, muros e tochas) e clique em "Salvar Cenário" na aba Terreno.
                   </p>
                 </div>
-              ) : (
-                savedScenarios.map((sc) => (
+              ) : (() => {
+                const scQ = scenarioSearch.trim().toLowerCase();
+                const filteredScenarios = scQ
+                  ? savedScenarios.filter(
+                      (sc) =>
+                        sc.name.toLowerCase().includes(scQ) ||
+                        (sc.description || '').toLowerCase().includes(scQ)
+                    )
+                  : savedScenarios;
+                if (filteredScenarios.length === 0) {
+                  return (
+                    <div className="p-6 text-center bg-[#0c0f15] border border-dashed border-stone-800 rounded-xl text-xs text-stone-400">
+                      Nenhum cenário encontrado para "{scenarioSearch}".
+                    </div>
+                  );
+                }
+                return filteredScenarios.map((sc) => (
                   <div
                     key={sc.id}
                     className="p-3.5 bg-[#141923] border border-stone-800 hover:border-amber-500/40 rounded-xl flex items-center justify-between gap-4 transition-colors"
@@ -5690,8 +5791,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       </button>
                     </div>
                   </div>
-                ))
-              )}
+                ));
+              })()}
             </div>
           </div>
         </div>
