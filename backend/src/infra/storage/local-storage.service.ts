@@ -14,7 +14,8 @@ export class LocalStorageService implements IStorageService {
   }
 
   async upload(file: Buffer, filename: string, contentType: string): Promise<UploadResult> {
-    const key = `${Date.now()}-${filename}`;
+    const safeName = path.basename(filename || 'asset').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const key = `${Date.now()}-${safeName}`;
     const filePath = path.join(this.uploadDir, key);
     await fs.promises.writeFile(filePath, file);
 

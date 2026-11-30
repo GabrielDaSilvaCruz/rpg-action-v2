@@ -1249,6 +1249,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             footprint: mini.footprint,
             scaleMultiplier: mini.scaleMultiplier,
             fixZUp: mini.fixZUp,
+            modelRotX: mini.modelRotX || 0,
+            modelRotY: mini.modelRotY || 0,
+            modelRotZ: mini.modelRotZ || 0,
             showBase: mini.showBase,
             finish: mini.finish,
             color: mini.color,
@@ -1288,7 +1291,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const seen = new Set<string>();
       for (const [id, mini] of Object.entries(state.miniatures)) {
         seen.add(id);
-        const visualSig = `${mini.format}:${mini.builtinKind}:${mini.assetId}:${mini.remoteUrl || ''}:${mini.footprint}:${mini.scaleMultiplier}:${mini.fixZUp}:${mini.showBase}:${mini.baseStyle || 'rune'}:${mini.color}:${mini.finish}:${mini.isPropOnly}`;
+        const visualSig = `${mini.format}:${mini.builtinKind}:${mini.assetId}:${mini.remoteUrl || ''}:${mini.footprint}:${mini.scaleMultiplier}:${mini.fixZUp}:${mini.modelRotX || 0}:${mini.modelRotY || 0}:${mini.modelRotZ || 0}:${mini.showBase}:${mini.baseStyle || 'rune'}:${mini.color}:${mini.finish}:${mini.isPropOnly}`;
         const targetY = getSurfaceYForCoord(state, mini.x, mini.z);
 
         const existing = miniEntries.get(id);
@@ -2535,13 +2538,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           propsRef.current.onUpdateAnnotation
         ) {
           e.preventDefault();
-          const nextRot = Math.round((ann.rotationY + Math.PI / 2) / (Math.PI / 2)) * (Math.PI / 2);
+          const nextRot = Math.round((ann.rotationY - Math.PI / 2) / (Math.PI / 2)) * (Math.PI / 2);
           propsRef.current.onUpdateAnnotation(ann.id, { rotationY: nextRot });
           audioSynth.playCursorMove();
           return;
         } else if ((e.key === 'q' || e.key === 'Q') && propsRef.current.onUpdateAnnotation) {
           e.preventDefault();
-          const nextRot = Math.round((ann.rotationY - Math.PI / 2) / (Math.PI / 2)) * (Math.PI / 2);
+          const nextRot = Math.round((ann.rotationY + Math.PI / 2) / (Math.PI / 2)) * (Math.PI / 2);
           propsRef.current.onUpdateAnnotation(ann.id, { rotationY: nextRot });
           audioSynth.playCursorMove();
           return;
@@ -2563,13 +2566,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         if (canUserControlMini(mini)) {
           if (e.key === 'e' || e.key === 'E' || e.key === 'r' || e.key === 'R') {
             e.preventDefault();
-            const nextRot = Math.round((mini.rotationY + Math.PI / 2) / (Math.PI / 2)) * (Math.PI / 2);
+            const nextRot = Math.round((mini.rotationY - Math.PI / 2) / (Math.PI / 2)) * (Math.PI / 2);
             propsRef.current.onMoveMini(mini.id, mini.x, mini.z, nextRot);
             audioSynth.playCursorMove();
             return;
           } else if (e.key === 'q' || e.key === 'Q') {
             e.preventDefault();
-            const nextRot = Math.round((mini.rotationY - Math.PI / 2) / (Math.PI / 2)) * (Math.PI / 2);
+            const nextRot = Math.round((mini.rotationY + Math.PI / 2) / (Math.PI / 2)) * (Math.PI / 2);
             propsRef.current.onMoveMini(mini.id, mini.x, mini.z, nextRot);
             audioSynth.playCursorMove();
             return;

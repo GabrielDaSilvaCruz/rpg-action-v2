@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { clone as cloneSkinnedObject } from 'three/addons/utils/SkeletonUtils.js';
 import {
   FootprintSize,
@@ -20,6 +22,10 @@ const parsedModelCache = new Map<string, THREE.Object3D>();
 const stlLoader = new STLLoader();
 const objLoader = new OBJLoader();
 const gltfLoader = new GLTFLoader();
+const dracoLoader = new DRACOLoader();
+dracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
+gltfLoader.setDRACOLoader(dracoLoader);
+gltfLoader.setMeshoptDecoder(MeshoptDecoder);
 
 /**
  * Limpa do cache em memória (RAM/VRAM) todos os modelos 3D e buffers que NÃO estão
@@ -219,7 +225,29 @@ export async function parseRawModel(
 
   let parsed: THREE.Object3D;
 
-  if (format === 'stl') {
+  // Auto-detecta o formato real pelos bytes iniciais caso o arquivo tenha extensão/format trocado
+  let effectiveFormat: ModelFormat = format;
+  if (buffer.byteLength >= 4 && ['stl', 'obj', 'glb', 'gltf'].includes(format)) {
+    const headerBytes = new Uint8Array(buffer, 0, Math.min(256, buffer.byteLength));
+    const isGlbMagic =
+      headerBytes[0] === 0x67 &&
+      headerBytes[1] === 0x6c &&
+      headerBytes[2] === 0x54 &&
+      headerBytes[3] === 0x46; // "glTF"
+    const headerText = new TextDecoder('utf-8', { fatal: false }).decode(headerBytes).trimStart();
+    const isGltfJson = headerText.startsWith('{');
+
+    if (isGlbMagic) {
+      effectiveFormat = 'glb';
+    } else if (isGltfJson && (format === 'glb' || format === 'gltf')) {
+      effectiveFormat = 'gltf';
+    } else if (format === 'glb' || format === 'gltf') {
+      const looksLikeObj = /^(#|mtllib|usemtl|o |g |v |vn |vt |f )/m.test(headerText);
+      effectiveFormat = looksLikeObj ? 'obj' : 'stl';
+    }
+  }
+
+  if (effectiveFormat === 'stl') {
     const geometry = stlLoader.parse(buffer);
     if (!geometry.attributes.normal) {
       geometry.computeVertexNormals();
@@ -232,7 +260,7 @@ export async function parseRawModel(
     const group = new THREE.Group();
     group.add(mesh);
     parsed = group;
-  } else if (format === 'obj') {
+  } else if (effectiveFormat === 'obj') {
     const text = new TextDecoder().decode(buffer);
     const obj = objLoader.parse(text);
     obj.traverse((child) => {
@@ -247,7 +275,7 @@ export async function parseRawModel(
       }
     });
     parsed = obj;
-  } else if (format === 'glb' || format === 'gltf') {
+  } else if (effectiveFormat === 'glb' || effectiveFormat === 'gltf') {
     parsed = await new Promise<THREE.Object3D>((resolve, reject) => {
       gltfLoader.parse(
         buffer,
@@ -284,6 +312,9 @@ export function normalizeAndDimensionModel(
     footprint: FootprintSize;
     scaleMultiplier: number;
     fixZUp: boolean;
+    modelRotX?: number;
+    modelRotY?: number;
+    modelRotZ?: number;
     showBase: boolean;
     finish: MiniFinish;
     color: string;
@@ -312,8 +343,18 @@ export function normalizeAndDimensionModel(
     }
   }
 
-  if (options.fixZUp) {
-    inner.rotation.x = -Math.PI / 2;
+  const rotXRad =
+    (((options.modelRotX || 0) * Math.PI) / 180) + (options.fixZUp ? -Math.PI / 2 : 0);
+  const rotYRad = ((options.modelRotY || 0) * Math.PI) / 180;
+  const rotZRad = ((options.modelRotZ || 0) * Math.PI) / 180;
+  if (rotXRad !== 0) {
+    inner.rotation.x = rotXRad;
+  }
+  if (rotYRad !== 0) {
+    inner.rotation.y = rotYRad;
+  }
+  if (rotZRad !== 0) {
+    inner.rotation.z = rotZRad;
   }
 
   // Apply finish material if requested or if mesh lacks textured PBR material

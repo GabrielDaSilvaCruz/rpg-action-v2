@@ -42,7 +42,8 @@ import {
   importActorFromJson,
 } from './utils/actorStorage';
 import { CATALOG_BY_ID } from './utils/assetCatalog';
-import { AiScenarioPlan, VALID_PROPS, VALID_TERRAINS } from './utils/aiScenario';
+import { AiScenarioPlan, AiSheetPatch, VALID_PROPS, VALID_TERRAINS } from './utils/aiScenario';
+import { canUserEditSheet, resolveMiniSheet } from './utils/sheetTemplates';
 import { BOARD_COLS, BOARD_ROWS, buildMapPreset } from './utils/mapPresets';
 import {
   getMiniCollisionDimensions,
@@ -1737,6 +1738,99 @@ export default function App() {
     [role, recordHistory, sendWs]
   );
 
+  const handleApplyAiSheet = useCallback(
+    (patch: AiSheetPatch): { ok: true; name: string } | { ok: false; error: string } => {
+      const editable = Object.values(roomStateRef.current.miniatures || {}).filter(
+        (m) => !m.isPropOnly && canUserEditSheet(m, role, userName)
+      );
+      if (editable.length === 0) {
+        return {
+          ok: false,
+          error: 'Nenhum personagem seu encontrado na mesa para atualizar a ficha.',
+        };
+      }
+
+      const norm = (s?: string) => (s || '').trim().toLowerCase();
+      const targetNameNorm = norm(patch.targetName || patch.name);
+      const target =
+        (patch.targetMiniId && editable.find((m) => m.id === patch.targetMiniId)) ||
+        (targetNameNorm &&
+          editable.find(
+            (m) => norm(m.name) === targetNameNorm || norm(m.name).includes(targetNameNorm) || targetNameNorm.includes(norm(m.name))
+          )) ||
+        (selectedMiniId && editable.find((m) => m.id === selectedMiniId)) ||
+        editable.find((m) => m.ownerName === userName) ||
+        editable[0];
+
+      const currentSheet = resolveMiniSheet(target);
+      const clampStat = (v: unknown, fallback: number) => {
+        const n = Math.round(Number(v));
+        return Number.isFinite(n) && n >= 1 && n <= 30 ? n : fallback;
+      };
+      const nextStats = {
+        str: patch.stats?.str !== undefined ? clampStat(patch.stats.str, currentSheet.stats.str) : currentSheet.stats.str,
+        dex: patch.stats?.dex !== undefined ? clampStat(patch.stats.dex, currentSheet.stats.dex) : currentSheet.stats.dex,
+        con: patch.stats?.con !== undefined ? clampStat(patch.stats.con, currentSheet.stats.con) : currentSheet.stats.con,
+        int: patch.stats?.int !== undefined ? clampStat(patch.stats.int, currentSheet.stats.int) : currentSheet.stats.int,
+        wis: patch.stats?.wis !== undefined ? clampStat(patch.stats.wis, currentSheet.stats.wis) : currentSheet.stats.wis,
+        cha: patch.stats?.cha !== undefined ? clampStat(patch.stats.cha, currentSheet.stats.cha) : currentSheet.stats.cha,
+      };
+      const nextAttacks = Array.isArray(patch.attacks)
+        ? patch.attacks
+            .slice(0, 10)
+            .filter((a) => a && typeof a.name === 'string' && a.name.trim())
+            .map((a) => ({
+              name: String(a.name).slice(0, 48),
+              bonus: String(a.bonus ?? '+0').slice(0, 12),
+              damage: String(a.damage ?? '').slice(0, 48),
+            }))
+        : currentSheet.attacks;
+
+      const mergedSheet: CharacterSheet = {
+        ...currentSheet,
+        raceOrType: typeof patch.raceOrType === 'string' ? patch.raceOrType.slice(0, 60) : currentSheet.raceOrType,
+        classOrRole: typeof patch.classOrRole === 'string' ? patch.classOrRole.slice(0, 60) : currentSheet.classOrRole,
+        levelOrCr: typeof patch.levelOrCr === 'string' ? patch.levelOrCr.slice(0, 32) : currentSheet.levelOrCr,
+        ac:
+          typeof patch.ac === 'number' && Number.isFinite(patch.ac)
+            ? Math.max(1, Math.min(40, Math.round(patch.ac)))
+            : currentSheet.ac,
+        speed: typeof patch.speed === 'string' ? patch.speed.slice(0, 32) : currentSheet.speed,
+        initiativeBonus:
+          typeof patch.initiativeBonus === 'number' && Number.isFinite(patch.initiativeBonus)
+            ? Math.max(-10, Math.min(20, Math.round(patch.initiativeBonus)))
+            : currentSheet.initiativeBonus,
+        stats: nextStats,
+        attacks: nextAttacks,
+        abilities: typeof patch.abilities === 'string' ? patch.abilities : currentSheet.abilities,
+        equipment: typeof patch.equipment === 'string' ? patch.equipment : currentSheet.equipment,
+        notes: typeof patch.notes === 'string' ? patch.notes : currentSheet.notes,
+      };
+
+      const nextMaxHp =
+        typeof patch.maxHp === 'number' && Number.isFinite(patch.maxHp) && patch.maxHp > 0
+          ? Math.min(9999, Math.round(patch.maxHp))
+          : target.maxHp;
+      const nextHp =
+        typeof patch.hp === 'number' && Number.isFinite(patch.hp)
+          ? Math.max(0, Math.min(nextMaxHp, Math.round(patch.hp)))
+          : Math.min(target.hp, nextMaxHp);
+      const nextName =
+        typeof patch.name === 'string' && patch.name.trim() ? patch.name.trim().slice(0, 32) : target.name;
+
+      handleSaveSheet(target.id, {
+        name: nextName,
+        hp: nextHp,
+        maxHp: nextMaxHp,
+        sheet: mergedSheet,
+        ownerName: target.ownerName,
+      });
+
+      return { ok: true, name: nextName };
+    },
+    [role, userName, selectedMiniId, handleSaveSheet]
+  );
+
   const handleTriggerAttack = useCallback(
     (attackerId: string, target: { targetId?: string; x: number; z: number }) => {
       const attacker = roomStateRef.current.miniatures?.[attackerId];
@@ -1796,7 +1890,7 @@ export default function App() {
         targetMapName: annotationBrush.targetMapName,
         targetX: annotationBrush.targetX,
         targetZ: annotationBrush.targetZ,
-        autoTeleport: annotationBrush.autoTeleport,
+        autoTeleport: false,
       };
       recordHistory({
         kind: 'annotation-create',
@@ -2466,16 +2560,29 @@ export default function App() {
         alert('A mesa precisa ter ao menos um mapa ativo.');
         return;
       }
+      const firstSceneId = Object.keys(scenes)[0];
       const nextScenes = { ...scenes };
       delete nextScenes[sceneId];
       const remainingId = Object.keys(nextScenes)[0];
       if (viewSceneIdRef.current === sceneId) {
         setViewSceneId(remainingId);
       }
-      setRoomState((prev) => ({
-        ...prev,
-        scenes: nextScenes,
-      }));
+      setRoomState((prev) => {
+        const nextMinis: Record<string, MiniatureData> = {};
+        for (const [id, m] of Object.entries(prev.miniatures || {})) {
+          const belongsToDeleted = m.sceneId === sceneId || (!m.sceneId && sceneId === firstSceneId);
+          if (!belongsToDeleted) {
+            nextMinis[id] = m;
+          } else if (!m.isPropOnly && !m.sheet?.isMonster) {
+            nextMinis[id] = { ...m, sceneId: remainingId };
+          }
+        }
+        return {
+          ...prev,
+          scenes: nextScenes,
+          miniatures: nextMinis,
+        };
+      });
       sendWs({ type: 'scene:delete', payload: { sceneId } });
     },
     [effectiveScenes, sendWs]
@@ -2608,19 +2715,14 @@ export default function App() {
     (portal: MapAnnotation, miniId: string) => {
       const mini = roomStateRef.current.miniatures[miniId];
       if (!mini) return;
-      if (portal.autoTeleport) {
-        audioSynth.playPortalTeleport();
-        handleExecutePortalTeleport(portal, miniId);
-      } else {
-        audioSynth.playPortalTeleport();
-        setActivePortalPrompt({
-          portal,
-          miniId,
-          miniName: mini.name,
-        });
-      }
+      audioSynth.playPortalTeleport();
+      setActivePortalPrompt({
+        portal,
+        miniId,
+        miniName: mini.name,
+      });
     },
-    [handleExecutePortalTeleport]
+    []
   );
 
   const handleClearCharacters = useCallback(() => {
@@ -2654,6 +2756,100 @@ export default function App() {
       },
     });
   }, [cloneSnapshot, recordHistory, sendWs]);
+
+  const handleClearSceneProps = useCallback(() => {
+    if (role !== 'gm') return;
+    const currSceneId = viewSceneIdRef.current;
+    const curr = roomStateRef.current;
+    const firstSceneId = Object.keys(curr.scenes || effectiveScenes)[0] || 'scene-default';
+    const nextMinis: Record<string, MiniatureData> = {};
+    for (const [id, m] of Object.entries(curr.miniatures || {})) {
+      const inCurrScene = m.sceneId === currSceneId || (!m.sceneId && currSceneId === firstSceneId);
+      if (inCurrScene && m.isPropOnly) continue;
+      nextMinis[id] = m;
+    }
+    const activeTiles = curr.scenes?.[currSceneId]?.tiles || curr.tiles;
+    const activeAnns = curr.scenes?.[currSceneId]?.annotations || curr.annotations;
+    const before = cloneSnapshot(curr.presetName, activeTiles, curr.miniatures, activeAnns);
+    const after = cloneSnapshot(curr.presetName, activeTiles, nextMinis, activeAnns);
+    recordHistory({
+      kind: 'preset',
+      label: 'Limpar objetos 3D do cenário',
+      before,
+      after,
+    });
+    setRoomState((prev) => ({
+      ...prev,
+      miniatures: nextMinis,
+    }));
+    setSelectedMiniId(null);
+    sendWs({
+      type: 'map:restore',
+      payload: {
+        sceneId: currSceneId,
+        presetName: curr.presetName,
+        tiles: activeTiles,
+        miniatures: nextMinis,
+        annotations: activeAnns,
+      },
+    });
+  }, [role, effectiveScenes, cloneSnapshot, recordHistory, sendWs]);
+
+  const handleResetSceneFromScratch = useCallback(() => {
+    if (role !== 'gm') return;
+    const currSceneId = viewSceneIdRef.current;
+    const curr = roomStateRef.current;
+    const firstSceneId = Object.keys(curr.scenes || effectiveScenes)[0] || 'scene-default';
+    const nextMinis: Record<string, MiniatureData> = {};
+    for (const [id, m] of Object.entries(curr.miniatures || {})) {
+      const inCurrScene = m.sceneId === currSceneId || (!m.sceneId && currSceneId === firstSceneId);
+      if (inCurrScene) continue;
+      nextMinis[id] = m;
+    }
+    const emptyTiles: Record<string, TileCell> = {};
+    const emptyAnns: Record<string, MapAnnotation> = {};
+    const activeTiles = curr.scenes?.[currSceneId]?.tiles || curr.tiles;
+    const activeAnns = curr.scenes?.[currSceneId]?.annotations || curr.annotations;
+    const before = cloneSnapshot(curr.presetName, activeTiles, curr.miniatures, activeAnns);
+    const after = cloneSnapshot('blank', emptyTiles, nextMinis, emptyAnns);
+    recordHistory({
+      kind: 'preset',
+      label: 'Zerar mapa do zero',
+      before,
+      after,
+    });
+    setRoomState((prev) => {
+      const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+      if (nextScenes && nextScenes[currSceneId]) {
+        nextScenes[currSceneId] = {
+          ...nextScenes[currSceneId],
+          presetName: 'blank',
+          tiles: emptyTiles,
+          annotations: emptyAnns,
+        };
+      }
+      return {
+        ...prev,
+        presetName: 'blank',
+        tiles: emptyTiles,
+        miniatures: nextMinis,
+        annotations: emptyAnns,
+        ...(nextScenes ? { scenes: nextScenes } : {}),
+      };
+    });
+    setSelectedMiniId(null);
+    setSelectedAnnotationId(null);
+    sendWs({
+      type: 'map:restore',
+      payload: {
+        sceneId: currSceneId,
+        presetName: 'blank',
+        tiles: emptyTiles,
+        miniatures: nextMinis,
+        annotations: emptyAnns,
+      },
+    });
+  }, [role, effectiveScenes, cloneSnapshot, recordHistory, sendWs]);
 
   const handleSaveCurrentScenario = useCallback(
     (name: string, description?: string, overwriteId?: string) => {
@@ -3057,6 +3253,7 @@ export default function App() {
           onSetShowCollisionAreas={setShowCollisionAreas}
           onPaintTile={handlePaintTile}
           onApplyAiScenario={handleApplyAiScenario}
+          onApplyAiSheet={handleApplyAiSheet}
           userName={userName}
           userColor={userColor}
           firebaseUser={firebaseUser}
@@ -3128,6 +3325,8 @@ export default function App() {
           onExportScenario={handleExportScenario}
           onImportScenario={handleImportScenario}
           onClearCharacters={handleClearCharacters}
+          onClearSceneProps={handleClearSceneProps}
+          onResetSceneFromScratch={handleResetSceneFromScratch}
           savedActors={savedActorsList}
           onSaveActorToLibrary={handleSaveActorToLibrary}
           onSpawnActorFromLibrary={handleSpawnActorFromLibrary}

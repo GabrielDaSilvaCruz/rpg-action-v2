@@ -591,13 +591,18 @@ export class RoomsGateway implements OnGatewayConnection, OnGatewayDisconnect {
         case 'scene:delete': {
           const { sceneId } = msg.payload || {};
           if (sceneId && room.scenes && room.scenes[sceneId]) {
+            const firstSceneId = Object.keys(room.scenes)[0];
             delete room.scenes[sceneId];
             if (room.activeSceneId === sceneId) {
               room.activeSceneId = Object.keys(room.scenes)[0] || 'scene-default';
             }
-            // Move any miniatures from deleted scene to activeSceneId
-            for (const m of Object.values(room.miniatures || {})) {
-              if (m.sceneId === sceneId) {
+            // Remove scenery objects and monsters of the deleted scene; keep only player heroes
+            for (const [miniId, m] of Object.entries(room.miniatures || {})) {
+              const belongsToDeleted = m.sceneId === sceneId || (!m.sceneId && sceneId === firstSceneId);
+              if (!belongsToDeleted) continue;
+              if (m.isPropOnly || m.sheet?.isMonster) {
+                delete room.miniatures[miniId];
+              } else {
                 m.sceneId = room.activeSceneId;
               }
             }

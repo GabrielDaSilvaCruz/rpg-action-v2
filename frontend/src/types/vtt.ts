@@ -116,6 +116,9 @@ export interface MiniatureData {
   footprint: FootprintSize;
   scaleMultiplier: number;
   fixZUp: boolean;
+  modelRotX?: number; // Rotacao extra em graus no eixo X (0, 90, 180, 270)
+  modelRotY?: number; // Rotacao extra em graus no eixo Y / horizontal (0, 90, 180, 270)
+  modelRotZ?: number; // Rotacao extra em graus no eixo Z (0, 90, 180, 270)
   showBase: boolean;
   baseStyle?: BaseStyle;
   color: string;
@@ -224,6 +227,9 @@ export interface SavedActorTemplate {
   footprint: FootprintSize;
   scaleMultiplier: number;
   fixZUp: boolean;
+  modelRotX?: number; // Rotacao extra em graus no eixo X (0, 90, 180, 270)
+  modelRotY?: number; // Rotacao extra em graus no eixo Y / horizontal (0, 90, 180, 270)
+  modelRotZ?: number; // Rotacao extra em graus no eixo Z (0, 90, 180, 270)
   showBase: boolean;
   baseStyle?: BaseStyle;
   color: string;

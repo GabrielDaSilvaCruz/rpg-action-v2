@@ -132,6 +132,9 @@ interface TabletopHUDProps {
   showCollisionAreas: boolean;
   onPaintTile?: (cell: import('../types/vtt').TileCell) => void;
   onApplyAiScenario?: (plan: import('../utils/aiScenario').AiScenarioPlan, mode?: 'replace' | 'new') => void;
+  onApplyAiSheet?: (
+    patch: import('../utils/aiScenario').AiSheetPatch
+  ) => { ok: true; name: string } | { ok: false; error: string };
   annotationBrush: AnnotationBrush;
   measureRule: MeasureRule;
   measureSnap: boolean;
@@ -196,6 +199,8 @@ interface TabletopHUDProps {
   onExportScenario?: (scenario: SavedScenario) => void;
   onImportScenario?: (file: File) => void;
   onClearCharacters?: () => void;
+  onClearSceneProps?: () => void;
+  onResetSceneFromScratch?: () => void;
   savedActors?: SavedActorTemplate[];
   onSaveActorToLibrary?: (mini: MiniatureData) => void;
   onSpawnActorFromLibrary?: (actor: SavedActorTemplate) => void;
@@ -251,7 +256,7 @@ const FINISHES: { id: MiniFinish; label: string }[] = [
   { id: 'bronze', label: 'Bronze' },
   { id: 'gold', label: 'Ouro' },
   { id: 'arcane', label: 'Arcano' },
-  { id: 'original', label: 'Original' },
+  { id: 'original', label: 'Manter Textura Original' },
 ];
 
 const MINI_COLORS = ['#d97706', '#0ea5e9', '#10b981', '#ef4444', '#a855f7', '#a8a29e'];
@@ -312,6 +317,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   showCollisionAreas,
   onPaintTile,
   onApplyAiScenario,
+  onApplyAiSheet,
   annotationBrush,
   measureRule,
   measureSnap,
@@ -371,6 +377,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   onExportScenario,
   onImportScenario,
   onClearCharacters,
+  onClearSceneProps,
+  onResetSceneFromScratch,
   savedActors = [],
   onSaveActorToLibrary,
   onSpawnActorFromLibrary,
@@ -488,6 +496,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     footprint: FootprintSize;
     scaleMultiplier: number;
     fixZUp: boolean;
+    modelRotX: number;
+    modelRotY: number;
+    modelRotZ: number;
     showBase: boolean;
     baseStyle: BaseStyle;
     finish: MiniFinish;
@@ -579,6 +590,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           footprint: 1,
           scaleMultiplier: 1,
           fixZUp: false,
+          modelRotX: 0,
+          modelRotY: 0,
+          modelRotZ: 0,
           showBase: false,
           baseStyle: 'rune',
           finish: 'original',
@@ -593,8 +607,26 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     }
 
     const defaultZUp = format === 'stl';
-    const defaultFinish: MiniFinish = format === 'glb' || format === 'gltf' ? 'original' : 'stone';
     const rawObj = await parseRawModel(format, buffer);
+    let hasEmbeddedTexture = format === 'glb' || format === 'gltf';
+    if (!hasEmbeddedTexture) {
+      rawObj.traverse((child) => {
+        const mesh = child as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        if (mesh.geometry?.attributes?.color) {
+          hasEmbeddedTexture = true;
+          return;
+        }
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (m && 'map' in m && (m as THREE.MeshStandardMaterial).map) {
+            hasEmbeddedTexture = true;
+            return;
+          }
+        }
+      });
+    }
+    const defaultFinish: MiniFinish = hasEmbeddedTexture ? 'original' : 'stone';
     const { info } = normalizeAndDimensionModel(rawObj, {
       footprint: 1,
       scaleMultiplier: 1,
@@ -616,6 +648,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         footprint: 1,
         scaleMultiplier: 1,
         fixZUp: defaultZUp,
+        modelRotX: 0,
+        modelRotY: 0,
+        modelRotZ: 0,
         showBase: true,
         baseStyle: 'rune',
         finish: defaultFinish,
@@ -628,13 +663,33 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     });
   };
 
+  const readFileBufferSafe = async (file: File): Promise<ArrayBuffer> => {
+    try {
+      return await file.arrayBuffer();
+    } catch {
+      return await new Promise<ArrayBuffer>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as ArrayBuffer);
+        reader.onerror = () =>
+          reject(
+            reader.error ||
+              new Error(
+                'O navegador perdeu permissão de leitura deste arquivo. Se ele estiver em uma pasta compactada (.zip) ou sem permissão, extraia para Documentos/Downloads e tente novamente.'
+              )
+          );
+        reader.readAsArrayBuffer(file);
+      });
+    }
+  };
+
   const handleFileChosen = async (file: File) => {
     setImportError(null);
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
     if (['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
       try {
-        const buffer = await file.arrayBuffer();
-        await stageParsedModel(buffer, file.name, 'image', file);
+        const buffer = await readFileBufferSafe(file);
+        const memFile = new File([buffer], file.name, { type: file.type });
+        await stageParsedModel(buffer, file.name, 'image', memFile);
       } catch (err) {
         console.error(err);
         setImportError('Nao foi possivel ler esta imagem para criar o Tazo.');
@@ -650,11 +705,17 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     }
 
     try {
-      const buffer = await file.arrayBuffer();
-      await stageParsedModel(buffer, file.name, ext as ModelFormat, file);
+      const buffer = await readFileBufferSafe(file);
+      const memFile = new File([buffer], file.name, { type: file.type });
+      await stageParsedModel(buffer, file.name, ext as ModelFormat, memFile);
     } catch (err) {
       console.error(err);
-      setImportError('Nao foi possivel ler a malha 3D deste arquivo.');
+      const detail = err instanceof Error && err.message ? ` (${err.message.slice(0, 140)})` : '';
+      const gltfHint =
+        ext === 'gltf'
+          ? ' Arquivos .GLTF dependem de .bin/texturas externas — prefira exportar como .GLB único.'
+          : '';
+      setImportError(`Nao foi possivel ler a malha 3D deste arquivo.${detail}${gltfHint}`);
     }
   };
 
@@ -698,6 +759,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
             footprint: next.footprint,
             scaleMultiplier: next.scaleMultiplier,
             fixZUp: next.fixZUp,
+            modelRotX: next.modelRotX,
+            modelRotY: next.modelRotY,
+            modelRotZ: next.modelRotZ,
             showBase: next.showBase,
             finish: next.finish,
             color: next.color,
@@ -732,25 +796,79 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       const uploadedImg = await uploadImageFileAsTazoAsset(importDraft.file);
       return { assetId: uploadedImg.assetId, assetName: uploadedImg.name };
     }
-    const arrayBuf = await importDraft.file.arrayBuffer();
-    const bytes = new Uint8Array(arrayBuf);
-    let binary = '';
-    const chunkSize = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    const readBlobAsBase64 = (blob: Blob) =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const str = String(reader.result || '');
+          resolve(str.includes(',') ? str.split(',')[1] : str);
+        };
+        reader.onerror = () => reject(new Error('Falha ao ler arquivo 3D no navegador.'));
+        reader.readAsDataURL(blob);
+      });
+
+    const CHUNK_SIZE = 3 * 1024 * 1024; // 3 MB por parte (~4 MB em Base64) -> passa por Nginx e Cloudflare
+    const file = importDraft.file;
+
+    if (file.size > CHUNK_SIZE) {
+      const uploadId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+      let finalResult: { assetId?: string; name?: string } | null = null;
+      for (let i = 0; i < totalChunks; i += 1) {
+        const slice = file.slice(i * CHUNK_SIZE, Math.min(file.size, (i + 1) * CHUNK_SIZE));
+        const chunkBase64 = await readBlobAsBase64(slice);
+        const res = await fetch(apiUrl('/api/assets/chunk'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            uploadId,
+            chunkIndex: i,
+            totalChunks,
+            name: file.name,
+            format: importDraft.format,
+            dataBase64: chunkBase64,
+          }),
+        });
+        if (!res.ok) {
+          const errData = (await res.json().catch(() => ({}))) as {
+            error?: string;
+            message?: string | string[];
+          };
+          const detail = Array.isArray(errData.message)
+            ? errData.message.join(' ')
+            : errData.message || errData.error;
+          throw new Error(detail || `Erro ao enviar parte ${i + 1}/${totalChunks} do arquivo 3D (HTTP ${res.status})`);
+        }
+        finalResult = (await res.json()) as { assetId?: string; name?: string };
+      }
+      if (!finalResult?.assetId) {
+        throw new Error('Falha ao concluir envio do arquivo 3D.');
+      }
+      return { assetId: finalResult.assetId, assetName: finalResult.name || file.name };
     }
+
+    const base64Payload = await readBlobAsBase64(file);
     const res = await fetch(apiUrl('/api/assets'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        name: importDraft.file.name,
+        name: file.name,
         format: importDraft.format,
-        dataBase64: btoa(binary),
+        dataBase64: base64Payload,
       }),
     });
     if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error || 'Erro ao enviar arquivo 3D');
+      const errData = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        message?: string | string[];
+      };
+      const detail = Array.isArray(errData.message)
+        ? errData.message.join(' ')
+        : errData.message || errData.error;
+      if (res.status === 413) {
+        throw new Error('Arquivo 3D muito grande para o servidor (HTTP 413).');
+      }
+      throw new Error(detail || `Erro ao enviar arquivo 3D (HTTP ${res.status})`);
     }
     const uploaded = (await res.json()) as { assetId: string; name: string };
     return { assetId: uploaded.assetId, assetName: uploaded.name };
@@ -773,6 +891,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           footprint: importDraft.footprint,
           scaleMultiplier: importDraft.scaleMultiplier,
           fixZUp: importDraft.fixZUp,
+          modelRotX: importDraft.modelRotX,
+          modelRotY: importDraft.modelRotY,
+          modelRotZ: importDraft.modelRotZ,
           showBase: importDraft.format === 'image' ? false : importDraft.showBase,
           baseStyle: importDraft.baseStyle,
           finish: importDraft.finish,
@@ -797,6 +918,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         footprint: importDraft.footprint,
         scaleMultiplier: importDraft.scaleMultiplier,
         fixZUp: importDraft.fixZUp,
+        modelRotX: importDraft.modelRotX,
+        modelRotY: importDraft.modelRotY,
+        modelRotZ: importDraft.modelRotZ,
         showBase: importDraft.format === 'image' ? false : importDraft.showBase,
         baseStyle: importDraft.baseStyle,
         color: importDraft.color,
@@ -1099,29 +1223,81 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         if (!['stl', 'obj', 'glb', 'gltf'].includes(ext)) {
           throw new Error('Formato invalido. Use .STL, .OBJ, .GLB ou .GLTF.');
         }
-        const arrayBuf = await playerCustomFile.arrayBuffer();
-        const bytes = new Uint8Array(arrayBuf);
-        let binary = '';
-        const chunkSize = 0x8000;
-        for (let i = 0; i < bytes.length; i += chunkSize) {
-          binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+        const readBlobAsBase64 = (blob: Blob) =>
+          new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              const str = String(reader.result || '');
+              resolve(str.includes(',') ? str.split(',')[1] : str);
+            };
+            reader.onerror = () => reject(new Error('Falha ao ler arquivo 3D no navegador.'));
+            reader.readAsDataURL(blob);
+          });
+        const CHUNK_SIZE = 3 * 1024 * 1024;
+        if (playerCustomFile.size > CHUNK_SIZE) {
+          const uploadId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          const totalChunks = Math.ceil(playerCustomFile.size / CHUNK_SIZE);
+          let finalResult: { assetId?: string; name?: string } | null = null;
+          for (let i = 0; i < totalChunks; i += 1) {
+            const slice = playerCustomFile.slice(
+              i * CHUNK_SIZE,
+              Math.min(playerCustomFile.size, (i + 1) * CHUNK_SIZE)
+            );
+            const chunkBase64 = await readBlobAsBase64(slice);
+            const res = await fetch(apiUrl('/api/assets/chunk'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                uploadId,
+                chunkIndex: i,
+                totalChunks,
+                name: playerCustomFile.name,
+                format: ext,
+                dataBase64: chunkBase64,
+              }),
+            });
+            if (!res.ok) {
+              const errData = (await res.json().catch(() => ({}))) as {
+                error?: string;
+                message?: string | string[];
+              };
+              const detail = Array.isArray(errData.message)
+                ? errData.message.join(' ')
+                : errData.message || errData.error;
+              throw new Error(detail || `Falha ao enviar parte ${i + 1}/${totalChunks} do modelo 3D (HTTP ${res.status}).`);
+            }
+            finalResult = (await res.json()) as { assetId?: string; name?: string };
+          }
+          if (!finalResult?.assetId) {
+            throw new Error('Falha ao concluir envio do modelo 3D.');
+          }
+          assetId = finalResult.assetId;
+          assetName = finalResult.name || playerCustomFile.name;
+        } else {
+          const base64Payload = await readBlobAsBase64(playerCustomFile);
+          const res = await fetch(apiUrl('/api/assets'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: playerCustomFile.name,
+              format: ext,
+              dataBase64: base64Payload,
+            }),
+          });
+          if (!res.ok) {
+            const errData = (await res.json().catch(() => ({}))) as {
+              error?: string;
+              message?: string | string[];
+            };
+            const detail = Array.isArray(errData.message)
+              ? errData.message.join(' ')
+              : errData.message || errData.error;
+            throw new Error(detail || `Falha ao enviar modelo 3D (HTTP ${res.status}).`);
+          }
+          const uploaded = (await res.json()) as { assetId: string; name: string };
+          assetId = uploaded.assetId;
+          assetName = uploaded.name;
         }
-        const res = await fetch(apiUrl('/api/assets'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: playerCustomFile.name,
-            format: ext,
-            dataBase64: btoa(binary),
-          }),
-        });
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          throw new Error(errData.error || 'Falha ao enviar modelo 3D.');
-        }
-        const uploaded = (await res.json()) as { assetId: string; name: string };
-        assetId = uploaded.assetId;
-        assetName = uploaded.name;
         format = ext as ModelFormat;
         remoteUrlField = undefined;
         fixZUp = ext === 'stl';
@@ -2614,6 +2790,40 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           <span>Limpar Personagens ({charCount})</span>
                         </button>
                       )}
+
+                      {propCount > 0 && onClearSceneProps && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (confirm(`Remover todos os ${propCount} objetos 3D de cenário deste mapa? (Dá para desfazer com Ctrl+Z)`)) {
+                              onClearSceneProps();
+                              showToast('Todos os objetos 3D deste mapa foram removidos!');
+                            }
+                          }}
+                          title="Remover todos os modelos/objetos 3D de cenário da cena atual"
+                          className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs bg-rose-950/60 hover:bg-rose-900 border border-rose-500/40 rounded-lg text-rose-300 cursor-pointer transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Limpar Objetos 3D ({propCount})</span>
+                        </button>
+                      )}
+
+                      {onResetSceneFromScratch && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (confirm('Zerar TODO este mapa (terreno, objetos 3D, personagens, colisões e portais) para começar do zero? (Dá para desfazer com Ctrl+Z)')) {
+                              onResetSceneFromScratch();
+                              showToast('Mapa zerado do zero!');
+                            }
+                          }}
+                          title="Deletar tudo neste mapa e começar do zero"
+                          className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs bg-red-950/80 hover:bg-red-900 border border-red-500/50 rounded-lg text-red-200 font-semibold cursor-pointer transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Zerar Tudo (do zero)</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
@@ -2655,13 +2865,14 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           type="file"
                           accept=".png,.jpg,.jpeg,.webp"
                           className="hidden"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
+                          onChange={async (e) => {
+                            const inputEl = e.currentTarget;
+                            const f = inputEl.files?.[0];
                             if (f) {
                               setAssetSourceView('import');
-                              handleFileChosen(f);
+                              await handleFileChosen(f);
                             }
-                            e.target.value = '';
+                            inputEl.value = '';
                           }}
                         />
                         <button
@@ -2678,13 +2889,14 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           type="file"
                           accept=".stl,.obj,.glb,.gltf,.png,.jpg,.jpeg,.webp"
                           className="hidden"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
+                          onChange={async (e) => {
+                            const inputEl = e.currentTarget;
+                            const f = inputEl.files?.[0];
                             if (f) {
                               setAssetSourceView('import');
-                              handleFileChosen(f);
+                              await handleFileChosen(f);
                             }
-                            e.target.value = '';
+                            inputEl.value = '';
                           }}
                         />
                         <button
@@ -2949,6 +3161,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           footprint={importDraft.footprint}
                           scaleMultiplier={importDraft.scaleMultiplier}
                           fixZUp={importDraft.fixZUp}
+                          modelRotX={importDraft.modelRotX}
+                          modelRotY={importDraft.modelRotY}
+                          modelRotZ={importDraft.modelRotZ}
                           showBase={importDraft.format === 'image' ? false : importDraft.showBase}
                           baseStyle={importDraft.baseStyle}
                           finish={importDraft.finish}
@@ -3073,17 +3288,67 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             </label>
 
                             {importDraft.format !== 'image' && (
-                              <button
-                                type="button"
-                                onClick={() => updateImportDraft({ fixZUp: !importDraft.fixZUp })}
-                                className={`px-2 py-1 text-xs rounded border cursor-pointer ${
-                                  importDraft.fixZUp
-                                    ? 'bg-sky-900/60 border-sky-500 text-sky-200'
-                                    : 'bg-[#161b24] border-stone-700 text-stone-400'
-                                }`}
-                              >
-                                {importDraft.fixZUp ? 'Z-Up Corrigido' : 'Y-Up'}
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => updateImportDraft({ fixZUp: !importDraft.fixZUp })}
+                                  className={`px-2 py-1 text-xs rounded border cursor-pointer ${
+                                    importDraft.fixZUp
+                                      ? 'bg-sky-900/60 border-sky-500 text-sky-200'
+                                      : 'bg-[#161b24] border-stone-700 text-stone-400'
+                                  }`}
+                                >
+                                  {importDraft.fixZUp ? 'Z-Up Corrigido' : 'Y-Up'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateImportDraft({
+                                      modelRotX: (importDraft.modelRotX + 90) % 360,
+                                    })
+                                  }
+                                  title="Girar modelo 90° no eixo X (levantar objeto deitado frente/trás)"
+                                  className={`px-2 py-1 text-xs rounded border cursor-pointer ${
+                                    importDraft.modelRotX !== 0
+                                      ? 'bg-amber-900/50 border-amber-500 text-amber-200'
+                                      : 'bg-[#161b24] border-stone-700 text-stone-300 hover:border-stone-500'
+                                  }`}
+                                >
+                                  ↻ X {importDraft.modelRotX}°
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateImportDraft({
+                                      modelRotY: (importDraft.modelRotY + 90) % 360,
+                                    })
+                                  }
+                                  title="Girar modelo 90° no eixo Y / horizontal (ajustar para qual lado o personagem olha/anda)"
+                                  className={`px-2 py-1 text-xs rounded border cursor-pointer ${
+                                    importDraft.modelRotY !== 0
+                                      ? 'bg-amber-900/50 border-amber-500 text-amber-200'
+                                      : 'bg-[#161b24] border-stone-700 text-stone-300 hover:border-stone-500'
+                                  }`}
+                                >
+                                  ↻ Y {importDraft.modelRotY}°
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateImportDraft({
+                                      modelRotZ: (importDraft.modelRotZ + 90) % 360,
+                                    })
+                                  }
+                                  title="Girar modelo 90° no eixo Z (levantar objeto deitado para o lado)"
+                                  className={`px-2 py-1 text-xs rounded border cursor-pointer ${
+                                    importDraft.modelRotZ !== 0
+                                      ? 'bg-amber-900/50 border-amber-500 text-amber-200'
+                                      : 'bg-[#161b24] border-stone-700 text-stone-300 hover:border-stone-500'
+                                  }`}
+                                >
+                                  ↻ Z {importDraft.modelRotZ}°
+                                </button>
+                              </>
                             )}
 
                             {importDraft.format !== 'image' && !importDraft.isPropOnly && (
@@ -3100,6 +3365,27 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                                   </option>
                                 ))}
                               </select>
+                            )}
+
+                            {importDraft.format !== 'image' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateImportDraft({
+                                    finish: importDraft.finish === 'original' ? 'stone' : 'original',
+                                  })
+                                }
+                                title="Mantém as cores e texturas originais do modelo 3D"
+                                className={`px-2 py-1 text-xs rounded border cursor-pointer ${
+                                  importDraft.finish === 'original'
+                                    ? 'bg-emerald-900/60 border-emerald-500 text-emerald-200 font-medium'
+                                    : 'bg-[#161b24] border-stone-700 text-stone-300 hover:border-stone-500'
+                                }`}
+                              >
+                                {importDraft.finish === 'original'
+                                  ? '✓ Textura Original'
+                                  : 'Manter Textura'}
+                              </button>
                             )}
 
                             <select
@@ -3336,19 +3622,69 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           )}
 
                           {selectedMini.format !== 'builtin' && selectedMini.format !== 'image' && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateMini(selectedMini.id, { fixZUp: !selectedMini.fixZUp })
-                              }
-                              className={`px-2 py-1 text-xs rounded border cursor-pointer ${
-                                selectedMini.fixZUp
-                                  ? 'bg-sky-900/60 border-sky-500 text-sky-200'
-                                  : 'bg-[#181d27] border-stone-700 text-stone-400'
-                              }`}
-                            >
-                              {selectedMini.fixZUp ? 'Z-Up' : 'Y-Up'}
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateMini(selectedMini.id, { fixZUp: !selectedMini.fixZUp })
+                                }
+                                className={`px-2 py-1 text-xs rounded border cursor-pointer ${
+                                  selectedMini.fixZUp
+                                    ? 'bg-sky-900/60 border-sky-500 text-sky-200'
+                                    : 'bg-[#181d27] border-stone-700 text-stone-400'
+                                }`}
+                              >
+                                {selectedMini.fixZUp ? 'Z-Up' : 'Y-Up'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateMini(selectedMini.id, {
+                                    modelRotX: ((selectedMini.modelRotX || 0) + 90) % 360,
+                                  })
+                                }
+                                title="Girar modelo 90° no eixo X (levantar objeto deitado)"
+                                className={`px-2 py-1 text-xs rounded border cursor-pointer ${
+                                  (selectedMini.modelRotX || 0) !== 0
+                                    ? 'bg-amber-900/50 border-amber-500 text-amber-200'
+                                    : 'bg-[#181d27] border-stone-700 text-stone-300'
+                                }`}
+                              >
+                                ↻ X {selectedMini.modelRotX || 0}°
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateMini(selectedMini.id, {
+                                    modelRotY: ((selectedMini.modelRotY || 0) + 90) % 360,
+                                  })
+                                }
+                                title="Girar modelo 90° no eixo Y / horizontal (corrigir personagem andando de lado)"
+                                className={`px-2 py-1 text-xs rounded border cursor-pointer ${
+                                  (selectedMini.modelRotY || 0) !== 0
+                                    ? 'bg-amber-900/50 border-amber-500 text-amber-200'
+                                    : 'bg-[#181d27] border-stone-700 text-stone-300'
+                                }`}
+                              >
+                                ↻ Y {selectedMini.modelRotY || 0}°
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateMini(selectedMini.id, {
+                                    modelRotZ: ((selectedMini.modelRotZ || 0) + 90) % 360,
+                                  })
+                                }
+                                title="Girar modelo 90° no eixo Z (levantar objeto deitado de lado)"
+                                className={`px-2 py-1 text-xs rounded border cursor-pointer ${
+                                  (selectedMini.modelRotZ || 0) !== 0
+                                    ? 'bg-amber-900/50 border-amber-500 text-amber-200'
+                                    : 'bg-[#181d27] border-stone-700 text-stone-300'
+                                }`}
+                              >
+                                ↻ Z {selectedMini.modelRotZ || 0}°
+                              </button>
+                            </>
                           )}
 
                           <button
@@ -4259,15 +4595,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             />
                           </div>
 
-                          <label className="flex items-center gap-1.5 cursor-pointer text-stone-300 hover:text-white">
-                            <input
-                              type="checkbox"
-                              checked={activeTarget.autoTeleport ?? true}
-                              onChange={(e) => patchActive({ autoTeleport: e.target.checked })}
-                              className="rounded border-stone-700 accent-cyan-500"
-                            />
-                            <span>Teleporte imediato ao pisar (sem janela de confirmação)</span>
-                          </label>
+                          <span className="text-[11px] text-cyan-300/80">
+                            Sempre pede confirmação ao jogador antes de trocar de mapa.
+                          </span>
                         </div>
                       )}
 
@@ -4889,10 +5219,22 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             type="file"
                             accept=".stl,.obj,.glb,.gltf"
                             className="hidden"
-                            onChange={(e) => {
-                              const f = e.target.files?.[0];
-                              if (f) setPlayerCustomFile(f);
-                              e.target.value = '';
+                            onChange={async (e) => {
+                              const inputEl = e.currentTarget;
+                              const f = inputEl.files?.[0];
+                              if (!f) return;
+                              try {
+                                const buf = await readFileBufferSafe(f);
+                                setPlayerCustomFile(new File([buf], f.name, { type: f.type }));
+                                setPlayerCreateError(null);
+                              } catch (err) {
+                                const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+                                setPlayerCreateError(
+                                  `Não foi possível ler o arquivo selecionado${detail}.`
+                                );
+                              } finally {
+                                inputEl.value = '';
+                              }
                             }}
                           />
                           <button
@@ -5460,6 +5802,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           userName={userName}
           onClose={() => setShowAIAssistant(false)}
           onApplyScenario={onApplyAiScenario}
+          onApplySheet={onApplyAiSheet}
+          canUndo={canUndo}
+          onUndo={onUndo}
         />
       )}
     </>

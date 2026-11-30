@@ -1,4 +1,24 @@
-import type { PropKind, TerrainKind } from '../types/vtt';
+import type { CharacterSheet, PropKind, TerrainKind } from '../types/vtt';
+
+export interface AiSheetPatch {
+  type?: 'character-sheet';
+  targetMiniId?: string;
+  targetName?: string;
+  name?: string;
+  hp?: number;
+  maxHp?: number;
+  raceOrType?: string;
+  classOrRole?: string;
+  levelOrCr?: string;
+  ac?: number;
+  speed?: string;
+  initiativeBonus?: number;
+  stats?: Partial<CharacterSheet['stats']>;
+  attacks?: Array<{ name: string; bonus: string; damage: string }>;
+  abilities?: string;
+  equipment?: string;
+  notes?: string;
+}
 
 export interface AiScenarioPlan {
   name?: string;
@@ -71,17 +91,59 @@ export const VALID_PROPS: PropKind[] = [
   'fountain',
 ];
 
+function safeParseAiJson<T>(raw: string): T | null {
+  const cleaned = raw
+    .replace(/^\s*\/\/.*$/gm, '')
+    .replace(/,\s*([}\]])/g, '$1')
+    .trim();
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** Extrai o último bloco ```json ... ``` com formato de ficha de personagem da resposta da IA. */
+export function extractSheetPlan(text: string): AiSheetPatch | null {
+  const matches = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
+  for (let i = matches.length - 1; i >= 0; i -= 1) {
+    const parsed = safeParseAiJson<AiSheetPatch>(matches[i][1]);
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      (parsed.type === 'character-sheet' ||
+        parsed.attacks !== undefined ||
+        parsed.stats !== undefined ||
+        parsed.raceOrType !== undefined ||
+        parsed.classOrRole !== undefined ||
+        parsed.ac !== undefined ||
+        parsed.abilities !== undefined ||
+        parsed.equipment !== undefined)
+    ) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
 /** Extrai o último bloco ```json ... ``` com formato de cenário da resposta da IA. */
 export function extractScenarioPlan(text: string): AiScenarioPlan | null {
   const matches = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
   for (let i = matches.length - 1; i >= 0; i -= 1) {
-    try {
-      const parsed = JSON.parse(matches[i][1]) as AiScenarioPlan;
-      if (parsed && typeof parsed === 'object' && (parsed.fills || parsed.props || parsed.blocks || parsed.unblocks || parsed.portals || parsed.objects || parsed.removeObjects || parsed.markers)) {
-        return parsed;
-      }
-    } catch {
-      /* tenta o bloco anterior */
+    const parsed = safeParseAiJson<AiScenarioPlan>(matches[i][1]);
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      (parsed.fills ||
+        parsed.props ||
+        parsed.blocks ||
+        parsed.unblocks ||
+        parsed.portals ||
+        parsed.objects ||
+        parsed.removeObjects ||
+        parsed.markers)
+    ) {
+      return parsed;
     }
   }
   return null;

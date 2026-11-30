@@ -187,4 +187,75 @@ export class RoomsController {
       size: result.size,
     };
   }
+
+  /**
+   * Upload em partes (chunks) para modelos 3D grandes (.OBJ, .STL, .GLB),
+   * evitando erro HTTP 413 em proxies (Nginx / Cloudflare Tunnel).
+   */
+  @Post('assets/chunk')
+  async uploadAssetChunk(
+    @Body()
+    body: {
+      uploadId: string;
+      chunkIndex: number;
+      totalChunks: number;
+      name: string;
+      format?: string;
+      dataBase64: string;
+    }
+  ) {
+    if (!body?.uploadId || !body?.name || typeof body.dataBase64 !== 'string') {
+      throw new BadRequestException('Dados do chunk incompletos');
+    }
+    const safeUploadId = String(body.uploadId).replace(/[^a-zA-Z0-9_-]/g, '');
+    const chunkIndex = Number(body.chunkIndex);
+    const totalChunks = Number(body.totalChunks);
+    if (
+      !safeUploadId ||
+      !Number.isInteger(chunkIndex) ||
+      !Number.isInteger(totalChunks) ||
+      chunkIndex < 0 ||
+      totalChunks < 1 ||
+      chunkIndex >= totalChunks
+    ) {
+      throw new BadRequestException('Índices de chunk inválidos');
+    }
+
+    const uploadDir = path.resolve(process.cwd(), 'uploads');
+    const tmpDir = path.join(uploadDir, '.chunks');
+    if (!fs.existsSync(tmpDir)) {
+      fs.mkdirSync(tmpDir, { recursive: true });
+    }
+    const tmpFile = path.join(tmpDir, `${safeUploadId}.part`);
+    const chunkBuf = Buffer.from(
+      body.dataBase64.replace(/^data:[^;]+;base64,/, ''),
+      'base64'
+    );
+
+    if (chunkIndex === 0) {
+      await fs.promises.writeFile(tmpFile, chunkBuf);
+    } else {
+      await fs.promises.appendFile(tmpFile, chunkBuf);
+    }
+
+    if (chunkIndex < totalChunks - 1) {
+      return { done: false, received: chunkIndex + 1, totalChunks };
+    }
+
+    const ext = body.name.split('.').pop()?.toLowerCase() || body.format || 'glb';
+    const safeName = path.basename(body.name).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const key = `${Date.now()}-${safeName}`;
+    const finalPath = path.join(uploadDir, key);
+    const stat = await fs.promises.stat(tmpFile);
+    await fs.promises.rename(tmpFile, finalPath);
+
+    return {
+      done: true,
+      assetId: key,
+      name: body.name,
+      format: ext,
+      url: `/uploads/${key}`,
+      size: stat.size,
+    };
+  }
 }

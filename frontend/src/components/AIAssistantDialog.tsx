@@ -1,7 +1,12 @@
 import React, { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, Copy, KeyRound, LogOut, Send, Settings2, ShieldAlert, X } from 'lucide-react';
+import { Bot, Copy, ImagePlus, KeyRound, LogOut, Send, Settings2, ShieldAlert, Undo2, X } from 'lucide-react';
 import { CURATED_3D_CATALOG } from '../utils/assetCatalog';
-import { AiScenarioPlan, extractScenarioPlan } from '../utils/aiScenario';
+import {
+  AiScenarioPlan,
+  AiSheetPatch,
+  extractScenarioPlan,
+  extractSheetPlan,
+} from '../utils/aiScenario';
 import { Role, RoomState } from '../types/vtt';
 import { canUserViewSheet } from '../utils/sheetTemplates';
 import {
@@ -24,6 +29,11 @@ interface AIAssistantDialogProps {
   userName: string;
   onClose: () => void;
   onApplyScenario?: (plan: AiScenarioPlan, mode?: 'replace' | 'new') => void;
+  onApplySheet?: (
+    patch: AiSheetPatch
+  ) => { ok: true; name: string } | { ok: false; error: string };
+  canUndo?: boolean;
+  onUndo?: () => void;
 }
 
 const SESSION_TOKEN_KEY = 'rpg-ai-session-token';
@@ -50,21 +60,23 @@ const FREE_PRESETS: { label: string; baseUrl: string; model: string; url: string
   },
 ];
 
-const TASKS: { id: AiTaskId; label: string; hint: string }[] = [
+const TASKS: { id: AiTaskId; label: string; hint: string; gmOnly?: boolean }[] = [
+  {
+    id: 'scenario',
+    label: 'Criar / Editar mapa',
+    hint: 'Descreva o cenário, envie uma imagem ou peça ajustes no mapa atual.',
+    gmOnly: true,
+  },
+  {
+    id: 'character-sheet',
+    label: 'Criar / Editar ficha',
+    hint: 'Peça para montar ou atualizar ataques, atributos e habilidades da ficha.',
+  },
   {
     id: 'session',
     label: 'Planejar sessão',
     hint: 'Peça uma aventura, cenas, desafios ou ganchos para a próxima sessão.',
-  },
-  {
-    id: 'scenario',
-    label: 'Criar cenário',
-    hint: 'Descreva o local, clima, objetivo e desafios que quer para o cenário.',
-  },
-  {
-    id: 'character-sheet',
-    label: 'Criar ficha',
-    hint: 'Descreva o personagem, nível e estilo. Revise regras e valores antes de salvar.',
+    gmOnly: true,
   },
 ];
 
@@ -87,7 +99,9 @@ function buildRoomContext(
     .filter((mini) => role === 'gm' || !mini.sheet?.hiddenFromPlayers)
     .slice(0, 60)
     .map((mini) => ({
+      id: mini.id,
       name: mini.name,
+      ownerName: mini.ownerName || undefined,
       type: mini.isPropOnly ? 'scenery' : mini.sheet?.isMonster ? 'monster' : 'character',
       x: mini.x,
       z: mini.z,
@@ -202,6 +216,9 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
   userName,
   onClose,
   onApplyScenario,
+  onApplySheet,
+  canUndo = false,
+  onUndo,
 }) => {
   const [token, setToken] = useState(() =>
     typeof window === 'undefined' ? '' : window.sessionStorage.getItem(SESSION_TOKEN_KEY) || ''
@@ -216,9 +233,17 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
   const [model, setModel] = useState(PROVIDERS[0].defaultModel);
   const [apiKey, setApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
-  const [task, setTask] = useState<AiTaskId>('session');
+  const availableTasks = useMemo(
+    () => TASKS.filter((item) => role === 'gm' || !item.gmOnly),
+    [role]
+  );
+  const [task, setTask] = useState<AiTaskId>(() =>
+    role === 'player' ? 'character-sheet' : 'scenario'
+  );
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
   const [input, setInput] = useState('');
+  const [attachedImage, setAttachedImage] = useState<string | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingSettings, setLoadingSettings] = useState(false);
@@ -232,7 +257,13 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
     [settings]
   );
   const selectedProviderSettings = settings.find((setting) => setting.provider === provider);
-  const currentTask = TASKS.find((item) => item.id === task) || TASKS[0];
+  const currentTask = availableTasks.find((item) => item.id === task) || availableTasks[0];
+
+  useEffect(() => {
+    if (!availableTasks.some((item) => item.id === task)) {
+      setTask(availableTasks[0].id);
+    }
+  }, [availableTasks, task]);
 
   useEffect(() => {
     const element = messageListRef.current;
@@ -350,9 +381,48 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
     }
   };
 
+  const compressImageFile = async (file: File): Promise<string> => {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Não foi possível ler a imagem.'));
+      reader.readAsDataURL(file);
+    });
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Imagem inválida ou não suportada.'));
+      el.src = dataUrl;
+    });
+    const maxDim = 1280;
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return dataUrl;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.84);
+  };
+
+  const handleAttachImageFile = async (file: File | null | undefined) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('Envie uma imagem (.PNG, .JPG ou .WEBP).');
+      return;
+    }
+    try {
+      const compressed = await compressImageFile(file);
+      setAttachedImage(compressed);
+      setError(null);
+    } catch (imgErr: unknown) {
+      setError(getErrorMessage(imgErr));
+    }
+  };
+
   const sendMessage = async (event: FormEvent) => {
     event.preventDefault();
-    const prompt = input.trim();
+    const prompt = input.trim() || (attachedImage ? 'Use esta imagem como referência para montar/modificar o mapa.' : '');
     if (!token || !prompt || loading) return;
     if (!configuredProviders.has(provider)) {
       setError('Configure a chave do provedor selecionado antes de enviar mensagens.');
@@ -360,25 +430,32 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
       return;
     }
 
+    const currentImage = attachedImage;
     const nextMessages: AiChatMessage[] = [
       ...messages,
-      { role: 'user', content: prompt },
+      { role: 'user', content: prompt, ...(currentImage ? { imageDataUrl: currentImage } : {}) },
     ].slice(-12);
     setMessages(nextMessages);
     setInput('');
+    setAttachedImage(null);
     setError(null);
     setNotice(null);
     setLoading(true);
     try {
+      const payloadMessages = nextMessages.map((msg, idx) =>
+        idx === nextMessages.length - 1 ? msg : { role: msg.role, content: msg.content }
+      );
       const result = await askAiAssistant(token, {
         provider,
         task,
-        messages: nextMessages,
+        messages: payloadMessages,
         context: buildRoomContext(roomState, role, userName),
       });
       setMessages((current) => [...current, { role: 'assistant', content: result.content }].slice(-30));
     } catch (chatError: unknown) {
+      setMessages(messages);
       setInput(prompt);
+      if (currentImage) setAttachedImage(currentImage);
       setError(getErrorMessage(chatError));
     } finally {
       setLoading(false);
@@ -418,14 +495,30 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white"
-            aria-label="Fechar assistente de IA"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {canUndo && onUndo && (
+              <button
+                type="button"
+                onClick={() => {
+                  onUndo();
+                  setNotice('Última alteração desfeita.');
+                }}
+                title="Desfazer última alteração aplicada (Ctrl+Z)"
+                className="flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-950/30 px-2 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-900/50 cursor-pointer"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                <span>Desfazer</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white"
+              aria-label="Fechar assistente de IA"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </header>
 
         {!token ? (
@@ -544,15 +637,43 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                       </select>
                     </label>
                     <label className="block text-xs text-stone-300">
-                      Modelo
+                      Modelo (ID da API)
                       <input
                         required
                         maxLength={120}
+                        list={`ai-models-${provider}`}
                         value={model}
                         onChange={(event) => setModel(event.target.value)}
-                        placeholder="Nome do modelo fornecido pela IA"
+                        placeholder="Ex.: gemini-2.5-flash"
                         className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-3 py-2 text-sm text-white"
                       />
+                      <datalist id={`ai-models-${provider}`}>
+                        {provider === 'gemini' && (
+                          <>
+                            <option value="gemini-2.5-flash" />
+                            <option value="gemini-2.5-flash-lite" />
+                            <option value="gemini-2.5-pro" />
+                          </>
+                        )}
+                        {provider === 'openai' && (
+                          <>
+                            <option value="gpt-4o-mini" />
+                            <option value="gpt-4o" />
+                          </>
+                        )}
+                        {provider === 'anthropic' && (
+                          <>
+                            <option value="claude-3-5-haiku-latest" />
+                            <option value="claude-3-5-sonnet-latest" />
+                          </>
+                        )}
+                        {provider === 'openai-compatible' && (
+                          <>
+                            <option value="llama-3.3-70b-versatile" />
+                            <option value="meta-llama/llama-3.3-70b-instruct:free" />
+                          </>
+                        )}
+                      </datalist>
                     </label>
                     {provider === 'openai-compatible' && (
                       <label className="block text-xs text-stone-300 md:col-span-2">
@@ -655,7 +776,7 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                       }}
                       className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-2.5 py-2 text-sm text-white"
                     >
-                      {TASKS.map((item) => (
+                      {availableTasks.map((item) => (
                         <option key={item.id} value={item.id}>
                           {item.label}
                         </option>
@@ -725,12 +846,50 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                             </button>
                           )}
                         </div>
+                        {message.imageDataUrl && (
+                          <img
+                            src={message.imageDataUrl}
+                            alt="Imagem de referência enviada"
+                            className="mb-2 max-h-36 rounded-lg border border-stone-700 object-contain"
+                          />
+                        )}
                         <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-stone-200">
                           {message.content}
                         </p>
-                        {message.role === 'assistant' && role === 'gm' && onApplyScenario && (() => {
+                        {message.role === 'assistant' && onApplySheet && (() => {
+                          const sheetPlan = extractSheetPlan(message.content);
+                          if (!sheetPlan) return null;
+                          const labelName = sheetPlan.targetName || sheetPlan.name;
+                          return (
+                            <div className="mt-2 flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const res = onApplySheet(sheetPlan);
+                                  if (res.ok) {
+                                    setError(null);
+                                    setNotice(`Ficha de "${res.name}" atualizada com sucesso!`);
+                                  } else {
+                                    setError(res.error);
+                                  }
+                                }}
+                                className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 cursor-pointer"
+                              >
+                                ✨ Aplicar na ficha{labelName ? `: ${labelName}` : ''}
+                              </button>
+                            </div>
+                          );
+                        })()}
+                        {message.role === 'assistant' && (() => {
                           const plan = extractScenarioPlan(message.content);
                           if (!plan) return null;
+                          if (role !== 'gm' || !onApplyScenario) {
+                            return (
+                              <p className="mt-2 text-[11px] text-amber-300/80">
+                                Somente o Mestre pode aplicar alterações no mapa.
+                              </p>
+                            );
+                          }
                           const isPartialEdit = plan.clear === false;
                           return (
                             <div className="mt-2 flex flex-wrap gap-2">
@@ -806,19 +965,69 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                   Ao gerar, o resumo do mapa atual, objetos visíveis e fichas permitidas para seu
                   papel será enviado ao provedor selecionado.
                 </p>
+                {attachedImage && (
+                  <div className="mt-2 flex items-center gap-2 rounded-xl border border-stone-700 bg-[#090c11] p-1.5">
+                    <img
+                      src={attachedImage}
+                      alt="Prévia da imagem anexada"
+                      className="h-12 w-12 rounded-lg object-cover"
+                    />
+                    <span className="flex-1 text-[11px] text-stone-300">
+                      Imagem anexada para a IA analisar
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAttachedImage(null)}
+                      className="rounded-lg p-1 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                      aria-label="Remover imagem anexada"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
                 <form onSubmit={sendMessage} className="mt-2 flex items-end gap-2">
+                  <input
+                    ref={imageInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(event) => {
+                      void handleAttachImageFile(event.target.files?.[0]);
+                      event.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => imageInputRef.current?.click()}
+                    title="Anexar imagem de referência (planta, mapa ou print) — ou cole com Ctrl+V"
+                    className="flex h-11 items-center justify-center rounded-xl border border-stone-700 bg-[#090c11] px-2.5 text-stone-300 hover:border-amber-500/60 hover:text-amber-300 cursor-pointer"
+                    aria-label="Anexar imagem"
+                  >
+                    <ImagePlus className="h-4 w-4" />
+                  </button>
                   <textarea
                     value={input}
                     onChange={(event) => setInput(event.target.value)}
+                    onPaste={(event) => {
+                      const items = event.clipboardData?.items;
+                      if (!items) return;
+                      for (const item of Array.from(items)) {
+                        if (item.type.startsWith('image/')) {
+                          event.preventDefault();
+                          void handleAttachImageFile(item.getAsFile());
+                          break;
+                        }
+                      }
+                    }}
                     maxLength={6000}
                     rows={2}
-                    placeholder="Escreva sua ideia ou peça para a IA continuar..."
+                    placeholder="Escreva sua ideia ou cole uma imagem (Ctrl+V)..."
                     className="min-h-12 flex-1 resize-y rounded-xl border border-stone-700 bg-[#090c11] px-3 py-2 text-xs text-white placeholder:text-stone-600"
                     aria-label="Mensagem para o assistente de IA"
                   />
                   <button
                     type="submit"
-                    disabled={loading || !input.trim() || !configuredProviders.has(provider)}
+                    disabled={loading || (!input.trim() && !attachedImage) || !configuredProviders.has(provider)}
                     className="flex h-11 items-center gap-1.5 rounded-xl bg-amber-500 px-3 text-xs font-bold text-stone-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Send className="h-3.5 w-3.5" />

@@ -21,6 +21,7 @@ import {
 interface ProviderMessage {
   role: 'user' | 'assistant';
   content: string;
+  imageDataUrl?: string;
 }
 
 interface OpenAiResponse {
@@ -85,6 +86,35 @@ FORMATO PARA MONTAR OU EDITAR O MAPA AUTOMATICAMENTE
 - blocks são os blocos invisíveis de colisão (retângulos x1,z1 a x2,z2, elevation opcional); unblocks remove colisão. Objetos 3D e props NÃO bloqueiam, então coloque blocks sob paredes, água funda e limites que devam impedir passagem; nunca bloqueie portas/entradas.
 - removeObjects apaga objetos 3D de cenário dentro dos retângulos informados (útil em edições parciais).
 - portals ficam na porta/entrada, apontando para o mapa de destino (por nome) e a casa de chegada nele.
+- IMAGENS DE REFERÊNCIA: se o usuário anexar uma imagem (planta baixa, rascunho de mapa, foto ou print), analise visualmente os elementos da imagem (terrenos, caminhos, rios/água, paredes, salas, portas, mobília, árvores e obstáculos) e traduza o layout fielmente para o JSON de mapa dentro de board.cols x board.rows.
+
+FORMATO PARA CRIAR OU MODIFICAR FICHA DE PERSONAGEM AUTOMATICAMENTE
+- Tanto o JOGADOR (no próprio personagem) quanto o MESTRE (em qualquer personagem ou monstro) podem aplicar alterações direto na ficha com um clique!
+- Quando pedirem para criar, atualizar, subir de nível ou adicionar ataques/habilidades/equipamentos na ficha de um personagem, apresente um resumo curto em texto e SEMPRE termine com UM único bloco \`\`\`json com este formato exato (sem comentários), incluindo apenas os campos que quiser definir ou alterar:
+{
+  "type": "character-sheet",
+  "targetMiniId": "id-da-miniatura-se-estiver-no-contexto",
+  "targetName": "Nome atual do personagem na mesa",
+  "name": "Nome do personagem",
+  "hp": 32,
+  "maxHp": 32,
+  "raceOrType": "Elfa da Floresta / Humanoide",
+  "classOrRole": "Druida",
+  "levelOrCr": "Nível 4",
+  "ac": 14,
+  "speed": "35 ft (7 casas)",
+  "initiativeBonus": 2,
+  "stats": {"str": 10, "dex": 14, "con": 14, "int": 12, "wis": 18, "cha": 11},
+  "attacks": [
+    {"name": "Cajado Espinhoso", "bonus": "+6", "damage": "1d8+4 Concussão"},
+    {"name": "Chama Sagrada", "bonus": "+6", "damage": "1d8 Radiante"}
+  ],
+  "abilities": "Forma Selvagem (2/descanso), Enredar, Curar Ferimentos",
+  "equipment": "Armadura de Couro, Foco Druídico, Cajado de Carvalho",
+  "notes": "Observações táticas"
+}
+- Se o personagem já estiver em context.miniatures, use o id dele em targetMiniId e o nome atual em targetName. Preserve ataques existentes se o usuário pediu apenas para ADICIONAR novos ataques (envie a lista completa).
+- NUNCA diga "copie e cole manualmente"; informe que basta clicar no botão "✨ Aplicar na ficha" abaixo da resposta.
 
 COMO RESPONDER
 - Fale como um co-designer do Mestre: direto, em passos acionáveis, em português do Brasil.
@@ -99,7 +129,7 @@ const TASK_GUIDANCE: Record<AiTask, string> = {
   scenario:
     'Ajude a criar um cenário de RPG coerente com a sala atual. Sugira ambientação, objetivos, locais, encontros e elementos que possam ser construídos no tabuleiro.',
   'character-sheet':
-    'Ajude a criar ou aprimorar uma ficha de personagem em português. Organize conceito, espécie/tipo, classe/função, nível/ND, atributos, CA, deslocamento, ataques, habilidades, equipamento e observações. Não invente regras como fatos; identifique sugestões.',
+    'Ajude a criar ou atualizar a ficha de personagem em português. Sempre inclua ao final o bloco JSON com "type": "character-sheet" para o jogador ou mestre aplicar direto na ficha com um clique. Identifique sugestões de regras como sugestões.',
 };
 
 @Injectable()
@@ -196,7 +226,11 @@ export class AiService {
     ]
       .filter(Boolean)
       .join('\n\n');
-    const messages = dto.messages.map(({ role, content }) => ({ role, content }));
+    const messages = dto.messages.map(({ role, content, imageDataUrl }) => ({
+      role,
+      content,
+      ...(imageDataUrl ? { imageDataUrl } : {}),
+    }));
     const apiKey = this.decryptApiKey(credential.encryptedApiKey);
 
     switch (dto.provider as AiProvider) {
@@ -261,6 +295,37 @@ export class AiService {
     return Buffer.from(secret, 'hex');
   }
 
+  private parseImageDataUrl(
+    dataUrl?: string
+  ): { mimeType: string; base64: string; dataUrl: string } | null {
+    if (!dataUrl || typeof dataUrl !== 'string') return null;
+    const match = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(
+      dataUrl.trim()
+    );
+    if (!match) return null;
+    const mimeType = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+    return { mimeType, base64: match[2], dataUrl: `data:${mimeType};base64,${match[2]}` };
+  }
+
+  private formatOpenAiMessages(messages: ProviderMessage[], systemPrompt: string) {
+    return [
+      { role: 'system', content: systemPrompt },
+      ...messages.map((message) => {
+        const img = this.parseImageDataUrl(message.imageDataUrl);
+        if (img && message.role === 'user') {
+          return {
+            role: 'user',
+            content: [
+              { type: 'text', text: message.content },
+              { type: 'image_url', image_url: { url: img.dataUrl } },
+            ],
+          };
+        }
+        return { role: message.role, content: message.content };
+      }),
+    ];
+  }
+
   private async callOpenAi(
     apiKey: string,
     model: string,
@@ -272,7 +337,7 @@ export class AiService {
       { authorization: `Bearer ${apiKey}` },
       {
         model,
-        messages: [{ role: 'system', content: systemPrompt }, ...messages],
+        messages: this.formatOpenAiMessages(messages, systemPrompt),
         max_tokens: 4000,
       }
     ) as OpenAiResponse;
@@ -285,16 +350,24 @@ export class AiService {
     messages: ProviderMessage[],
     systemPrompt: string
   ): Promise<string> {
-    const safeModel = encodeURIComponent(model);
+    const normalizedModel = model.trim().replace(/^models\//i, '').toLowerCase().replace(/\s+/g, '-');
+    const safeModel = encodeURIComponent(normalizedModel);
     const data = await this.postJson(
       `https://generativelanguage.googleapis.com/v1beta/models/${safeModel}:generateContent`,
       { 'x-goog-api-key': apiKey },
       {
         systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: messages.map((message) => ({
-          role: message.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: message.content }],
-        })),
+        contents: messages.map((message) => {
+          const img = this.parseImageDataUrl(message.imageDataUrl);
+          const parts: Array<Record<string, unknown>> = [{ text: message.content }];
+          if (img && message.role === 'user') {
+            parts.push({ inlineData: { mimeType: img.mimeType, data: img.base64 } });
+          }
+          return {
+            role: message.role === 'assistant' ? 'model' : 'user',
+            parts,
+          };
+        }),
         generationConfig: { maxOutputTokens: 4000 },
       }
     ) as GeminiResponse;
@@ -312,13 +385,29 @@ export class AiService {
     messages: ProviderMessage[],
     systemPrompt: string
   ): Promise<string> {
+    const formattedMessages = messages.map((message) => {
+      const img = this.parseImageDataUrl(message.imageDataUrl);
+      if (img && message.role === 'user') {
+        return {
+          role: 'user',
+          content: [
+            {
+              type: 'image',
+              source: { type: 'base64', media_type: img.mimeType, data: img.base64 },
+            },
+            { type: 'text', text: message.content },
+          ],
+        };
+      }
+      return { role: message.role, content: message.content };
+    });
     const data = await this.postJson(
       'https://api.anthropic.com/v1/messages',
       {
         'x-api-key': apiKey,
         'anthropic-version': '2023-06-01',
       },
-      { model, max_tokens: 4000, system: systemPrompt, messages }
+      { model, max_tokens: 4000, system: systemPrompt, messages: formattedMessages }
     ) as AnthropicResponse;
     return this.requireText(
       data.content
@@ -342,7 +431,7 @@ export class AiService {
       { authorization: `Bearer ${apiKey}` },
       {
         model,
-        messages: [{ role: 'system', content: systemPrompt }, ...messages],
+        messages: this.formatOpenAiMessages(messages, systemPrompt),
         max_tokens: 4000,
       }
     ) as OpenAiResponse;

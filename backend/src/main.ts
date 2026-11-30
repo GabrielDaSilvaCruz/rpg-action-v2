@@ -12,7 +12,7 @@ async function bootstrap() {
     AppModule,
     new FastifyAdapter({
       logger: true,
-      bodyLimit: 30 * 1024 * 1024, // 30MB para modelos 3D e mapas
+      bodyLimit: 500 * 1024 * 1024, // 500MB para modelos 3D grandes (.OBJ/.STL/.GLB) e mapas
     })
   );
 

@@ -49,6 +49,11 @@ export class AiChatMessageDto {
   @IsNotEmpty()
   @MaxLength(24000)
   content: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(8000000)
+  imageDataUrl?: string;
 }
 
 export class GenerateAiResponseDto {

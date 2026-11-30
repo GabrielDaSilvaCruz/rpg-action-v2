@@ -7,6 +7,7 @@ export type AiChatRole = 'user' | 'assistant';
 export interface AiChatMessage {
   role: AiChatRole;
   content: string;
+  imageDataUrl?: string;
 }
 
 export interface AiProviderSettings {
@@ -60,12 +61,20 @@ async function requestJson<T>(
   if (!response.ok) {
     const responseMessage =
       typeof data === 'object' && data !== null && 'message' in data ? data.message : null;
+    const fallback =
+      response.status === 504
+        ? 'Tempo esgotado aguardando a IA (HTTP 504). Tente novamente ou use um modelo mais rápido.'
+        : response.status === 502 || response.status === 503
+          ? `Serviço indisponível (HTTP ${response.status}). Verifique se o backend está rodando.`
+          : response.status === 413
+            ? 'Contexto grande demais para o servidor (HTTP 413).'
+            : `A solicitação não foi concluída (HTTP ${response.status}).`;
     const message =
       typeof responseMessage === 'string'
         ? responseMessage
         : Array.isArray(responseMessage) && responseMessage.every((item) => typeof item === 'string')
           ? responseMessage.join(' ')
-          : 'A solicitação não foi concluída.';
+          : fallback;
     throw new Error(message);
   }
   if (data === null) {

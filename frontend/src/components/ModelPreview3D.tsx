@@ -44,6 +44,9 @@ interface ModelPreview3DProps {
   footprint: FootprintSize;
   scaleMultiplier?: number;
   fixZUp?: boolean;
+  modelRotX?: number;
+  modelRotY?: number;
+  modelRotZ?: number;
   showBase?: boolean;
   baseStyle?: BaseStyle;
   finish: MiniFinish;
@@ -63,6 +66,9 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
   footprint,
   scaleMultiplier = 1,
   fixZUp = false,
+  modelRotX = 0,
+  modelRotY = 0,
+  modelRotZ = 0,
   showBase = true,
   baseStyle = 'rune',
   finish,
@@ -184,6 +190,9 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
           footprint,
           scaleMultiplier,
           fixZUp,
+          modelRotX,
+          modelRotY,
+          modelRotZ,
           showBase,
           finish,
           color,
@@ -265,6 +274,9 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     footprint,
     scaleMultiplier,
     fixZUp,
+    modelRotX,
+    modelRotY,
+    modelRotZ,
     showBase,
     baseStyle,
     finish,
