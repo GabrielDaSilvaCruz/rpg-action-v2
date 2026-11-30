@@ -98,19 +98,21 @@ interface TabletopViewportProps {
   userName: string;
   userColor: string;
   isLobby: boolean;
-  toolMode: 'interact' | 'sculpt' | 'annotate' | 'measure' | 'attack';
+  toolMode: 'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack';
   sculptBrush: SculptBrush;
   annotationBrush: AnnotationBrush;
   measureRule: MeasureRule;
   measureSnap: boolean;
   localRuler: RulerLineCoords | null;
   selectedMiniId: string | null;
+  selectedMiniIds?: string[];
   selectedAnnotationId: string | null;
   followShoulderCamera?: boolean;
   attackEffect?: AttackEffectEvent | null;
   onTriggerAttack?: (attackerId: string, target: { targetId?: string; x: number; z: number }) => void;
   cameraCommand: { preset: CameraPreset; seq: number } | null;
   onSelectMini: (id: string | null) => void;
+  onSelectMinis?: (ids: string[]) => void;
   onSelectAnnotation: (id: string | null) => void;
   onMoveMini: (id: string, x: number, z: number, rotationY?: number) => void;
   onDeleteMini?: (id: string) => void;
@@ -387,12 +389,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   measureSnap,
   localRuler,
   selectedMiniId,
+  selectedMiniIds = [],
   selectedAnnotationId,
   followShoulderCamera = false,
   attackEffect = null,
   onTriggerAttack,
   cameraCommand,
   onSelectMini,
+  onSelectMinis,
   onSelectAnnotation,
   onMoveMini,
   onDeleteMini,
@@ -426,10 +430,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     measureSnap,
     localRuler,
     selectedMiniId,
+    selectedMiniIds,
     selectedAnnotationId,
     followShoulderCamera,
     onTriggerAttack,
     onSelectMini,
+    onSelectMinis,
     onSelectAnnotation,
     onMoveMini,
     onDeleteMini,
@@ -458,10 +464,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     measureSnap,
     localRuler,
     selectedMiniId,
+    selectedMiniIds,
     selectedAnnotationId,
     followShoulderCamera,
     onTriggerAttack,
     onSelectMini,
+    onSelectMinis,
     onSelectAnnotation,
     onMoveMini,
     onDeleteMini,
@@ -488,7 +496,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     applyCameraPreset: (preset: CameraPreset) => void;
     triggerAttackVisual: (effect: AttackEffectEvent) => void;
     syncBoardBounds: (cols: number, rows: number) => void;
-    updateSelectionVisuals: (selectedId: string | null) => void;
+    updateSelectionVisuals: (selectedId: string | null, selectedIds?: string[]) => void;
     updateLayerVisuals: (layer: 'all' | 'characters' | 'props') => void;
     focusOnMini: (miniId: string) => void;
   } | null>(null);
@@ -711,6 +719,49 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const attackAimLine = new THREE.Line(attackAimGeo, attackAimMat);
     attackAimLine.visible = false;
     attackEffectsRoot.add(attackAimLine);
+
+    // Retângulo 3D de área de seleção preso à grade do mapa
+    const selectionAreaGroup = new THREE.Group();
+    selectionAreaGroup.visible = false;
+    const selectionAreaFillGeo = new THREE.PlaneGeometry(1, 1);
+    selectionAreaFillGeo.rotateX(-Math.PI / 2);
+    const selectionAreaFillMat = new THREE.MeshBasicMaterial({
+      color: 0x10b981,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const selectionAreaFill = new THREE.Mesh(selectionAreaFillGeo, selectionAreaFillMat);
+    selectionAreaFill.renderOrder = 4;
+    const selectionAreaBorderGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 0.08, 1));
+    const selectionAreaBorderMat = new THREE.LineBasicMaterial({ color: 0x34d399 });
+    const selectionAreaBorder = new THREE.LineSegments(
+      selectionAreaBorderGeo,
+      selectionAreaBorderMat
+    );
+    selectionAreaBorder.renderOrder = 5;
+    selectionAreaGroup.add(selectionAreaFill, selectionAreaBorder);
+    attackEffectsRoot.add(selectionAreaGroup);
+
+    const updateSelectionArea3D = (
+      start: { x: number; z: number },
+      end: { x: number; z: number }
+    ) => {
+      const minX = Math.min(start.x, end.x);
+      const maxX = Math.max(start.x, end.x);
+      const minZ = Math.min(start.z, end.z);
+      const maxZ = Math.max(start.z, end.z);
+      const w = maxX - minX + 1;
+      const d = maxZ - minZ + 1;
+      const cx = (minX + maxX) / 2;
+      const cz = (minZ + maxZ) / 2;
+      const surfY = getSurfaceYForCoord(propsRef.current.roomState, Math.round(cx), Math.round(cz));
+      selectionAreaGroup.position.set(cx, surfY + 0.08, cz);
+      selectionAreaFill.scale.set(w, 1, d);
+      selectionAreaBorder.scale.set(w, 1, d);
+      selectionAreaGroup.visible = true;
+    };
     const activeAttacks: Array<{
       group: THREE.Group;
       start: THREE.Vector3;
@@ -1540,9 +1591,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
     };
 
-    const updateSelectionVisuals = (selectedId: string | null) => {
+    const updateSelectionVisuals = (selectedId: string | null, selectedIds?: string[]) => {
+      const idSet = new Set(selectedIds || []);
+      if (selectedId) idSet.add(selectedId);
       miniEntries.forEach((entry, id) => {
-        entry.selectionRing.visible = id === selectedId;
+        entry.selectionRing.visible = idSet.has(id);
       });
     };
 
@@ -1760,6 +1813,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     let rightDownPos = { x: 0, y: 0 };
     let isPainting = false;
     let isMeasuring = false;
+    let isBoxSelecting = false;
+    let boxStartCell: { x: number; z: number } | null = null;
+    let boxEndCell: { x: number; z: number } | null = null;
     let draggingAnnId: string | null = null;
     let dragAnnMoved = false;
     let lastDraggedAnnKey = '';
@@ -1883,6 +1939,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     const handlePointerMove = (e: PointerEvent) => {
       if (propsRef.current.isLobby) return;
+      if (isBoxSelecting && boxStartCell) {
+        updateMouseFromEvent(e);
+        const cell = raycastGridCell();
+        if (cell) {
+          boxEndCell = { x: cell.x, z: cell.z };
+          updateSelectionArea3D(boxStartCell, boxEndCell);
+        }
+        return;
+      }
       const now = performance.now();
       if (now - lastHoverTime < (isMeasuring ? 16 : 28) && !isPainting) return;
       lastHoverTime = now;
@@ -2004,6 +2069,23 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
       pointerDownPos = { x: e.clientX, y: e.clientY };
 
+      if (
+        e.button === 0 &&
+        propsRef.current.toolMode === 'select' &&
+        propsRef.current.role === 'gm'
+      ) {
+        updateMouseFromEvent(e);
+        const cell = raycastGridCell();
+        if (cell) {
+          boxStartCell = { x: cell.x, z: cell.z };
+          boxEndCell = { x: cell.x, z: cell.z };
+          isBoxSelecting = true;
+          controls.enabled = false;
+          updateSelectionArea3D(boxStartCell, boxEndCell);
+        }
+        return;
+      }
+
       if (e.button === 0 && propsRef.current.toolMode === 'measure') {
         controls.enabled = false;
         isMeasuring = true;
@@ -2088,6 +2170,43 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
 
     const handlePointerUp = (e: PointerEvent) => {
+      if (isBoxSelecting) {
+        isBoxSelecting = false;
+        controls.enabled = true;
+        selectionAreaGroup.visible = false;
+        const startC = boxStartCell;
+        const endC = boxEndCell || boxStartCell;
+        boxStartCell = null;
+        boxEndCell = null;
+
+        if (startC && endC) {
+          const minX = Math.min(startC.x, endC.x) - 0.55;
+          const maxX = Math.max(startC.x, endC.x) + 0.55;
+          const minZ = Math.min(startC.z, endC.z) - 0.55;
+          const maxZ = Math.max(startC.z, endC.z) + 0.55;
+          const rs = propsRef.current.roomState;
+          const gmLayer = propsRef.current.gmLayer || 'all';
+          const matched: string[] = [];
+          miniEntries.forEach((_entry, id) => {
+            const m = rs?.miniatures?.[id];
+            if (!m) return;
+            if (gmLayer === 'characters' && m.isPropOnly) return;
+            if (gmLayer === 'props' && !m.isPropOnly) return;
+            if (m.x >= minX && m.x <= maxX && m.z >= minZ && m.z <= maxZ) {
+              matched.push(id);
+            }
+          });
+          const merged = e.shiftKey
+            ? Array.from(new Set([...(propsRef.current.selectedMiniIds || []), ...matched]))
+            : matched;
+          propsRef.current.onSelectMinis?.(merged);
+          propsRef.current.onSelectAnnotation(null);
+          if (merged.length > 0) audioSynth.playMiniPickup();
+          else audioSynth.playMiniDrop();
+        }
+        return;
+      }
+
       if (draggingAnnId) {
         const finishedId = draggingAnnId;
         const moved = dragAnnMoved;
@@ -2294,7 +2413,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       if (clickedId) {
-        if (propsRef.current.selectedMiniId === clickedId) {
+        if (e.shiftKey && propsRef.current.role === 'gm' && propsRef.current.onSelectMinis) {
+          const curr = propsRef.current.selectedMiniIds || [];
+          const exists = curr.includes(clickedId);
+          const nextIds = exists ? curr.filter((x) => x !== clickedId) : [...curr, clickedId];
+          propsRef.current.onSelectMinis(nextIds);
+          propsRef.current.onSelectAnnotation(null);
+          audioSynth.playMiniPickup();
+          return;
+        }
+        if (propsRef.current.selectedMiniId === clickedId && (propsRef.current.selectedMiniIds?.length || 0) <= 1) {
           propsRef.current.onSelectMini(null);
           audioSynth.playMiniDrop();
         } else {
@@ -2399,6 +2527,30 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       // 1. MOVIMENTO DISCRETO COM SETAS DO TECLADO (PULO EXATO CASA A CASA)
       if (dx !== 0 || dz !== 0) {
         e.preventDefault();
+
+        // CASO A: HÁ MÚLTIPLOS OBJETOS SELECIONADOS (MOVE TODOS JUNTOS)
+        const multiIds = propsRef.current.selectedMiniIds || [];
+        if (multiIds.length > 1 && propsRef.current.role === 'gm' && rs) {
+          let movedAny = false;
+          for (const id of multiIds) {
+            const mini = rs.miniatures[id];
+            if (!mini || !canUserControlMini(mini)) continue;
+            const isEven = mini.footprint % 2 === 0;
+            const currentTileX = isEven ? Math.floor(mini.x) + 0.5 : Math.round(mini.x);
+            const currentTileZ = isEven ? Math.floor(mini.z) + 0.5 : Math.round(mini.z);
+            const minCoord = isEven ? 0.5 : 0;
+            const maxCoordX = isEven ? maxCols - 0.5 : maxCols - 1;
+            const maxCoordZ = isEven ? maxRows - 0.5 : maxRows - 1;
+            const targetX = Math.max(minCoord, Math.min(maxCoordX, currentTileX + dx));
+            const targetZ = Math.max(minCoord, Math.min(maxCoordZ, currentTileZ + dz));
+            if (targetX !== mini.x || targetZ !== mini.z) {
+              propsRef.current.onMoveMini(mini.id, targetX, targetZ, mini.rotationY);
+              movedAny = true;
+            }
+          }
+          if (movedAny) audioSynth.playCursorMove();
+          return;
+        }
 
         // CASO A: HÁ UM OBJETO DE CENÁRIO OU MINIATURA SELECIONADO NA MÃO
         if (selId && rs?.miniatures[selId]) {
@@ -2560,7 +2712,62 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
       }
 
-      // 3. ROTAÇÃO DE 90º EXATA COM R, E ou Q (PARA ALINHAR MUROS, MESAS E CENÁRIOS PERFEITAMENTE)
+      // 3. ROTAÇÃO DE 90º EXATA COM R, E ou Q (GIRA O GRUPO INTEIRO EM TORNO DO CENTRO)
+      const multiSel = propsRef.current.selectedMiniIds || [];
+      if (multiSel.length > 1 && propsRef.current.role === 'gm' && rs) {
+        const isRight = e.key === 'e' || e.key === 'E' || e.key === 'r' || e.key === 'R';
+        const isLeft = e.key === 'q' || e.key === 'Q';
+        if (isRight || isLeft) {
+          e.preventDefault();
+          const groupMinis = multiSel
+            .map((id) => rs.miniatures[id])
+            .filter((m): m is MiniatureData => Boolean(m));
+          if (groupMinis.length > 0) {
+            const cx =
+              Math.round(
+                ((Math.min(...groupMinis.map((m) => m.x)) +
+                  Math.max(...groupMinis.map((m) => m.x))) /
+                  2) *
+                  2
+              ) / 2;
+            const cz =
+              Math.round(
+                ((Math.min(...groupMinis.map((m) => m.z)) +
+                  Math.max(...groupMinis.map((m) => m.z))) /
+                  2) *
+                  2
+              ) / 2;
+            const delta = isLeft ? Math.PI / 2 : -Math.PI / 2;
+            for (const m of groupMinis) {
+              const relX = m.x - cx;
+              const relZ = m.z - cz;
+              const rawX = isLeft ? cx + relZ : cx - relZ;
+              const rawZ = isLeft ? cz - relX : cz + relX;
+              const isEven = (m.footprint || 1) % 2 === 0;
+              const minC = isEven ? 0.5 : 0;
+              const maxX = Math.max(minC, isEven ? maxCols - 0.5 : maxCols - 1);
+              const maxZ = Math.max(minC, isEven ? maxRows - 0.5 : maxRows - 1);
+              const snapX = isEven ? Math.floor(rawX) + 0.5 : Math.round(rawX);
+              const snapZ = isEven ? Math.floor(rawZ) + 0.5 : Math.round(rawZ);
+              const targetX = Math.max(minC, Math.min(maxX, snapX));
+              const targetZ = Math.max(minC, Math.min(maxZ, snapZ));
+              const nextRot = Math.round((m.rotationY + delta) / (Math.PI / 2)) * (Math.PI / 2);
+              propsRef.current.onMoveMini(m.id, targetX, targetZ, nextRot);
+            }
+            audioSynth.playCursorMove();
+          }
+          return;
+        } else if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          if (propsRef.current.onDeleteMini) {
+            for (const id of multiSel) propsRef.current.onDeleteMini(id);
+            propsRef.current.onSelectMinis?.([]);
+            audioSynth.playMiniDrop();
+          }
+          return;
+        }
+      }
+
       if (selId && rs?.miniatures[selId]) {
         const mini = rs.miniatures[selId];
         if (canUserControlMini(mini)) {
@@ -3144,8 +3351,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   }, [localRuler, measureRule, userColor, roomState?.tiles]);
 
   useEffect(() => {
-    sceneSyncRef.current?.updateSelectionVisuals(selectedMiniId);
-  }, [selectedMiniId]);
+    sceneSyncRef.current?.updateSelectionVisuals(selectedMiniId, selectedMiniIds);
+  }, [selectedMiniId, selectedMiniIds]);
 
   // Foco suave de câmera quando o turno de iniciativa avança
   const lastCombatTurnMiniRef = useRef<string | null>(null);
@@ -3182,7 +3389,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       <div
         ref={mountRef}
         className={`w-full h-full ${
-          toolMode === 'measure' || toolMode === 'attack' || ((toolMode === 'sculpt' || toolMode === 'annotate') && role === 'gm')
+          toolMode === 'measure' || toolMode === 'attack' || ((toolMode === 'select' || toolMode === 'sculpt' || toolMode === 'annotate') && role === 'gm')
             ? 'cursor-crosshair'
             : 'cursor-grab active:cursor-grabbing'
         }`}

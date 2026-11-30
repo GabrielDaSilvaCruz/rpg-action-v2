@@ -127,7 +127,7 @@ interface TabletopHUDProps {
   onGoogleSignOut: () => void;
   onSaveCloud: () => void;
   onLoadCloud: () => void;
-  toolMode: 'interact' | 'sculpt' | 'annotate' | 'measure' | 'attack';
+  toolMode: 'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack';
   sculptBrush: SculptBrush;
   showCollisionAreas: boolean;
   onPaintTile?: (cell: import('../types/vtt').TileCell) => void;
@@ -152,7 +152,7 @@ interface TabletopHUDProps {
   redoLabel?: string;
   onUndo: () => void;
   onRedo: () => void;
-  onSetToolMode: (mode: 'interact' | 'sculpt' | 'annotate' | 'measure' | 'attack') => void;
+  onSetToolMode: (mode: 'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack') => void;
   onSetSculptBrush: (brush: SculptBrush) => void;
   onSetShowCollisionAreas: (show: boolean) => void;
   onSetAnnotationBrush: (brush: AnnotationBrush) => void;
@@ -1546,7 +1546,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       : 'text-stone-400 hover:text-stone-200'
                   }`}
                 >
-                  🏰 Cenário ({propCount})
+                  <span className="px-0.5">🧱 Objetos ({propCount})</span>
                 </button>
               </div>
             )}
@@ -2327,6 +2327,19 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                     >
                       <MousePointer className="w-3.5 h-3.5" />
                       <span>Mover Miniaturas</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSetToolMode(toolMode === 'select' ? 'interact' : 'select')}
+                      title="Arraste um retângulo no mapa para selecionar vários objetos ou personagens ao mesmo tempo (respeita a camada ativa)"
+                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        toolMode === 'select'
+                          ? 'bg-emerald-500 text-stone-950 font-semibold'
+                          : 'text-emerald-300 hover:text-white'
+                      }`}
+                    >
+                      <Box className="w-3.5 h-3.5" />
+                      <span>Selecionar Área</span>
                     </button>
                     <button
                       type="button"
@@ -3219,24 +3232,34 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                                   <option value="__PROP__">Marcador de Cenario (s/ Ficha)</option>
                                 </select>
                               ) : (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateImportDraft({
-                                      isPropOnly: !importDraft.isPropOnly,
-                                      showBase: importDraft.isPropOnly,
-                                    })
-                                  }
-                                  className={`px-2 py-1 text-xs rounded border cursor-pointer ${
-                                    importDraft.isPropOnly
-                                      ? 'bg-sky-900/60 border-sky-500 text-sky-200'
-                                      : 'bg-[#161b24] border-stone-700 text-amber-300'
-                                  }`}
-                                >
-                                  {importDraft.isPropOnly
-                                    ? 'Objeto de Cenario 3D (s/ Base)'
-                                    : 'Miniatura (c/ Base)'}
-                                </button>
+                                <div className="flex items-center p-0.5 bg-[#0b0e14] border border-stone-700 rounded-lg text-xs">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateImportDraft({ isPropOnly: true, showBase: false })
+                                    }
+                                    className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                                      importDraft.isPropOnly
+                                        ? 'bg-emerald-600 text-stone-950 font-semibold'
+                                        : 'text-stone-400 hover:text-stone-200'
+                                    }`}
+                                  >
+                                    🧱 Objeto de Cenário
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateImportDraft({ isPropOnly: false, showBase: true })
+                                    }
+                                    className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                                      !importDraft.isPropOnly
+                                        ? 'bg-sky-600 text-white font-semibold'
+                                        : 'text-stone-400 hover:text-stone-200'
+                                    }`}
+                                  >
+                                    🧙 Personagem
+                                  </button>
+                                </div>
                               )}
                             </div>
 

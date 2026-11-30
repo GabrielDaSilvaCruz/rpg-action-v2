@@ -185,7 +185,17 @@ export default function App() {
   );
   const [connected, setConnected] = useState(false);
 
-  const [toolMode, setToolMode] = useState<'interact' | 'sculpt' | 'annotate' | 'measure' | 'attack'>('interact');
+  const [toolMode, setToolMode] = useState<'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack'>('interact');
+  const [selectedMiniIds, setSelectedMiniIds] = useState<string[]>([]);
+  const selectedMiniIdsRef = useRef<string[]>([]);
+  selectedMiniIdsRef.current = selectedMiniIds;
+  const [copiedGroup, setCopiedGroup] = useState<{
+    centerX: number;
+    centerZ: number;
+    items: MiniatureData[];
+  } | null>(null);
+  const copiedGroupRef = useRef(copiedGroup);
+  copiedGroupRef.current = copiedGroup;
   const [attackEffect, setAttackEffect] = useState<AttackEffectEvent | null>(null);
   const [pendingAttack, setPendingAttack] = useState<{
     attackerId: string;
@@ -766,6 +776,79 @@ export default function App() {
     [recordHistory, sendWs]
   );
 
+  const handleCopySelectedGroup = useCallback(() => {
+    const ids = selectedMiniIdsRef.current;
+    if (ids.length === 0) return;
+    const items = ids
+      .map((id) => roomStateRef.current.miniatures?.[id])
+      .filter((m): m is MiniatureData => Boolean(m))
+      .map((m) => structuredClone(m));
+    if (items.length === 0) return;
+    const minX = Math.min(...items.map((m) => m.x));
+    const maxX = Math.max(...items.map((m) => m.x));
+    const minZ = Math.min(...items.map((m) => m.z));
+    const maxZ = Math.max(...items.map((m) => m.z));
+    setCopiedGroup({
+      centerX: (minX + maxX) / 2,
+      centerZ: (minZ + maxZ) / 2,
+      items,
+    });
+    setClipboardItem(null);
+    audioSynth.playMiniPickup();
+  }, []);
+
+  const handlePasteGroup = useCallback(
+    (targetX?: number, targetZ?: number) => {
+      const group = copiedGroupRef.current;
+      if (!group || group.items.length === 0) return;
+      const currScene = roomStateRef.current.scenes?.[viewSceneIdRef.current];
+      const cols = currScene?.cols || roomStateRef.current.cols || BOARD_COLS;
+      const rows = currScene?.rows || roomStateRef.current.rows || BOARD_ROWS;
+      const destCenterX = targetX !== undefined ? targetX : group.centerX + 1;
+      const destCenterZ = targetZ !== undefined ? targetZ : group.centerZ + 1;
+      const shiftX = Math.round(destCenterX - group.centerX);
+      const shiftZ = Math.round(destCenterZ - group.centerZ);
+      const createdIds: string[] = [];
+
+      const createdMinis: MiniatureData[] = group.items.map((orig, idx) => {
+        const isEven = (orig.footprint || 1) % 2 === 0;
+        const minC = isEven ? 0.5 : 0;
+        const maxX = Math.max(minC, isEven ? cols - 0.5 : cols - 1);
+        const maxZ = Math.max(minC, isEven ? rows - 0.5 : rows - 1);
+        const nx = Math.max(minC, Math.min(maxX, orig.x + shiftX));
+        const nz = Math.max(minC, Math.min(maxZ, orig.z + shiftZ));
+        const id = `mini-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
+        createdIds.push(id);
+        return {
+          ...structuredClone(orig),
+          id,
+          x: nx,
+          z: nz,
+          sceneId: viewSceneIdRef.current,
+        };
+      });
+
+      setRoomState((prev) => {
+        const nextMinis = { ...prev.miniatures };
+        for (const m of createdMinis) nextMinis[m.id] = m;
+        return { ...prev, miniatures: nextMinis };
+      });
+      for (const m of createdMinis) {
+        recordHistory({
+          kind: 'mini-create',
+          label: `Colar ${m.name}`,
+          mini: { ...m },
+        });
+        sendWs({ type: 'mini:create', payload: { mini: m } });
+      }
+      setSelectedMiniIds(createdIds);
+      setSelectedMiniId(createdIds[0] || null);
+      setSelectedAnnotationId(null);
+      audioSynth.playMiniDrop();
+    },
+    [recordHistory, sendWs]
+  );
+
   useEffect(() => {
     if (inLobby || role !== 'gm') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -786,11 +869,17 @@ export default function App() {
         e.preventDefault();
         handleRedo();
       } else if (key === 'c') {
+        if (selectedMiniIdsRef.current.length > 1) {
+          e.preventDefault();
+          handleCopySelectedGroup();
+          return;
+        }
         const selMini = selectedMiniIdRef.current
           ? roomStateRef.current.miniatures[selectedMiniIdRef.current]
           : null;
         if (selMini) {
           e.preventDefault();
+          setCopiedGroup(null);
           handleCopyMini(selMini);
           return;
         }
@@ -799,9 +888,16 @@ export default function App() {
           : null;
         if (selAnn) {
           e.preventDefault();
+          setCopiedGroup(null);
           handleCopyAnnotation(selAnn);
         }
       } else if (key === 'v') {
+        if (copiedGroupRef.current && copiedGroupRef.current.items.length > 0) {
+          e.preventDefault();
+          const hover = hoverInfoRef.current;
+          handlePasteGroup(hover?.x, hover?.z);
+          return;
+        }
         const clip = clipboardRef.current;
         if (!clip) return;
         e.preventDefault();
@@ -3133,12 +3229,20 @@ export default function App() {
         measureSnap={measureSnap}
         localRuler={localRuler}
         selectedMiniId={selectedMiniId}
+        selectedMiniIds={selectedMiniIds}
         selectedAnnotationId={selectedAnnotationId}
         followShoulderCamera={followShoulderCamera}
         attackEffect={attackEffect}
         onTriggerAttack={handleTriggerAttack}
         cameraCommand={cameraCommand}
-        onSelectMini={setSelectedMiniId}
+        onSelectMini={(id) => {
+          setSelectedMiniId(id);
+          setSelectedMiniIds(id ? [id] : []);
+        }}
+        onSelectMinis={(ids) => {
+          setSelectedMiniIds(ids);
+          setSelectedMiniId(ids[0] || null);
+        }}
         onSelectAnnotation={setSelectedAnnotationId}
         onMoveMini={handleMoveMini}
         onDeleteMini={handleDeleteMini}
@@ -3170,6 +3274,85 @@ export default function App() {
         >
           {showCollisionAreas ? '👁 Ocultar blocos invisíveis' : '👁 Ver blocos invisíveis'}
         </button>
+      )}
+
+      {!inLobby && role === 'gm' && (selectedMiniIds.length > 1 || copiedGroup) && (
+        <div className="fixed left-1/2 top-12 z-40 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-full border border-emerald-500/70 bg-[#101620]/95 px-3 py-1.5 text-xs text-stone-100 shadow-xl">
+          {selectedMiniIds.length > 1 && (
+            <>
+              <span className="font-semibold text-emerald-300">
+                ✓ {selectedMiniIds.length} selecionados
+              </span>
+              <span className="hidden sm:inline text-[11px] text-stone-400">
+                (WASD mover · Q/E girar grupo)
+              </span>
+              <button
+                type="button"
+                onClick={handleCopySelectedGroup}
+                title="Copiar grupo selecionado (Ctrl+C)"
+                className="rounded-full border border-amber-500/50 bg-amber-950/60 px-2 py-0.5 text-[11px] text-amber-200 hover:bg-amber-900/70 cursor-pointer"
+              >
+                📋 Copiar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  selectedMiniIds.forEach((id) =>
+                    handleUpdateMini(id, { isPropOnly: true, showBase: false, ownerName: '__GM__' })
+                  );
+                }}
+                title="Marcar todos os selecionados como Objeto de Cenário"
+                className="rounded-full border border-emerald-500/50 bg-emerald-950/60 px-2 py-0.5 text-[11px] text-emerald-200 hover:bg-emerald-900/70 cursor-pointer"
+              >
+                🧱 Objeto
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  selectedMiniIds.forEach((id) =>
+                    handleUpdateMini(id, { isPropOnly: false, showBase: true })
+                  );
+                }}
+                title="Marcar todos os selecionados como Personagem"
+                className="rounded-full border border-sky-500/50 bg-sky-950/60 px-2 py-0.5 text-[11px] text-sky-200 hover:bg-sky-900/70 cursor-pointer"
+              >
+                🧙 Personagem
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!window.confirm(`Apagar todos os ${selectedMiniIds.length} itens selecionados?`)) return;
+                  selectedMiniIds.forEach((id) => handleDeleteMini(id));
+                  setSelectedMiniIds([]);
+                  setSelectedMiniId(null);
+                }}
+                className="rounded-full border border-rose-500/60 bg-rose-950/70 px-2 py-0.5 text-[11px] font-semibold text-rose-200 hover:bg-rose-900/80 cursor-pointer"
+              >
+                🗑 Apagar ({selectedMiniIds.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedMiniIds([]);
+                  setSelectedMiniId(null);
+                }}
+                className="rounded-full bg-stone-800 px-2 py-0.5 text-[11px] text-stone-300 hover:bg-stone-700 cursor-pointer"
+              >
+                Limpar
+              </button>
+            </>
+          )}
+          {copiedGroup && (
+            <button
+              type="button"
+              onClick={() => handlePasteGroup(hoverInfoRef.current?.x, hoverInfoRef.current?.z)}
+              title="Colar grupo copiado no mapa (Ctrl+V)"
+              className="rounded-full border border-cyan-500/60 bg-cyan-950/70 px-2.5 py-0.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-900/80 cursor-pointer"
+            >
+              📌 Colar ({copiedGroup.items.length})
+            </button>
+          )}
+        </div>
       )}
 
       {!inLobby && toolMode === 'attack' && (
