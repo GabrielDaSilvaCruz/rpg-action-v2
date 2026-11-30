@@ -667,16 +667,28 @@ export class RoomsGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
         case 'dice:roll': {
           const die = Math.max(2, Math.min(100, Math.round(msg.payload?.die || 20)));
+          const count = Math.max(1, Math.min(20, Math.round(msg.payload?.count || 1)));
           const modifier = Math.round(msg.payload?.modifier || 0);
-          const result = 1 + Math.floor(Math.random() * die);
+          const rolls: number[] = [];
+          for (let i = 0; i < count; i += 1) {
+            rolls.push(1 + Math.floor(Math.random() * die));
+          }
+          const result = rolls.reduce((acc, v) => acc + v, 0);
+          const label =
+            typeof msg.payload?.label === 'string' && msg.payload.label.trim()
+              ? msg.payload.label.trim().slice(0, 60)
+              : undefined;
           const roll = {
             id: Math.random().toString(36).substring(2, 9),
             userName: session.user.name || 'Aventureiro',
             color: session.user.color || '#f59e0b',
+            count,
             die,
+            rolls,
             result,
             modifier,
             total: result + modifier,
+            ...(label ? { label } : {}),
             timestamp: Date.now(),
           };
           room.recentRolls = [roll, ...(room.recentRolls || [])].slice(0, 50);

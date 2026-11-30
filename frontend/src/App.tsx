@@ -43,7 +43,7 @@ import {
 } from './utils/actorStorage';
 import { CATALOG_BY_ID } from './utils/assetCatalog';
 import { AiScenarioPlan, AiSheetPatch, VALID_PROPS, VALID_TERRAINS } from './utils/aiScenario';
-import { canUserEditSheet, resolveMiniSheet } from './utils/sheetTemplates';
+import { canUserEditSheet, parseDiceFormula, resolveMiniSheet } from './utils/sheetTemplates';
 import { BOARD_COLS, BOARD_ROWS, buildMapPreset } from './utils/mapPresets';
 import {
   getMiniCollisionDimensions,
@@ -883,8 +883,12 @@ export default function App() {
           handleCopyMini(selMini);
           return;
         }
+        const activeSceneAnns =
+          roomStateRef.current.scenes?.[viewSceneIdRef.current]?.annotations ||
+          roomStateRef.current.annotations ||
+          {};
         const selAnn = selectedAnnotationIdRef.current
-          ? roomStateRef.current.annotations?.[selectedAnnotationIdRef.current]
+          ? activeSceneAnns[selectedAnnotationIdRef.current] || null
           : null;
         if (selAnn) {
           e.preventDefault();
@@ -910,6 +914,70 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [inLobby, role, handleUndo, handleRedo, handleCopyMini, handleCopyAnnotation, handlePasteAt]);
+
+  // Atalho F: abrir / fechar a ficha do personagem do jogador (ou selecionado)
+  useEffect(() => {
+    if (inLobby) return;
+    const onSheetShortcut = (e: KeyboardEvent) => {
+      if (
+        document.activeElement instanceof HTMLInputElement ||
+        document.activeElement instanceof HTMLTextAreaElement ||
+        document.activeElement instanceof HTMLSelectElement ||
+        (document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key !== 'f' && e.key !== 'F') return;
+      e.preventDefault();
+
+      setSheetMiniId((currentOpenId) => {
+        if (currentOpenId) return null;
+
+        const rs = roomStateRef.current;
+        const activeSceneId = rs.activeSceneId || 'default';
+        const myNameLower = (userSessionRef.current.name || '').trim().toLowerCase();
+        const isControllable = (m: MiniatureData) =>
+          !m.isPropOnly &&
+          (role === 'gm' ||
+            (m.ownerName !== '__GM__' &&
+              (!m.ownerName || m.ownerName.toLowerCase() === myNameLower)));
+
+        const selId = selectedMiniIdRef.current;
+        const selMini = selId ? rs.miniatures[selId] : undefined;
+        if (selMini && isControllable(selMini)) {
+          return selMini.id;
+        }
+
+        const allChars = Object.values(rs.miniatures || {}).filter((m) => !m.isPropOnly);
+        const sceneChars = allChars.filter((m) => (m.sceneId || 'default') === activeSceneId);
+
+        const pickFrom = (list: MiniatureData[]) => {
+          const ownHero = list.find(
+            (m) =>
+              !m.sheet?.isMonster &&
+              Boolean(m.ownerName) &&
+              m.ownerName!.toLowerCase() === myNameLower
+          );
+          if (ownHero) return ownHero;
+          if (role === 'player') {
+            return list.find((m) => isControllable(m));
+          }
+          return list.find((m) => !m.sheet?.isMonster) || list[0];
+        };
+
+        const target = pickFrom(sceneChars) || pickFrom(allChars);
+        if (target) {
+          setSelectedMiniId(target.id);
+          return target.id;
+        }
+        return null;
+      });
+    };
+
+    window.addEventListener('keydown', onSheetShortcut);
+    return () => window.removeEventListener('keydown', onSheetShortcut);
+  }, [inLobby, role]);
 
   useEffect(() => {
     let closedByCleanup = false;
@@ -1951,7 +2019,27 @@ export default function App() {
       setToolMode('interact');
       sendWs({ type: 'attack:trigger', payload: { effect, sceneId: viewSceneIdRef.current } });
       if (pendingAttack && pendingAttack.attackerId === attackerId) {
-        sendWs({ type: 'dice:roll', payload: { die: 20, modifier: pendingAttack.bonus } });
+        sendWs({
+          type: 'dice:roll',
+          payload: {
+            die: 20,
+            count: 1,
+            modifier: pendingAttack.bonus,
+            label: `${pendingAttack.name} · Acerto`,
+          },
+        });
+        const dmg = parseDiceFormula(pendingAttack.damage);
+        if (dmg) {
+          sendWs({
+            type: 'dice:roll',
+            payload: {
+              die: dmg.die,
+              count: dmg.count,
+              modifier: dmg.modifier,
+              label: `${pendingAttack.name} · Dano`,
+            },
+          });
+        }
         setPendingAttack(null);
       }
     },
@@ -2005,9 +2093,13 @@ export default function App() {
             },
           };
         }
+        const firstSceneKey = nextScenes ? Object.keys(nextScenes)[0] : undefined;
+        const isRootScene = !nextScenes || currSceneId === (prev.activeSceneId || firstSceneKey);
         return {
           ...prev,
-          annotations: { ...(prev.annotations || {}), [annotation.id]: annotation },
+          ...(isRootScene
+            ? { annotations: { ...(prev.annotations || {}), [annotation.id]: annotation } }
+            : {}),
           ...(nextScenes ? { scenes: nextScenes } : {}),
         };
       });
@@ -2373,6 +2465,9 @@ export default function App() {
   const handleSelectScene = useCallback(
     (sceneId: string) => {
       setViewSceneId(sceneId);
+      setSelectedMiniId(null);
+      setSelectedMiniIds([]);
+      setSelectedAnnotationId(null);
       sendWs({ type: 'scene:switch', payload: { sceneId } });
     },
     [sendWs]
@@ -2388,6 +2483,9 @@ export default function App() {
         },
       }));
       setViewSceneId(scene.id);
+      setSelectedMiniId(null);
+      setSelectedMiniIds([]);
+      setSelectedAnnotationId(null);
       sendWs({ type: 'scene:create', payload: { scene } });
     },
     [effectiveScenes, sendWs]
@@ -3078,20 +3176,31 @@ export default function App() {
   );
 
   const handleRollDice = useCallback(
-    (die: number, modifier = 0) => {
+    (die: number, modifier = 0, count = 1, label?: string) => {
+      const safeCount = Math.max(1, Math.min(20, Math.round(count || 1)));
       audioSynth.playDiceRoll();
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        sendWs({ type: 'dice:roll', payload: { die, modifier } });
+        sendWs({
+          type: 'dice:roll',
+          payload: { die, modifier, count: safeCount, ...(label ? { label } : {}) },
+        });
       } else {
-        const result = 1 + Math.floor(Math.random() * die);
+        const rolls: number[] = [];
+        for (let i = 0; i < safeCount; i += 1) {
+          rolls.push(1 + Math.floor(Math.random() * die));
+        }
+        const result = rolls.reduce((acc, v) => acc + v, 0);
         const roll: DiceRollEvent = {
           id: Math.random().toString(36).substring(2, 9),
           userName: userSessionRef.current.name || 'Aventureiro',
           color: userSessionRef.current.color || '#f59e0b',
+          count: safeCount,
           die,
+          rolls,
           result,
           modifier,
           total: result + modifier,
+          ...(label ? { label } : {}),
           timestamp: Date.now(),
         };
         setRoomState((prev) => ({
@@ -3287,24 +3396,8 @@ export default function App() {
         onDismissContextMenu={() => setContextMenu(null)}
       />
 
-      {!inLobby && role === 'gm' && (
-        <button
-          type="button"
-          onClick={() => setShowCollisionAreas((value) => !value)}
-          aria-pressed={showCollisionAreas}
-          title="Mostrar ou ocultar os blocos invisíveis de colisão (apenas o Mestre vê)"
-          className={`fixed left-1/2 top-2 z-40 -translate-x-1/2 rounded-full border px-3 py-1 text-xs font-semibold shadow-lg cursor-pointer ${
-            showCollisionAreas
-              ? 'border-rose-400 bg-rose-950/90 text-rose-100'
-              : 'border-stone-600 bg-[#11151d]/90 text-stone-200 hover:border-stone-400'
-          }`}
-        >
-          {showCollisionAreas ? '👁 Ocultar blocos invisíveis' : '👁 Ver blocos invisíveis'}
-        </button>
-      )}
-
       {!inLobby && role === 'gm' && (selectedMiniIds.length > 1 || copiedGroup) && (
-        <div className="fixed left-1/2 top-12 z-40 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-full border border-emerald-500/70 bg-[#101620]/95 px-3 py-1.5 text-xs text-stone-100 shadow-xl">
+        <div className="fixed left-1/2 top-16 z-40 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-full border border-emerald-500/70 bg-[#101620]/95 px-3 py-1.5 text-xs text-stone-100 shadow-xl">
           {selectedMiniIds.length > 1 && (
             <>
               <span className="font-semibold text-emerald-300">
@@ -3383,7 +3476,7 @@ export default function App() {
       )}
 
       {!inLobby && toolMode === 'attack' && (
-        <div className="fixed left-1/2 top-12 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border border-rose-500/70 bg-rose-950/90 px-3.5 py-1.5 text-xs font-semibold text-rose-100 shadow-lg">
+        <div className="fixed left-1/2 top-16 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border border-rose-500/70 bg-rose-950/90 px-3.5 py-1.5 text-xs font-semibold text-rose-100 shadow-lg">
           <span>
             ⚔️ {pendingAttack ? `Mirando: ${pendingAttack.name}` : 'Modo Ataque'} — clique no inimigo ou direção para disparar
           </span>
@@ -3403,13 +3496,13 @@ export default function App() {
       {!inLobby && role === 'gm' && contextMenu && (
         <BoardContextMenu
           target={contextMenu}
-          mini={contextMenu.miniId ? roomState.miniatures[contextMenu.miniId] || null : null}
+          mini={contextMenu.miniId ? sceneFilteredRoomState.miniatures[contextMenu.miniId] || null : null}
           annotation={
             contextMenu.annotationId
-              ? roomState.annotations?.[contextMenu.annotationId] || null
+              ? sceneFilteredRoomState.annotations?.[contextMenu.annotationId] || null
               : null
           }
-          selectedMini={selectedMiniId ? roomState.miniatures[selectedMiniId] || null : null}
+          selectedMini={selectedMiniId ? sceneFilteredRoomState.miniatures[selectedMiniId] || null : null}
           clipboard={clipboardItem}
           onCopyMini={handleCopyMini}
           onCopyAnnotation={handleCopyAnnotation}
@@ -3453,7 +3546,8 @@ export default function App() {
         />
       ) : (
         <TabletopHUD
-          roomState={roomState}
+          roomState={sceneFilteredRoomState}
+          allMiniatures={roomState.miniatures}
           aiRoomState={sceneFilteredRoomState}
           connected={connected}
           role={role}

@@ -115,6 +115,7 @@ import {
 
 interface TabletopHUDProps {
   roomState: RoomState | null;
+  allMiniatures?: Record<string, MiniatureData>;
   aiRoomState?: RoomState | null;
   connected: boolean;
   role: Role;
@@ -172,7 +173,7 @@ interface TabletopHUDProps {
   onChangePreset: (preset: MapPresetId) => void;
   onResizeBoard: (cols: number, rows: number) => void;
   onFillBoard: (terrain: TerrainKind) => void;
-  onRollDice: (die: number, modifier?: number) => void;
+  onRollDice: (die: number, modifier?: number, count?: number, label?: string) => void;
   onCameraPreset: (preset: CameraPreset) => void;
   followShoulderCamera?: boolean;
   onToggleShoulderCamera?: () => void;
@@ -298,8 +299,12 @@ const EXTERNAL_REPOS = [
   },
 ];
 
+const formatShortId = (id: string): string =>
+  `#${id.replace(/[^a-zA-Z0-9]/g, '').slice(-4).toUpperCase()}`;
+
 export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   roomState,
+  allMiniatures,
   aiRoomState,
   connected,
   role,
@@ -428,6 +433,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [newScenarioDesc, setNewScenarioDesc] = useState('');
   const [overwriteScenarioId, setOverwriteScenarioId] = useState('');
   const [showScenarioManagerModal, setShowScenarioManagerModal] = useState(false);
+  const [showQuickHelpModal, setShowQuickHelpModal] = useState(false);
+  const [shortcutsCollapsed, setShortcutsCollapsed] = useState(false);
   const [catalogSearch, setCatalogSearch] = useState('');
   const [sheetSearch, setSheetSearch] = useState('');
   const [scenarioSearch, setScenarioSearch] = useState('');
@@ -1552,6 +1559,21 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 >
                   <span className="px-0.5">🧱 Objetos ({propCount})</span>
                 </button>
+                <span className="h-3.5 w-px bg-stone-800 mx-0.5" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={() => onSetShowCollisionAreas(!showCollisionAreas)}
+                  aria-pressed={showCollisionAreas}
+                  title="Mostrar ou ocultar os blocos invisíveis de colisão (apenas o Mestre vê)"
+                  className={`flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                    showCollisionAreas
+                      ? 'bg-rose-600 text-white font-bold'
+                      : 'text-stone-400 hover:text-stone-200'
+                  }`}
+                >
+                  {showCollisionAreas ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                  <span>Colisões</span>
+                </button>
               </div>
             )}
 
@@ -1569,6 +1591,17 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               className="p-1 text-stone-400 hover:text-amber-400 transition-colors cursor-pointer"
             >
               {muted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5" />}
+            </button>
+
+            {/* Quick Help / Shortcuts */}
+            <button
+              type="button"
+              onClick={() => setShowQuickHelpModal(true)}
+              title="Guia Rápido e Atalhos"
+              aria-label="Abrir guia rápido e atalhos"
+              className="flex h-5 w-5 items-center justify-center rounded-full border border-stone-700 bg-[#0b0e14] text-[11px] font-bold text-stone-300 hover:border-amber-400 hover:text-amber-300 transition-colors cursor-pointer"
+            >
+              ?
             </button>
 
             {/* GM Ask Initiative button */}
@@ -1599,7 +1632,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   const isCurrentView = (activeSceneId || 'scene-default') === scene.id;
                   const sceneUsers = (roomState?.users || []).filter((u) => {
                     if (u.currentSceneId === scene.id) return true;
-                    const userMini = Object.values(roomState?.miniatures || {}).find(
+                    const userMini = Object.values(allMiniatures || roomState?.miniatures || {}).find(
                       (m) =>
                         (m.sceneId || 'scene-default') === scene.id &&
                         m.ownerName &&
@@ -1785,23 +1818,35 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               </button>
 
               {/* Latest Roll Pill (Clickable) */}
-              {latestRoll && (
-                <button
-                  type="button"
-                  onClick={() => setShowDiceLog((prev) => !prev)}
-                  className={`ml-1 px-2 py-0.5 text-xs font-mono font-bold rounded-lg border transition-all cursor-pointer ${
-                    latestRoll.total === 20 && latestRoll.die === 20
-                      ? 'bg-emerald-950/80 border-emerald-500/80 text-emerald-300 shadow-[0_0_10px_rgba(16,185,129,0.3)]'
-                      : latestRoll.total === 1 && latestRoll.die === 20
-                      ? 'bg-rose-950/80 border-rose-500/80 text-rose-300'
-                      : 'bg-amber-950/60 border-amber-500/40 text-amber-300'
-                  }`}
-                  title={`${latestRoll.userName} rolou d${latestRoll.die}${latestRoll.modifier !== 0 ? (latestRoll.modifier > 0 ? `+${latestRoll.modifier}` : latestRoll.modifier) : ''} = ${latestRoll.total}. Clique para ver o histórico.`}
-                >
-                  <span className="text-[10px] text-stone-400 font-normal mr-1">{latestRoll.userName.slice(0, 8)}:</span>
-                  <span>{latestRoll.total}</span>
-                </button>
-              )}
+              {latestRoll && (() => {
+                const rollCount = latestRoll.count || 1;
+                const modStr =
+                  latestRoll.modifier !== 0
+                    ? latestRoll.modifier > 0
+                      ? `+${latestRoll.modifier}`
+                      : `${latestRoll.modifier}`
+                    : '';
+                const formula = `${rollCount}d${latestRoll.die}${modStr}`;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => setShowDiceLog((prev) => !prev)}
+                    className={`ml-1 px-2 py-0.5 text-xs font-mono font-bold rounded-lg border transition-all cursor-pointer ${
+                      rollCount === 1 && latestRoll.result === 20 && latestRoll.die === 20
+                        ? 'bg-emerald-950/80 border-emerald-500/80 text-emerald-300 shadow-[0_0_10px_rgba(16,185,129,0.3)]'
+                        : rollCount === 1 && latestRoll.result === 1 && latestRoll.die === 20
+                        ? 'bg-rose-950/80 border-rose-500/80 text-rose-300'
+                        : 'bg-amber-950/60 border-amber-500/40 text-amber-300'
+                    }`}
+                    title={`${latestRoll.userName}${latestRoll.label ? ` (${latestRoll.label})` : ''} rolou ${formula} = ${latestRoll.total}. Clique para ver o histórico.`}
+                  >
+                    <span className="text-[10px] text-stone-400 font-normal mr-1">
+                      {latestRoll.userName.slice(0, 8)} · {formula}:
+                    </span>
+                    <span>{latestRoll.total}</span>
+                  </button>
+                );
+              })()}
 
               {/* Botão de Histórico de Rolagens */}
               <button
@@ -1901,6 +1946,106 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         </div>
       </div>
 
+      {/* Painel transparente de atalhos na lateral esquerda (não bloqueia cliques no mapa) */}
+      <div className="fixed left-3 top-28 z-20 hidden sm:flex flex-col items-start pointer-events-none select-none">
+        {shortcutsCollapsed ? (
+          <button
+            type="button"
+            onClick={() => setShortcutsCollapsed(false)}
+            title="Mostrar guia de atalhos"
+            className="pointer-events-auto flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0a0e16]/45 hover:bg-[#0a0e16]/75 backdrop-blur-[2px] border border-white/10 text-[11px] font-medium text-stone-300/90 hover:text-amber-300 transition-colors cursor-pointer"
+          >
+            <span>⌨ Atalhos</span>
+          </button>
+        ) : (
+          <div className="w-[214px] rounded-xl bg-[#0a0e16]/40 backdrop-blur-[2px] border border-white/10 px-2.5 py-2 text-[11px] text-stone-200/85 shadow-md">
+            <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-white/10">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300/90">
+                ⌨ Atalhos
+              </span>
+              <button
+                type="button"
+                onClick={() => setShortcutsCollapsed(true)}
+                title="Ocultar atalhos"
+                className="pointer-events-auto px-1.5 py-0.5 rounded text-[10px] text-stone-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                −
+              </button>
+            </div>
+            <div className="space-y-1 leading-tight">
+              <div className="flex items-center justify-between gap-2">
+                <kbd className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/35 font-mono text-[10px] font-bold text-amber-300">
+                  F
+                </kbd>
+                <span className="text-stone-200/90">Ficha do personagem</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
+                  WASD
+                </kbd>
+                <span className="text-stone-300/85">Mover miniatura</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
+                  Q / E
+                </kbd>
+                <span className="text-stone-300/85">Girar 90°</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
+                  Espaço
+                </kbd>
+                <span className="text-stone-300/85">Pegar / soltar</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
+                  M
+                </kbd>
+                <span className="text-stone-300/85">Régua de distância</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
+                  H
+                </kbd>
+                <span className="text-stone-300/85">Ocultar painel</span>
+              </div>
+              {role === 'gm' && (
+                <>
+                  <div className="pt-1 mt-1 border-t border-white/10 flex items-center justify-between gap-2">
+                    <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
+                      Ctrl+C/V
+                    </kbd>
+                    <span className="text-stone-300/85">Copiar / colar</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
+                      Ctrl+Z
+                    </kbd>
+                    <span className="text-stone-300/85">Desfazer</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
+                      Del
+                    </kbd>
+                    <span className="text-stone-300/85">Remover item</span>
+                  </div>
+                </>
+              )}
+              <div className="pt-1 mt-1 border-t border-white/10 text-[10px] text-stone-400/90 space-y-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span>Botão dir.</span>
+                  <span>Girar câmera</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span>Scroll</span>
+                  <span>Aproximar zoom</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Modal / Painel Flutuante do Histórico de Rolagens */}
       {showDiceLog && (
         <div className="fixed top-14 right-4 w-88 max-w-[calc(100vw-2rem)] max-h-[75vh] bg-[#0e121a]/98 backdrop-blur-md border border-stone-700/80 rounded-2xl shadow-2xl z-50 flex flex-col pointer-events-auto animate-fade-in text-stone-200">
@@ -1964,8 +2109,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
             )}
             {roomState?.recentRolls?.length ? (
               roomState.recentRolls.map((r, i) => {
-                const isCritSuccess = r.die === 20 && r.result === 20;
-                const isCritFail = r.die === 20 && r.result === 1;
+                const rollCount = r.count || 1;
+                const isCritSuccess = rollCount === 1 && r.die === 20 && r.result === 20;
+                const isCritFail = rollCount === 1 && r.die === 20 && r.result === 1;
                 const timeStr = r.timestamp
                   ? new Date(r.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
                   : '';
@@ -1989,21 +2135,30 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         <span className="text-xs font-semibold text-stone-200 truncate">
                           {r.userName}
                         </span>
+                        {r.label && (
+                          <span className="text-[10px] text-amber-300/90 truncate">
+                            · {r.label}
+                          </span>
+                        )}
                         {timeStr && (
                           <span className="text-[10px] font-mono text-stone-500 shrink-0">
                             {timeStr}
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-stone-400 font-mono mt-0.5 flex items-center gap-1">
-                        <span>d{r.die}</span>
+                      <div className="text-[11px] text-stone-400 font-mono mt-0.5 flex flex-wrap items-center gap-1">
+                        <span>{rollCount}d{r.die}</span>
                         {r.modifier !== 0 && (
                           <span className={r.modifier > 0 ? 'text-emerald-400' : 'text-rose-400'}>
                             {r.modifier > 0 ? `+${r.modifier}` : r.modifier}
                           </span>
                         )}
                         <span className="text-stone-600">·</span>
-                        <span className="text-stone-400">base [{r.result}]</span>
+                        <span className="text-stone-400">
+                          {r.rolls && r.rolls.length > 1
+                            ? `[${r.rolls.join('+')}] = ${r.result}`
+                            : `base [${r.result}]`}
+                        </span>
                         {isCritSuccess && (
                           <span className="text-[10px] font-bold text-emerald-400 px-1 py-0.5 bg-emerald-950/80 rounded border border-emerald-500/40 ml-1">
                             CRÍTICO! 🎯
@@ -2432,19 +2587,19 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
                   <div className="flex items-center gap-1 overflow-x-auto">
                     {[
-                      { id: 'map', label: 'Mapa & Terreno' },
-                      { id: 'minis', label: 'Objetos 3D & Herois' },
-                      { id: 'sheets', label: 'Fichas & Monstros' },
-                      { id: 'scale', label: selectedMini ? `Dimensionar: ${selectedMini.name}` : 'Dimensionar' },
-                      { id: 'annotations', label: 'Marcadores & Formas' },
-                      { id: 'music', label: 'Musica (YouTube)' },
-                      { id: 'players', label: 'Mesa & Jogadores' },
+                      { id: 'map', label: '🗺️ Mapa' },
+                      { id: 'minis', label: '🧱 Objetos 3D' },
+                      { id: 'sheets', label: '🧙 Fichas & Monstros' },
+                      { id: 'scale', label: selectedMini ? `📐 Ajustar: ${selectedMini.name}` : '📐 Ajustar' },
+                      { id: 'annotations', label: '📍 Portais & Marcadores' },
+                      { id: 'music', label: '🎵 Música' },
+                      { id: 'players', label: '👥 Mesa' },
                     ].map((tab) => (
                       <button
                         key={tab.id}
                         type="button"
                         onClick={() => setGmTab(tab.id as typeof gmTab)}
-                        className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                        className={`px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                           gmTab === tab.id
                             ? 'bg-[#222938] text-amber-300 border border-amber-500/40'
                             : 'text-stone-400 hover:text-stone-200'
@@ -2454,6 +2609,24 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       </button>
                     ))}
                   </div>
+                </div>
+
+                {/* Dica contextual rápida da ferramenta ativa para novos usuários */}
+                <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-[#0b0e14]/90 border border-stone-800/80 px-2.5 py-1 text-[11px] text-stone-400">
+                  <span>
+                    {toolMode === 'interact' &&
+                      '💡 Clique para selecionar · WASD/Setas movem · Q/E giram · Shift+Clique soma seleção · Botão direito gira a câmera'}
+                    {toolMode === 'select' &&
+                      '💡 Arraste um retângulo no mapa para selecionar vários itens · WASD move o grupo · Q/E gira o grupo · Ctrl+C / Ctrl+V copia e cola'}
+                    {toolMode === 'sculpt' &&
+                      '💡 Clique e arraste no tabuleiro para pintar terreno, elevação ou blocos invisíveis de colisão · Ctrl+Z desfaz'}
+                    {toolMode === 'annotate' &&
+                      '💡 Clique no mapa para criar um portal ou marcador · Arraste ou use WASD para mover · Delete apaga'}
+                    {toolMode === 'measure' &&
+                      '💡 Clique e arraste entre duas casas para medir distância (atalho: M)'}
+                    {toolMode === 'attack' &&
+                      '💡 Clique em um inimigo ou ponto do mapa para disparar o feixe de ataque com explosão'}
+                  </span>
                 </div>
 
                 {/* Active Measurement Rules Bar for GM */}
@@ -2791,6 +2964,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         <span>Cenários ({savedScenarios.length})</span>
                       </button>
 
+                      <span className="h-5 w-px bg-stone-800 mx-1 hidden sm:inline-block" aria-hidden="true" />
+
                       {charCount > 0 && (
                         <button
                           type="button"
@@ -3013,7 +3188,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const res = clearUnusedModelCache(roomState?.miniatures);
+                                  const res = clearUnusedModelCache(allMiniatures || roomState?.miniatures);
                                   setCacheNotice(`Cache limpo: ${res.clearedModels} modelos e ${res.clearedBuffers} arquivos liberados da memória.`);
                                   setTimeout(() => setCacheNotice(null), 3500);
                                 }}
@@ -3516,6 +3691,17 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                     {selectedMini ? (
                       <div className="flex flex-wrap items-center justify-between gap-2.5">
                         <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(selectedMini.id).catch(() => {});
+                              showToast(`ID copiado: ${selectedMini.id}`);
+                            }}
+                            title={`ID completo: ${selectedMini.id} (clique para copiar)`}
+                            className="px-2 py-1 text-[11px] font-mono font-bold rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                          >
+                            {formatShortId(selectedMini.id)}
+                          </button>
                           <input
                             type="text"
                             value={selectedMini.name}
@@ -3963,8 +4149,40 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       </div>
                     ) : (
                       <p className="text-xs text-stone-400 py-1">
-                        Clique em qualquer miniatura ou modelo 3D no tabuleiro para trocar sua base esculpida, tamanho na grade (1x1, 2x2, 3x3), escala e quem pode controla-la.
+                        Clique em qualquer miniatura ou objeto 3D no tabuleiro (ou escolha abaixo) para iluminá-lo, ver seu ID e ajustar tamanho/rotação.
                       </p>
+                    )}
+
+                    {allMinis.length > 0 && (
+                      <div className="mt-2 pt-2 border-t border-stone-800/80 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                        <span className="text-[11px] text-stone-400 shrink-0 mr-1">
+                          Neste cenário ({allMinis.length}):
+                        </span>
+                        {allMinis.map((m) => {
+                          const isSel = selectedMiniId === m.id;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => {
+                                onSetToolMode('interact');
+                                onSelectMini(isSel ? null : m.id);
+                              }}
+                              title={`${m.name} · ID: ${m.id} · (${Math.round(m.x)}, ${Math.round(m.z)})`}
+                              className={`flex items-center gap-1.5 px-2 py-1 text-[11px] rounded-lg border shrink-0 transition-colors cursor-pointer ${
+                                isSel
+                                  ? 'bg-amber-500/20 border-amber-400 text-amber-200 font-semibold shadow-[0_0_8px_rgba(251,191,36,0.25)]'
+                                  : 'bg-[#181d27] border-stone-700/70 text-stone-300 hover:border-stone-500'
+                              }`}
+                            >
+                              <span className="font-mono text-[10px] text-amber-300/90">
+                                {formatShortId(m.id)}
+                              </span>
+                              <span className="max-w-[110px] truncate">{m.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
                 )}
@@ -3977,6 +4195,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                     const s = resolveMiniSheet(m);
                     return (
                       m.name.toLowerCase().includes(sq) ||
+                      m.id.toLowerCase().includes(sq) ||
+                      formatShortId(m.id).toLowerCase().includes(sq) ||
                       (m.ownerName || '').toLowerCase().includes(sq) ||
                       (s.classOrRole || '').toLowerCase().includes(sq) ||
                       (s.raceOrType || '').toLowerCase().includes(sq)
@@ -4287,6 +4507,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                                     className="flex items-center gap-2 px-2.5 py-1.5 text-xs bg-[#181d27] hover:bg-[#232b3b] border border-stone-700/80 rounded-lg text-stone-200 whitespace-nowrap shrink-0 cursor-pointer"
                                   >
                                     <ScrollText className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                    <span className="font-mono text-[10px] text-amber-300/80">
+                                      {formatShortId(m.id)}
+                                    </span>
                                     <span className="font-medium">{m.name}</span>
                                     <span className="font-mono-tabular text-[11px] text-emerald-300">
                                       {m.hp}/{m.maxHp} PV
@@ -4324,6 +4547,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                                     className="flex items-center gap-2 px-2.5 py-1.5 text-xs bg-[#181d27] hover:bg-[#271b22] border border-rose-500/30 rounded-lg text-stone-200 whitespace-nowrap shrink-0 cursor-pointer"
                                   >
                                     <Skull className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                                    <span className="font-mono text-[10px] text-rose-300/80">
+                                      {formatShortId(m.id)}
+                                    </span>
                                     <span className="font-medium">{m.name}</span>
                                     <span className="font-mono-tabular text-[11px] text-rose-300">
                                       {m.hp}/{m.maxHp} PV
@@ -4479,7 +4705,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         <div className="flex items-center gap-2">
                           {selectedAnnotation ? (
                             <>
-                              <span className="text-xs text-purple-300 font-medium">
+                              <span className="text-xs text-purple-300 font-medium flex items-center gap-1.5">
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-purple-500/20 border border-purple-400/40 text-purple-200">
+                                  {formatShortId(selectedAnnotation.id)}
+                                </span>
                                 Editando marcador ({selectedAnnotation.x}, {selectedAnnotation.z})
                               </span>
                               <button
@@ -4690,7 +4919,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       {annotationsList.length > 0 && (
                         <div className="flex items-center gap-1.5 overflow-x-auto pt-1 border-t border-stone-800/80">
                           <span className="text-[11px] text-stone-400 shrink-0 mr-1">
-                            No mapa ({annotationsList.length}):
+                            Neste cenário ({annotationsList.length}):
                           </span>
                           {annotationsList.map((ann) => (
                             <div
@@ -4706,12 +4935,16 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                                 onClick={() =>
                                   onSelectAnnotation(selectedAnnotationId === ann.id ? null : ann.id)
                                 }
+                                title={`ID: ${ann.id} · (${ann.x}, ${ann.z})`}
                                 className="flex items-center gap-1.5 cursor-pointer"
                               >
                                 <span
                                   className="w-2 h-2 rounded-full shrink-0"
                                   style={{ backgroundColor: ann.color }}
                                 />
+                                <span className="font-mono text-[10px] text-purple-300/90">
+                                  {formatShortId(ann.id)}
+                                </span>
                                 <span className="max-w-[120px] truncate">
                                   {ann.label || ann.kind}
                                 </span>
@@ -5919,6 +6152,65 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           {libraryToast}
         </div>
       )}
+      {showQuickHelpModal && (
+        <div
+          className="fixed inset-0 z-[130] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setShowQuickHelpModal(false);
+          }}
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-stone-700 bg-[#11151d] p-5 text-stone-100 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-stone-800 pb-2.5">
+              <h2 className="text-sm font-bold text-amber-300">Guia Rápido & Atalhos — RPG Ação</h2>
+              <button
+                type="button"
+                onClick={() => setShowQuickHelpModal(false)}
+                className="rounded-lg p-1 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                aria-label="Fechar guia rápido"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="rounded-xl border border-stone-800 bg-[#0b0e14] p-3 space-y-1">
+                <p className="font-semibold text-amber-200">🎥 Câmera</p>
+                <p className="text-stone-300">• <strong>Botão direito + arrastar:</strong> girar câmera</p>
+                <p className="text-stone-300">• <strong>Scroll:</strong> aproximar / afastar zoom</p>
+                <p className="text-stone-300">• <strong>Botão Ombro:</strong> visão 3ª pessoa seguindo seu herói</p>
+              </div>
+              <div className="rounded-xl border border-stone-800 bg-[#0b0e14] p-3 space-y-1">
+                <p className="font-semibold text-sky-300">🧙 Mover & Girar</p>
+                <p className="text-stone-300">• <strong>F:</strong> abrir / fechar ficha do seu personagem</p>
+                <p className="text-stone-300">• <strong>Clique</strong> na miniatura ou marcador para selecionar</p>
+                <p className="text-stone-300">• <strong>WASD / Setas:</strong> andar casa a casa</p>
+                <p className="text-stone-300">• <strong>Q / E:</strong> girar 90° (esquerda / direita)</p>
+              </div>
+              <div className="rounded-xl border border-stone-800 bg-[#0b0e14] p-3 space-y-1">
+                <p className="font-semibold text-emerald-300">🧱 Edição em Grupo (Mestre)</p>
+                <p className="text-stone-300">• <strong>Selecionar Área:</strong> arraste no mapa para pegar vários</p>
+                <p className="text-stone-300">• <strong>Q / E:</strong> gira o grupo inteiro junto</p>
+                <p className="text-stone-300">• <strong>Ctrl+C / Ctrl+V:</strong> copiar e colar · <strong>Ctrl+Z:</strong> desfazer</p>
+              </div>
+              <div className="rounded-xl border border-stone-800 bg-[#0b0e14] p-3 space-y-1">
+                <p className="font-semibold text-rose-300">⚔️ Combate & IA</p>
+                <p className="text-stone-300">• <strong>Atacar</strong> (ou botão na Ficha): mire e clique no alvo</p>
+                <p className="text-stone-300">• <strong>M:</strong> régua de distância · <strong>H:</strong> ocultar/mostrar painel</p>
+                <p className="text-stone-300">• <strong>IA:</strong> crie/edite mapas, envie imagem ou atualize fichas</p>
+              </div>
+            </div>
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setShowQuickHelpModal(false)}
+                className="rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-bold text-stone-950 hover:bg-amber-400 cursor-pointer"
+              >
+                Entendi
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showAIAssistant && (
         <AIAssistantDialog
           roomState={aiRoomState || roomState}

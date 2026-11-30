@@ -87,14 +87,21 @@ export const BoardContextMenu: React.FC<BoardContextMenuProps> = ({
     >
       {/* Header */}
       <div className="px-2.5 py-1.5 border-b border-stone-800 mb-1 flex items-center justify-between gap-2">
-        <span className="font-semibold text-amber-300 truncate">
-          {mini
-            ? mini.name
-            : annotation
-            ? annotation.label || `Marcador (${annotation.kind})`
-            : target.gridX !== null && target.gridZ !== null
-            ? `Casa (${target.gridX}, ${target.gridZ})`
-            : 'Tabuleiro 3D'}
+        <span className="font-semibold text-amber-300 truncate flex items-center gap-1.5">
+          {(mini || annotation) && (
+            <span className="font-mono text-[10px] px-1 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-amber-200 shrink-0">
+              #{(mini?.id || annotation?.id || '').replace(/[^a-zA-Z0-9]/g, '').slice(-4).toUpperCase()}
+            </span>
+          )}
+          <span className="truncate">
+            {mini
+              ? mini.name
+              : annotation
+              ? annotation.label || `Marcador (${annotation.kind})`
+              : target.gridX !== null && target.gridZ !== null
+              ? `Casa (${target.gridX}, ${target.gridZ})`
+              : 'Tabuleiro 3D'}
+          </span>
         </span>
         <span className="text-[10px] font-mono-tabular text-stone-400 shrink-0">
           {mini

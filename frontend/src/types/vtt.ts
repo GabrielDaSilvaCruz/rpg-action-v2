@@ -151,10 +151,13 @@ export interface DiceRollEvent {
   id: string;
   userName: string;
   color?: string;
+  count?: number;
   die: number;
+  rolls?: number[];
   result: number;
   modifier: number;
   total: number;
+  label?: string;
   timestamp: number;
 }
 
@@ -430,7 +433,7 @@ export type ClientMessage =
         positionSec?: number;
       };
     }
-  | { type: 'dice:roll'; payload: { die: number; modifier?: number } }
+  | { type: 'dice:roll'; payload: { die: number; modifier?: number; count?: number; label?: string } }
   | { type: 'combat:start' }
   | { type: 'combat:roll'; payload: { miniId: string } }
   | { type: 'combat:roll_monsters' }

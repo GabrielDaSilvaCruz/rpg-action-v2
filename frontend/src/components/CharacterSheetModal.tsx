@@ -29,6 +29,7 @@ import {
   cloneSheet,
   formatMod,
   parseAttackBonus,
+  parseDiceFormula,
   resolveMiniSheet,
 } from '../utils/sheetTemplates';
 
@@ -47,7 +48,7 @@ interface CharacterSheetModalProps {
       ownerName?: string;
     }
   ) => void;
-  onRollDice: (die: number, modifier?: number) => void;
+  onRollDice: (die: number, modifier?: number, count?: number, label?: string) => void;
   onStartAttackAim?: (
     attackerId: string,
     attack: { name: string; bonus: number; damage: string }
@@ -695,13 +696,32 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={() => onRollDice(20, parseAttackBonus(atk.bonus))}
-                    title={`Rolar Ataque (${atk.name}: d20 ${atk.bonus})`}
-                    className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-amber-600/20 hover:bg-amber-600 hover:text-stone-950 border border-amber-500/40 rounded-lg text-amber-300 transition-colors cursor-pointer"
+                    onClick={() =>
+                      onRollDice(20, parseAttackBonus(atk.bonus), 1, `${atk.name || 'Ataque'} · Acerto`)
+                    }
+                    title={`Rolar Acerto (${atk.name}: 1d20 ${atk.bonus})`}
+                    className="flex items-center gap-1 px-2 py-1.5 text-xs font-medium bg-amber-600/20 hover:bg-amber-600 hover:text-stone-950 border border-amber-500/40 rounded-lg text-amber-300 transition-colors cursor-pointer"
                   >
                     <Dices className="w-3.5 h-3.5" />
-                    <span>Rolar</span>
+                    <span>d20</span>
                   </button>
+                  {(() => {
+                    const dmg = parseDiceFormula(atk.damage);
+                    if (!dmg) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onRollDice(dmg.die, dmg.modifier, dmg.count, `${atk.name || 'Ataque'} · Dano`)
+                        }
+                        title={`Rolar Dano (${atk.name}: ${dmg.notation})`}
+                        className="flex items-center gap-1 px-2 py-1.5 text-xs font-semibold bg-orange-600/25 hover:bg-orange-500 hover:text-stone-950 border border-orange-500/50 rounded-lg text-orange-200 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Dices className="w-3.5 h-3.5" />
+                        <span>{dmg.notation}</span>
+                      </button>
+                    );
+                  })()}
                   {canEdit && (
                     <button
                       type="button"

@@ -25,6 +25,19 @@ export function parseAttackBonus(bonusStr: string): number {
   return Number.isFinite(val) ? val : 0;
 }
 
+export function parseDiceFormula(
+  raw: string
+): { count: number; die: number; modifier: number; notation: string } | null {
+  const match = String(raw || '').match(/(\d*)\s*[dD]\s*(\d+)(?:\s*([+-])\s*(\d+))?/);
+  if (!match) return null;
+  const count = Math.max(1, Math.min(20, match[1] ? parseInt(match[1], 10) : 1));
+  const die = Math.max(2, Math.min(100, parseInt(match[2], 10)));
+  const modSign = match[3] === '-' ? -1 : 1;
+  const modifier = match[4] ? modSign * parseInt(match[4], 10) : 0;
+  const modStr = modifier !== 0 ? (modifier > 0 ? `+${modifier}` : `${modifier}`) : '';
+  return { count, die, modifier, notation: `${count}d${die}${modStr}` };
+}
+
 export const HERO_SHEET_TEMPLATES: SheetTemplate[] = [
   {
     id: 'hero-barbarian',

@@ -1197,6 +1197,51 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       return cell && cell.terrain !== 'void' ? cell.elevation : 0;
     };
 
+    const isInsideSelectionRing = (obj: THREE.Object3D): boolean => {
+      let cur: THREE.Object3D | null = obj;
+      while (cur) {
+        if (cur.userData?.isSelectionRing) return true;
+        cur = cur.parent;
+      }
+      return false;
+    };
+
+    const applyMeshSelectionGlow = (
+      root: THREE.Object3D,
+      active: boolean,
+      hexColor = 0xfbbf24,
+      intensity = 0.48
+    ) => {
+      root.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh) || isInsideSelectionRing(obj)) return;
+        if (active && !obj.userData.__glowMaterialCloned) {
+          obj.material = Array.isArray(obj.material)
+            ? obj.material.map((m) => m.clone())
+            : obj.material.clone();
+          obj.userData.__glowMaterialCloned = true;
+        }
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of mats) {
+          if (!mat || !('emissive' in mat)) continue;
+          const stdMat = mat as THREE.MeshStandardMaterial;
+          if (active) {
+            if (!stdMat.userData.__origEmissive) {
+              stdMat.userData.__origEmissive = {
+                color: stdMat.emissive.getHex(),
+                intensity: stdMat.emissiveIntensity ?? 1,
+              };
+            }
+            stdMat.emissive.setHex(hexColor);
+            stdMat.emissiveIntensity = intensity;
+          } else if (stdMat.userData?.__origEmissive) {
+            stdMat.emissive.setHex(stdMat.userData.__origEmissive.color);
+            stdMat.emissiveIntensity = stdMat.userData.__origEmissive.intensity;
+            delete stdMat.userData.__origEmissive;
+          }
+        }
+      });
+    };
+
     const buildMiniGroup = async (mini: MiniatureData, containerGroup: THREE.Group) => {
       const buildToken = (Number(containerGroup.userData.buildToken) || 0) + 1;
       containerGroup.userData.buildToken = buildToken;
@@ -1315,6 +1360,17 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           containerGroup.traverse((child) => {
             child.userData.miniId = mini.id;
           });
+          const isCurrentlySelected =
+            propsRef.current.selectedMiniId === mini.id ||
+            (propsRef.current.selectedMiniIds || []).includes(mini.id);
+          if (isCurrentlySelected) {
+            applyMeshSelectionGlow(
+              containerGroup,
+              true,
+              mini.isPropOnly ? 0x34d399 : 0xfbbf24,
+              0.48
+            );
+          }
         } catch (err) {
           console.error('Erro ao carregar miniatura 3D:', err);
           if (containerGroup.userData.buildToken !== buildToken) return;
@@ -1431,6 +1487,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         built.group.traverse((child) => {
           child.userData.annotationId = id;
         });
+        if (isSel) {
+          applyMeshSelectionGlow(built.group, true, 0xfbbf24, 0.72);
+        }
         annotationsRoot.add(built.group);
         annotationEntries.set(id, {
           group: built.group,
@@ -1533,57 +1592,87 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       const freshRolls = (rolls || []).slice(0, 4).filter((r) => !seenRollIds.has(r.id));
+      const boardCols = state.cols || 20;
+      const boardRows = state.rows || 20;
       for (const roll of freshRolls.reverse()) {
         seenRollIds.add(roll.id);
-        const yawJitter = (Math.random() - 0.5) * 0.9;
-        const visual = create3DDieInstance(roll, maxAniso, yawJitter);
+        const individualValues =
+          Array.isArray(roll.rolls) && roll.rolls.length > 0
+            ? roll.rolls.slice(0, 10)
+            : [roll.result];
 
-        const baseCenterX = Math.max(3, Math.min(12, controls.target.x));
-        const baseCenterZ = Math.max(3, Math.min(12, controls.target.z));
-        const targetX = Math.max(1.5, Math.min(13.5, baseCenterX + (Math.random() - 0.5) * 3.0));
-        const targetZ = Math.max(1.5, Math.min(13.5, baseCenterZ + (Math.random() - 0.5) * 3.0));
-        const vx = (Math.random() - 0.5) * 3.4;
-        const vz = (Math.random() - 0.5) * 3.4;
-        const startX = Math.max(1, Math.min(14, targetX - vx * 0.55));
-        const startZ = Math.max(1, Math.min(14, targetZ - vz * 0.55));
-        const surfY = getSurfaceYForCoord(state, startX, startZ);
-        const startY = surfY + 3.1 + Math.random() * 0.5;
+        individualValues.forEach((faceVal, idx) => {
+          const singleRoll: DiceRollEvent = {
+            ...roll,
+            id: `${roll.id}-${idx}`,
+            result: faceVal,
+            modifier: idx === 0 ? roll.modifier : 0,
+            total: individualValues.length > 1 ? faceVal : roll.total,
+          };
+          const yawJitter = (Math.random() - 0.5) * 0.9;
+          const visual = create3DDieInstance(singleRoll, maxAniso, yawJitter);
 
-        visual.dieMesh.quaternion.setFromEuler(
-          new THREE.Euler(
-            Math.random() * Math.PI * 2,
-            Math.random() * Math.PI * 2,
-            Math.random() * Math.PI * 2
-          )
-        );
-        visual.group.position.set(startX, 0, startZ);
-        visual.dieMesh.position.y = startY;
-        visual.shadowMesh.position.y = surfY + 0.014;
-        visual.badgeSprite.position.y = surfY + visual.restingOffsetY + 0.62;
+          const baseCenterX = Math.max(2, Math.min(boardCols - 3, controls.target.x));
+          const baseCenterZ = Math.max(2, Math.min(boardRows - 3, controls.target.z));
+          const spreadAngle = (idx / Math.max(1, individualValues.length)) * Math.PI * 2;
+          const spreadRadius = individualValues.length > 1 ? 1.1 : 0;
+          const targetX = Math.max(
+            1,
+            Math.min(
+              boardCols - 2,
+              baseCenterX + Math.cos(spreadAngle) * spreadRadius + (Math.random() - 0.5) * 2.0
+            )
+          );
+          const targetZ = Math.max(
+            1,
+            Math.min(
+              boardRows - 2,
+              baseCenterZ + Math.sin(spreadAngle) * spreadRadius + (Math.random() - 0.5) * 2.0
+            )
+          );
+          const vx = (Math.random() - 0.5) * 3.4;
+          const vz = (Math.random() - 0.5) * 3.4;
+          const startX = Math.max(0.5, Math.min(boardCols - 1.5, targetX - vx * 0.55));
+          const startZ = Math.max(0.5, Math.min(boardRows - 1.5, targetZ - vz * 0.55));
+          const surfY = getSurfaceYForCoord(state, startX, startZ);
+          const startY = surfY + 3.1 + Math.random() * 0.6 + idx * 0.18;
 
-        diceRoot.add(visual.group);
-        activeDice.push({
-          id: roll.id,
-          visual,
-          x: startX,
-          y: startY,
-          z: startZ,
-          vx,
-          vy: -1.4,
-          vz,
-          spinSpeed: 10 + Math.random() * 6,
-          spinAxis: new THREE.Vector3(
-            Math.random() - 0.5,
-            Math.random() - 0.5,
-            Math.random() - 0.5
-          ).normalize(),
-          bounces: 0,
-          settled: false,
-          age: 0,
-          maxAge: 7.5,
+          visual.dieMesh.quaternion.setFromEuler(
+            new THREE.Euler(
+              Math.random() * Math.PI * 2,
+              Math.random() * Math.PI * 2,
+              Math.random() * Math.PI * 2
+            )
+          );
+          visual.group.position.set(startX, 0, startZ);
+          visual.dieMesh.position.y = startY;
+          visual.shadowMesh.position.y = surfY + 0.014;
+          visual.badgeSprite.position.y = surfY + visual.restingOffsetY + 0.62;
+
+          diceRoot.add(visual.group);
+          activeDice.push({
+            id: singleRoll.id,
+            visual,
+            x: startX,
+            y: startY,
+            z: startZ,
+            vx,
+            vy: -1.4,
+            vz,
+            spinSpeed: 10 + Math.random() * 6,
+            spinAxis: new THREE.Vector3(
+              Math.random() - 0.5,
+              Math.random() - 0.5,
+              Math.random() - 0.5
+            ).normalize(),
+            bounces: 0,
+            settled: false,
+            age: 0,
+            maxAge: 7.5,
+          });
         });
 
-        while (activeDice.length > 6) {
+        while (activeDice.length > 14) {
           const oldest = activeDice.shift()!;
           diceRoot.remove(oldest.visual.group);
           oldest.visual.dispose();
@@ -1591,11 +1680,19 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
     };
 
+    const selectionGlowLight = new THREE.PointLight(0xfbbf24, 0, 8.5, 1.4);
+    selectionGlowLight.castShadow = false;
+    scene.add(selectionGlowLight);
+
     const updateSelectionVisuals = (selectedId: string | null, selectedIds?: string[]) => {
       const idSet = new Set(selectedIds || []);
       if (selectedId) idSet.add(selectedId);
+      const rs = propsRef.current.roomState;
       miniEntries.forEach((entry, id) => {
-        entry.selectionRing.visible = idSet.has(id);
+        const isSel = idSet.has(id);
+        entry.selectionRing.visible = isSel;
+        const isProp = Boolean(rs?.miniatures?.[id]?.isPropOnly);
+        applyMeshSelectionGlow(entry.group, isSel, isProp ? 0x34d399 : 0xfbbf24, 0.48);
       });
     };
 
@@ -3152,6 +3249,32 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       terrainMaterials.lava.emissiveIntensity = 1.25 + Math.sin(elapsed * 2.2) * 0.25;
+
+      // Iluminação dinâmica (pulsante) sobre o item ou marcador selecionado / em movimento
+      const activeMiniId = propsRef.current.selectedMiniId;
+      const activeAnnIdForGlow = draggingAnnId || propsRef.current.selectedAnnotationId;
+      const glowMiniEntry = activeMiniId ? miniEntries.get(activeMiniId) : undefined;
+      const glowAnnEntry = activeAnnIdForGlow ? annotationEntries.get(activeAnnIdForGlow) : undefined;
+      if (glowMiniEntry) {
+        const isProp = Boolean(propsRef.current.roomState?.miniatures?.[activeMiniId!]?.isPropOnly);
+        selectionGlowLight.color.setHex(isProp ? 0x34d399 : 0xfbbf24);
+        selectionGlowLight.position.set(
+          glowMiniEntry.group.position.x,
+          glowMiniEntry.group.position.y + 1.9,
+          glowMiniEntry.group.position.z
+        );
+        selectionGlowLight.intensity = 2.8 + Math.sin(elapsed * 5.2) * 0.85;
+      } else if (glowAnnEntry) {
+        selectionGlowLight.color.setHex(0xfbbf24);
+        selectionGlowLight.position.set(
+          glowAnnEntry.group.position.x,
+          glowAnnEntry.group.position.y + 1.7,
+          glowAnnEntry.group.position.z
+        );
+        selectionGlowLight.intensity = 3.1 + Math.sin(elapsed * 5.2) * 0.85;
+      } else {
+        selectionGlowLight.intensity = 0;
+      }
 
       // Gentle atmospheric ember drift (zero GC)
       const moteAttr = moteGeo.attributes.position as THREE.BufferAttribute;
