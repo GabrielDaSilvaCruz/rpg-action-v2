@@ -1,5 +1,5 @@
 import React, { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, Copy, ImagePlus, KeyRound, LogOut, Send, Settings2, ShieldAlert, Undo2, X } from 'lucide-react';
+import { Bot, Copy, ImagePlus, KeyRound, LogOut, Send, Settings2, ShieldAlert, Trash2, Undo2, X } from 'lucide-react';
 import { CURATED_3D_CATALOG } from '../utils/assetCatalog';
 import {
   AiScenarioPlan,
@@ -38,22 +38,60 @@ interface AIAssistantDialogProps {
 
 const SESSION_TOKEN_KEY = 'rpg-ai-session-token';
 
-const PROVIDERS: { id: AiProviderId; label: string; defaultModel: string }[] = [
-  { id: 'openai', label: 'OpenAI', defaultModel: 'gpt-4o-mini' },
+const PROVIDERS: {
+  id: AiProviderId;
+  label: string;
+  defaultModel: string;
+  defaultBaseUrl?: string;
+}[] = [
   { id: 'gemini', label: 'Google Gemini', defaultModel: 'gemini-2.5-flash' },
+  {
+    id: 'kafox',
+    label: 'Kafox',
+    defaultModel: 'kafox-free',
+    defaultBaseUrl: 'https://api.kafox.dev/v1',
+  },
+  {
+    id: 'groq',
+    label: 'Groq',
+    defaultModel: 'llama-3.3-70b-versatile',
+    defaultBaseUrl: 'https://api.groq.com/openai/v1',
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    defaultModel: 'meta-llama/llama-3.3-70b-instruct:free',
+    defaultBaseUrl: 'https://openrouter.ai/api/v1',
+  },
+  { id: 'openai', label: 'OpenAI', defaultModel: 'gpt-4o-mini' },
   { id: 'anthropic', label: 'Anthropic Claude', defaultModel: 'claude-3-5-haiku-latest' },
   { id: 'openai-compatible', label: 'Outro compatível com OpenAI', defaultModel: '' },
 ];
 
-const FREE_PRESETS: { label: string; baseUrl: string; model: string; url: string }[] = [
+const FREE_PRESETS: {
+  providerId: AiProviderId;
+  label: string;
+  baseUrl: string;
+  model: string;
+  url: string;
+}[] = [
   {
+    providerId: 'kafox',
+    label: 'Kafox (grátis)',
+    baseUrl: 'https://api.kafox.dev/v1',
+    model: 'kafox-free',
+    url: 'https://kafox.dev/dashboard',
+  },
+  {
+    providerId: 'groq',
     label: 'Groq (grátis)',
     baseUrl: 'https://api.groq.com/openai/v1',
     model: 'llama-3.3-70b-versatile',
     url: 'https://console.groq.com/keys',
   },
   {
-    label: 'OpenRouter (modelos :free)',
+    providerId: 'openrouter',
+    label: 'OpenRouter (:free)',
     baseUrl: 'https://openrouter.ai/api/v1',
     model: 'meta-llama/llama-3.3-70b-instruct:free',
     url: 'https://openrouter.ai/keys',
@@ -163,9 +201,11 @@ function buildRoomContext(
     .filter((mini) => mini.isPropOnly)
     .slice(0, 120)
     .map((mini) => ({
+      name: mini.name,
       asset: (mini.assetId || '').replace(/^cat:/, '') || mini.name,
       x: mini.x,
       z: mini.z,
+      size: mini.footprint,
     }));
 
   return {
@@ -221,7 +261,11 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
   onUndo,
 }) => {
   const [token, setToken] = useState(() =>
-    typeof window === 'undefined' ? '' : window.sessionStorage.getItem(SESSION_TOKEN_KEY) || ''
+    typeof window === 'undefined'
+      ? ''
+      : window.localStorage.getItem(SESSION_TOKEN_KEY) ||
+        window.sessionStorage.getItem(SESSION_TOKEN_KEY) ||
+        ''
   );
   const [account, setAccount] = useState<AiAccount | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
@@ -229,7 +273,8 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [settings, setSettings] = useState<AiProviderSettings[]>([]);
-  const [provider, setProvider] = useState<AiProviderId>('openai');
+  const [provider, setProvider] = useState<AiProviderId>('gemini');
+  const [editProvider, setEditProvider] = useState<AiProviderId>('gemini');
   const [model, setModel] = useState(PROVIDERS[0].defaultModel);
   const [apiKey, setApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
@@ -240,8 +285,39 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
   const [task, setTask] = useState<AiTaskId>(() =>
     role === 'player' ? 'character-sheet' : 'scenario'
   );
-  const [messages, setMessages] = useState<AiChatMessage[]>([]);
+  const chatStorageKey = `rpg-ai-chat:${roomState?.roomId || 'default'}:${roomState?.activeSceneId || 'main'}`;
+  const [messages, setMessages] = useState<AiChatMessage[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem(chatStorageKey);
+      const parsed = raw ? (JSON.parse(raw) as AiChatMessage[]) : [];
+      return Array.isArray(parsed) ? parsed.slice(-30) : [];
+    } catch {
+      return [];
+    }
+  });
   const [input, setInput] = useState('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem(chatStorageKey);
+      const parsed = raw ? (JSON.parse(raw) as AiChatMessage[]) : [];
+      setMessages(Array.isArray(parsed) ? parsed.slice(-30) : []);
+    } catch {
+      setMessages([]);
+    }
+  }, [chatStorageKey]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const compact = messages.slice(-30).map(({ role: r, content }) => ({ role: r, content }));
+      window.localStorage.setItem(chatStorageKey, JSON.stringify(compact));
+    } catch {
+      /* ignora se localStorage estiver cheio */
+    }
+  }, [chatStorageKey, messages]);
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -256,7 +332,7 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
     () => new Set(settings.map((setting) => setting.provider)),
     [settings]
   );
-  const selectedProviderSettings = settings.find((setting) => setting.provider === provider);
+  const selectedProviderSettings = settings.find((setting) => setting.provider === editProvider);
   const currentTask = availableTasks.find((item) => item.id === task) || availableTasks[0];
 
   useEffect(() => {
@@ -279,11 +355,15 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
         if (!active) return;
         setSettings(loaded);
         if (loaded.length === 0) setSettingsOpen(true);
-        else if (!loaded.some((item) => item.provider === provider)) setProvider(loaded[0].provider);
+        else if (!loaded.some((item) => item.provider === provider)) {
+          setProvider(loaded[0].provider);
+          setEditProvider(loaded[0].provider);
+        }
       })
       .catch((loadError: unknown) => {
         if (!active) return;
         if (getErrorMessage(loadError).includes('sessão expirou')) {
+          window.localStorage.removeItem(SESSION_TOKEN_KEY);
           window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
           setToken('');
           setSettings([]);
@@ -299,10 +379,11 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
   }, [token]);
 
   useEffect(() => {
-    setModel(selectedProviderSettings?.model || PROVIDERS.find((item) => item.id === provider)?.defaultModel || '');
-    setBaseUrl(selectedProviderSettings?.baseUrl || '');
+    const info = PROVIDERS.find((item) => item.id === editProvider);
+    setModel(selectedProviderSettings?.model || info?.defaultModel || '');
+    setBaseUrl(selectedProviderSettings?.baseUrl || info?.defaultBaseUrl || '');
     setApiKey('');
-  }, [provider, selectedProviderSettings?.model, selectedProviderSettings?.baseUrl]);
+  }, [editProvider, selectedProviderSettings?.model, selectedProviderSettings?.baseUrl]);
 
   const submitAccount = async (event: FormEvent) => {
     event.preventDefault();
@@ -314,6 +395,7 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
         authMode === 'register'
           ? await registerAiAccount(name.trim(), email.trim(), password)
           : await loginAiAccount(email.trim(), password);
+      window.localStorage.setItem(SESSION_TOKEN_KEY, result.token);
       window.sessionStorage.setItem(SESSION_TOKEN_KEY, result.token);
       setToken(result.token);
       setAccount(result.user);
@@ -328,6 +410,7 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
   };
 
   const signOut = () => {
+    window.localStorage.removeItem(SESSION_TOKEN_KEY);
     window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
     setToken('');
     setAccount(null);
@@ -345,18 +428,24 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
     setNotice(null);
     setLoading(true);
     try {
+      const needsUrl =
+        editProvider === 'openai-compatible' ||
+        editProvider === 'kafox' ||
+        editProvider === 'groq' ||
+        editProvider === 'openrouter';
       const saved = await saveAiProviderSettings(token, {
-        provider,
+        provider: editProvider,
         model: model.trim(),
         ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
-        ...(provider === 'openai-compatible' ? { baseUrl: baseUrl.trim() } : {}),
+        ...(needsUrl && baseUrl.trim() ? { baseUrl: baseUrl.trim() } : {}),
       });
       setSettings((current) => [
         ...current.filter((setting) => setting.provider !== saved.provider),
         saved,
       ]);
+      setProvider(saved.provider);
       setApiKey('');
-      setNotice(`${PROVIDERS.find((item) => item.id === provider)?.label || provider} configurado.`);
+      setNotice(`${PROVIDERS.find((item) => item.id === editProvider)?.label || editProvider} configurado e selecionado.`);
     } catch (saveError: unknown) {
       setError(getErrorMessage(saveError));
     } finally {
@@ -370,8 +459,14 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
     setNotice(null);
     setLoading(true);
     try {
-      await deleteAiProviderSettings(token, provider);
-      setSettings((current) => current.filter((setting) => setting.provider !== provider));
+      await deleteAiProviderSettings(token, editProvider);
+      setSettings((current) => {
+        const remaining = current.filter((setting) => setting.provider !== editProvider);
+        if (provider === editProvider && remaining.length > 0) {
+          setProvider(remaining[0].provider);
+        }
+        return remaining;
+      });
       setApiKey('');
       setNotice('Configuração removida do servidor.');
     } catch (removeError: unknown) {
@@ -476,7 +571,7 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
     PROVIDERS.find((item) => item.id === provider)?.label || provider;
 
   return (
-    <div className="pointer-events-none fixed bottom-3 right-3 top-14 z-[80] flex w-[min(420px,calc(100vw-1.5rem))] items-stretch">
+    <div className="pointer-events-none fixed bottom-3 right-3 top-16 z-[80] flex w-[min(420px,calc(100vw-1.5rem))] items-stretch">
       <section
         role="dialog"
         aria-labelledby="ai-assistant-title"
@@ -496,6 +591,21 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-1.5">
+            {messages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMessages([]);
+                  window.localStorage.removeItem(chatStorageKey);
+                  setNotice('Conversa limpa.');
+                }}
+                title="Limpar histórico desta conversa"
+                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-rose-300 cursor-pointer"
+                aria-label="Limpar conversa"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
             {canUndo && onUndo && (
               <button
                 type="button"
@@ -621,17 +731,41 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                 </button>
 
                 {settingsOpen && (
-                  <form onSubmit={saveProvider} className="mt-3 grid gap-2.5 grid-cols-1">
+                  <form onSubmit={saveProvider} className="mt-3 flex flex-col gap-2.5">
+                    {settings.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="text-stone-400">Salvos:</span>
+                        {settings.map((s) => {
+                          const label =
+                            PROVIDERS.find((item) => item.id === s.provider)?.label || s.provider;
+                          return (
+                            <button
+                              key={s.provider}
+                              type="button"
+                              onClick={() => setEditProvider(s.provider)}
+                              className={`rounded-full border px-2 py-0.5 cursor-pointer ${
+                                editProvider === s.provider
+                                  ? 'border-amber-400 bg-amber-950/50 text-amber-200 font-semibold'
+                                  : 'border-emerald-500/40 bg-emerald-950/30 text-emerald-300 hover:bg-emerald-950/60'
+                              }`}
+                            >
+                              ✓ {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                     <label className="block text-xs text-stone-300">
-                      Provedor
+                      Provedor para configurar / adicionar
                       <select
-                        value={provider}
-                        onChange={(event) => setProvider(event.target.value as AiProviderId)}
+                        value={editProvider}
+                        onChange={(event) => setEditProvider(event.target.value as AiProviderId)}
                         className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-2.5 py-2 text-sm text-white"
                       >
                         {PROVIDERS.map((item) => (
                           <option key={item.id} value={item.id}>
                             {item.label}
+                            {configuredProviders.has(item.id) ? ' (configurado)' : ''}
                           </option>
                         ))}
                       </select>
@@ -641,33 +775,55 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                       <input
                         required
                         maxLength={120}
-                        list={`ai-models-${provider}`}
+                        list={`ai-models-${editProvider}`}
                         value={model}
                         onChange={(event) => setModel(event.target.value)}
-                        placeholder="Ex.: gemini-2.5-flash"
+                        placeholder="Ex.: kafox-free ou gemini-2.5-flash"
                         className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-3 py-2 text-sm text-white"
                       />
-                      <datalist id={`ai-models-${provider}`}>
-                        {provider === 'gemini' && (
+                      <datalist id={`ai-models-${editProvider}`}>
+                        {editProvider === 'gemini' && (
                           <>
                             <option value="gemini-2.5-flash" />
                             <option value="gemini-2.5-flash-lite" />
                             <option value="gemini-2.5-pro" />
                           </>
                         )}
-                        {provider === 'openai' && (
+                        {editProvider === 'kafox' && (
+                          <>
+                            <option value="kafox-free" />
+                            <option value="glm-5.3-flash" />
+                            <option value="glm-4.5-flash" />
+                            <option value="deepseek-freemium" />
+                            <option value="openai/gpt-oss-120b" />
+                            <option value="nvidia/nemotron-3.5-lightning:free" />
+                          </>
+                        )}
+                        {editProvider === 'groq' && (
+                          <>
+                            <option value="llama-3.3-70b-versatile" />
+                            <option value="llama-3.1-8b-instant" />
+                          </>
+                        )}
+                        {editProvider === 'openrouter' && (
+                          <>
+                            <option value="meta-llama/llama-3.3-70b-instruct:free" />
+                            <option value="google/gemma-3-27b-it:free" />
+                          </>
+                        )}
+                        {editProvider === 'openai' && (
                           <>
                             <option value="gpt-4o-mini" />
                             <option value="gpt-4o" />
                           </>
                         )}
-                        {provider === 'anthropic' && (
+                        {editProvider === 'anthropic' && (
                           <>
                             <option value="claude-3-5-haiku-latest" />
                             <option value="claude-3-5-sonnet-latest" />
                           </>
                         )}
-                        {provider === 'openai-compatible' && (
+                        {editProvider === 'openai-compatible' && (
                           <>
                             <option value="llama-3.3-70b-versatile" />
                             <option value="meta-llama/llama-3.3-70b-instruct:free" />
@@ -675,8 +831,8 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                         )}
                       </datalist>
                     </label>
-                    {provider === 'openai-compatible' && (
-                      <label className="block text-xs text-stone-300 md:col-span-2">
+                    {(editProvider === 'openai-compatible' || editProvider === 'kafox') && (
+                      <label className="block text-xs text-stone-300">
                         URL HTTPS base do provedor
                         <input
                           required
@@ -684,43 +840,46 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                           maxLength={500}
                           value={baseUrl}
                           onChange={(event) => setBaseUrl(event.target.value)}
-                          placeholder="https://seu-provedor.example/v1"
+                          placeholder={
+                            editProvider === 'kafox'
+                              ? 'https://api.kafox.dev/v1'
+                              : 'https://seu-provedor.example/v1'
+                          }
                           className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-3 py-2 text-sm text-white"
                         />
                       </label>
                     )}
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-stone-400 md:col-span-2">
-                      <span>Testar API gratuita:</span>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-stone-400">
+                      <span>APIs gratuitas:</span>
                       {FREE_PRESETS.map((preset) => (
                         <button
                           key={preset.label}
                           type="button"
                           onClick={() => {
-                            setProvider('openai-compatible');
+                            setEditProvider(preset.providerId);
                             window.setTimeout(() => {
                               setModel(preset.model);
                               setBaseUrl(preset.baseUrl);
                             }, 0);
                           }}
-                          className="rounded-full border border-emerald-500/40 px-2.5 py-1 text-emerald-300 hover:bg-emerald-950/40"
+                          className="rounded-full border border-emerald-500/40 px-2.5 py-1 text-emerald-300 hover:bg-emerald-950/40 cursor-pointer"
                         >
                           {preset.label}
                         </button>
                       ))}
-                      {provider === 'openai-compatible' &&
-                        FREE_PRESETS.filter((preset) => preset.baseUrl === baseUrl).map((preset) => (
-                          <a
-                            key={preset.url}
-                            href={preset.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-sky-300 underline"
-                          >
-                            Obter chave grátis
-                          </a>
-                        ))}
+                      {FREE_PRESETS.filter((preset) => preset.providerId === editProvider).map((preset) => (
+                        <a
+                          key={preset.url}
+                          href={preset.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-sky-300 underline"
+                        >
+                          Obter chave
+                        </a>
+                      ))}
                     </div>
-                    <label className="block text-xs text-stone-300 md:col-span-2">
+                    <label className="block text-xs text-stone-300">
                       Chave da API
                       <input
                         type="password"
@@ -736,12 +895,12 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                         className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-3 py-2 text-sm text-white"
                       />
                     </label>
-                    <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-stone-500 md:col-span-2">
+                    <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-stone-500">
                       <KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
                       Chaves são criptografadas no backend. Use o app em HTTPS; nunca compartilhe
                       sua chave no chat.
                     </p>
-                    <div className="flex flex-wrap items-center gap-2 md:col-span-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="submit"
                         disabled={loading || loadingSettings || !model.trim()}

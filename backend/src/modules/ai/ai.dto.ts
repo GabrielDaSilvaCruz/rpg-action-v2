@@ -16,6 +16,9 @@ export const AI_PROVIDERS = [
   'openai',
   'gemini',
   'anthropic',
+  'groq',
+  'openrouter',
+  'kafox',
   'openai-compatible',
 ] as const;
 export type AiProvider = (typeof AI_PROVIDERS)[number];

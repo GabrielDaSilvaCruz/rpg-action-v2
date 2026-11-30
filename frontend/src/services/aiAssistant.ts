@@ -1,6 +1,13 @@
 import { apiUrl } from '../utils/backendUrl';
 
-export type AiProviderId = 'openai' | 'gemini' | 'anthropic' | 'openai-compatible';
+export type AiProviderId =
+  | 'openai'
+  | 'gemini'
+  | 'anthropic'
+  | 'groq'
+  | 'openrouter'
+  | 'kafox'
+  | 'openai-compatible';
 export type AiTaskId = 'session' | 'scenario' | 'character-sheet';
 export type AiChatRole = 'user' | 'assistant';
 

@@ -2500,34 +2500,61 @@ export default function App() {
       const targetSceneId = mode === 'new' ? newSceneId : viewSceneIdRef.current;
       const buildObjects = () => {
         const created: MiniatureData[] = [];
+        const existingMinis = Object.values(roomStateRef.current.miniatures || {});
         for (const item of plan.objects || []) {
-          const asset = CATALOG_BY_ID[String(item.asset).replace(/^cat:/, '')];
-          if (!asset) continue;
-          const offset = asset.footprint % 2 === 0 ? 0.5 : 0;
-          const isMonster = !asset.isPropOnly && asset.category === 'monster';
-          created.push({
-            id: `mini-${Math.random().toString(36).slice(2, 10)}`,
-            name: String(item.name || asset.name).slice(0, 32),
-            format: asset.format,
-            assetId: `cat:${asset.id}`,
-            assetName: asset.name,
-            remoteUrl: asset.url,
-            x: clampInt(item.x, cols) + offset,
-            z: clampInt(item.z, rows) + offset,
-            rotationY: (((Math.round(Number(item.rotation) || 0) % 4) + 4) % 4) * (Math.PI / 2),
-            footprint: asset.footprint,
-            scaleMultiplier: asset.scaleMultiplier * (Number(item.scale) > 0 ? Math.min(3, Number(item.scale)) : 1),
-            fixZUp: asset.fixZUp,
-            showBase: asset.isPropOnly ? false : asset.showBase,
-            baseStyle: asset.baseStyle,
-            color: asset.color,
-            finish: asset.finish,
-            hp: asset.isPropOnly ? 0 : isMonster ? 40 : 35,
-            maxHp: asset.isPropOnly ? 0 : isMonster ? 40 : 35,
-            ownerName: asset.isPropOnly || isMonster ? '__GM__' : '',
-            isPropOnly: asset.isPropOnly,
-            sceneId: targetSceneId,
-          });
+          const rawAsset = String(item.asset || '').trim();
+          const cleanId = rawAsset.replace(/^cat:/, '');
+          const asset = CATALOG_BY_ID[cleanId];
+          if (asset) {
+            const offset = asset.footprint % 2 === 0 ? 0.5 : 0;
+            const isMonster = !asset.isPropOnly && asset.category === 'monster';
+            created.push({
+              id: `mini-${Math.random().toString(36).slice(2, 10)}`,
+              name: String(item.name || asset.name).slice(0, 32),
+              format: asset.format,
+              assetId: `cat:${asset.id}`,
+              assetName: asset.name,
+              remoteUrl: asset.url,
+              x: clampInt(item.x, cols) + offset,
+              z: clampInt(item.z, rows) + offset,
+              rotationY: (((Math.round(Number(item.rotation) || 0) % 4) + 4) % 4) * (Math.PI / 2),
+              footprint: asset.footprint,
+              scaleMultiplier: asset.scaleMultiplier * (Number(item.scale) > 0 ? Math.min(3, Number(item.scale)) : 1),
+              fixZUp: asset.fixZUp,
+              showBase: asset.isPropOnly ? false : asset.showBase,
+              baseStyle: asset.baseStyle,
+              color: asset.color,
+              finish: asset.finish,
+              hp: asset.isPropOnly ? 0 : isMonster ? 40 : 35,
+              maxHp: asset.isPropOnly ? 0 : isMonster ? 40 : 35,
+              ownerName: asset.isPropOnly || isMonster ? '__GM__' : '',
+              isPropOnly: asset.isPropOnly,
+              sceneId: targetSceneId,
+            });
+            continue;
+          }
+          // Se não está no catálogo fixo, permite clonar um objeto/modelo customizado já presente na mesa (ex.: casas importadas)
+          const templateMini = existingMinis.find(
+            (m) =>
+              m.assetId === rawAsset ||
+              m.assetId === cleanId ||
+              (m.assetId && m.assetId.replace(/^cat:/, '') === cleanId) ||
+              m.name.toLowerCase() === rawAsset.toLowerCase()
+          );
+          if (templateMini) {
+            const offset = (templateMini.footprint || 1) % 2 === 0 ? 0.5 : 0;
+            created.push({
+              ...structuredClone(templateMini),
+              id: `mini-${Math.random().toString(36).slice(2, 10)}`,
+              name: String(item.name || templateMini.name).slice(0, 32),
+              x: clampInt(item.x, cols) + offset,
+              z: clampInt(item.z, rows) + offset,
+              rotationY: (((Math.round(Number(item.rotation) || 0) % 4) + 4) % 4) * (Math.PI / 2),
+              scaleMultiplier:
+                templateMini.scaleMultiplier * (Number(item.scale) > 0 ? Math.min(3, Number(item.scale)) : 1),
+              sceneId: targetSceneId,
+            });
+          }
         }
         return created;
       };

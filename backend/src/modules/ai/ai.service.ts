@@ -25,7 +25,14 @@ interface ProviderMessage {
 }
 
 interface OpenAiResponse {
-  choices?: Array<{ message?: { content?: string } }>;
+  choices?: Array<{
+    message?: {
+      content?: string | Array<{ type?: string; text?: string }>;
+      reasoning_content?: string;
+      reasoning?: string;
+    };
+    text?: string;
+  }>;
 }
 
 interface GeminiResponse {
@@ -80,7 +87,7 @@ FORMATO PARA MONTAR OU EDITAR O MAPA AUTOMATICAMENTE
 - REGRA DE OURO PARA EDIÇÃO vs CRIAÇÃO:
   - Se o Mestre pediu para MODIFICAR ou ADICIONAR algo ao mapa atual (ex.: "adicione mesa", "mude o chão para ladrilho", "coloque monstros"), use "clear": false e envie APENAS o que muda! Assim o que já existe no mapa (paredes, objetos, chão) é preservado.
   - Se o Mestre pediu um cenário/mapa inteiro do zero (ex.: "crie uma taverna", "monte uma vila"), use "clear": true e monte o mapa completo.
-- USE OS OBJETOS 3D DO CATÁLOGO (campo "objects"): prefira usar os IDs reais de objectCatalog (ex.: kk-wall-stone, kk-wall-doorway, kk-table-banquet, kk-table-alchemy, kk-barrel, kk-chest-gold, kk-torch-wall, árvores, móveis, NPCs e monstros) em vez de depender só de props simples! Só use IDs que existam em objectCatalog. Considere o campo size (footprint) para não empilhar objetos grandes um em cima do outro.
+- USE OS OBJETOS 3D DO CATÁLOGO (campo "objects"): prefira usar os IDs reais de objectCatalog (ex.: kk-wall-stone, kk-wall-doorway, kk-table-banquet, kk-table-alchemy, kk-barrel, kk-chest-gold, kk-torch-wall, árvores, móveis, NPCs e monstros) em vez de depender só de props simples! Você TAMBÉM pode duplicar qualquer objeto 3D já presente no mapa usando o mesmo campo "asset" listado em context.sceneObjects (ex.: casas ou modelos customizados que o Mestre já colocou). Considere o campo size (footprint) para não empilhar objetos grandes um em cima do outro.
 - fills são retângulos aplicados em ordem (os últimos sobrescrevem). terrain: void, stone (pedra), grass (grama), wood (madeira), cobble (lajota/ladrilho/calçamento), water (água) ou lava. elevation 0-4.
 - props são props simples por casa (rotation 0-3, um por casa) — podem complementar os objects 3D.
 - blocks são os blocos invisíveis de colisão (retângulos x1,z1 a x2,z2, elevation opcional); unblocks remove colisão. Objetos 3D e props NÃO bloqueiam, então coloque blocks sob paredes, água funda e limites que devam impedir passagem; nunca bloqueie portas/entradas.
@@ -161,8 +168,17 @@ export class AiService {
       throw new BadRequestException('Informe a chave de API para configurar este provedor.');
     }
 
+    const defaultBaseUrls: Partial<Record<AiProvider, string>> = {
+      groq: 'https://api.groq.com/openai/v1',
+      openrouter: 'https://openrouter.ai/api/v1',
+      kafox: 'https://api.kafox.dev/v1',
+    };
     const baseUrl =
-      dto.provider === 'openai-compatible' ? this.validateCustomBaseUrl(dto.baseUrl) : null;
+      dto.provider === 'openai-compatible'
+        ? this.validateCustomBaseUrl(dto.baseUrl)
+        : dto.provider === 'kafox' || dto.provider === 'groq' || dto.provider === 'openrouter'
+          ? this.validateCustomBaseUrl(dto.baseUrl?.trim() || defaultBaseUrls[dto.provider])
+          : null;
     const encryptedApiKey = submittedKey
       ? this.encryptApiKey(submittedKey)
       : existing!.encryptedApiKey;
@@ -240,19 +256,29 @@ export class AiService {
         return { content: await this.callGemini(apiKey, credential.model, messages, systemPrompt) };
       case 'anthropic':
         return { content: await this.callAnthropic(apiKey, credential.model, messages, systemPrompt) };
-      case 'openai-compatible':
-        if (!credential.baseUrl) {
+      case 'groq':
+      case 'openrouter':
+      case 'kafox':
+      case 'openai-compatible': {
+        const fallbackUrls: Partial<Record<AiProvider, string>> = {
+          groq: 'https://api.groq.com/openai/v1',
+          openrouter: 'https://openrouter.ai/api/v1',
+          kafox: 'https://api.kafox.dev/v1',
+        };
+        const targetUrl = credential.baseUrl || fallbackUrls[dto.provider as AiProvider];
+        if (!targetUrl) {
           throw new BadRequestException('Configure o endereço HTTPS do provedor compatível.');
         }
         return {
           content: await this.callOpenAiCompatible(
             apiKey,
             credential.model,
-            credential.baseUrl,
+            targetUrl,
             messages,
             systemPrompt
           ),
         };
+      }
     }
   }
 
@@ -326,12 +352,53 @@ export class AiService {
     ];
   }
 
+  private extractOpenAiText(data: OpenAiResponse, hasImage: boolean): string {
+    const choice = data.choices?.[0];
+    const msg = choice?.message;
+    let text = '';
+    if (typeof msg?.content === 'string') {
+      text = msg.content;
+    } else if (Array.isArray(msg?.content)) {
+      text = msg.content
+        .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+        .filter(Boolean)
+        .join('\n');
+    }
+    if (!text.trim() && typeof choice?.text === 'string') {
+      text = choice.text;
+    }
+    if (!text.trim()) {
+      const reasoning =
+        (typeof msg?.reasoning_content === 'string' && msg.reasoning_content) ||
+        (typeof msg?.reasoning === 'string' && msg.reasoning) ||
+        '';
+      if (reasoning.includes('```')) {
+        text = reasoning;
+      } else if (reasoning.trim()) {
+        throw new BadGatewayException(
+          'O modelo de raciocínio gastou o limite pensando antes de gerar o JSON. Troque para um modelo direto (ex.: kafox-free, glm-5.3-flash, glm-4.5-flash ou gemini-2.5-flash).'
+        );
+      }
+    }
+    if (!text.trim()) {
+      console.warn('[AI] Resposta vazia do provedor:', JSON.stringify(data).slice(0, 500));
+      if (hasImage) {
+        throw new BadGatewayException(
+          'O modelo selecionado retornou vazio (ele pode não suportar imagens). Remova a imagem anexada ou use um modelo com visão (ex.: Google Gemini).'
+        );
+      }
+      throw new BadGatewayException('O provedor de IA não retornou texto.');
+    }
+    return text.trim();
+  }
+
   private async callOpenAi(
     apiKey: string,
     model: string,
     messages: ProviderMessage[],
     systemPrompt: string
   ): Promise<string> {
+    const hasImage = messages.some((m) => Boolean(m.imageDataUrl));
     const data = await this.postJson(
       'https://api.openai.com/v1/chat/completions',
       { authorization: `Bearer ${apiKey}` },
@@ -341,7 +408,7 @@ export class AiService {
         max_tokens: 4000,
       }
     ) as OpenAiResponse;
-    return this.requireText(data.choices?.[0]?.message?.content);
+    return this.extractOpenAiText(data, hasImage);
   }
 
   private async callGemini(
@@ -425,6 +492,7 @@ export class AiService {
     messages: ProviderMessage[],
     systemPrompt: string
   ): Promise<string> {
+    const hasImage = messages.some((m) => Boolean(m.imageDataUrl));
     const endpoint = this.buildOpenAiCompatibleUrl(baseUrl);
     const data = await this.postCustomJson(
       endpoint,
@@ -432,10 +500,10 @@ export class AiService {
       {
         model,
         messages: this.formatOpenAiMessages(messages, systemPrompt),
-        max_tokens: 4000,
+        max_tokens: 12000,
       }
     ) as OpenAiResponse;
-    return this.requireText(data.choices?.[0]?.message?.content);
+    return this.extractOpenAiText(data, hasImage);
   }
 
   private async postJson(url: string, headers: Record<string, string>, body: unknown): Promise<unknown> {
@@ -496,18 +564,33 @@ export class AiService {
     if (!addresses.length || addresses.some(({ address, family }) => !this.isPublicIp(address, family))) {
       throw new BadRequestException('O endereço do provedor precisa apontar somente para IPs públicos.');
     }
-    const address = addresses[0];
+    const address = addresses.find((entry) => entry.family === 4) || addresses[0];
     const requestBody = JSON.stringify(body);
+    const bodyBytes = Buffer.byteLength(requestBody, 'utf8');
 
     return new Promise((resolve, reject) => {
       const request = httpsRequest(
         url,
         {
           method: 'POST',
-          headers: { 'content-type': 'application/json', ...headers },
+          headers: {
+            'content-type': 'application/json',
+            'content-length': String(bodyBytes),
+            ...headers,
+          },
           servername: url.hostname,
-          lookup: (_hostname, _options, callback) =>
-            callback(null, address.address, address.family),
+          lookup: (_hostname, options, callback) => {
+            if (options && typeof options === 'object' && options.all) {
+              (
+                callback as unknown as (
+                  err: null,
+                  addresses: Array<{ address: string; family: number }>
+                ) => void
+              )(null, [{ address: address.address, family: address.family }]);
+            } else {
+              callback(null, address.address, address.family);
+            }
+          },
         },
         (response) => {
           const chunks: Buffer[] = [];
@@ -523,26 +606,49 @@ export class AiService {
             chunks.push(buffer);
           });
           response.on('end', () => {
+            const rawText = Buffer.concat(chunks).toString('utf8');
             if (response.statusCode && (response.statusCode < 200 || response.statusCode >= 300)) {
+              let detail = '';
+              try {
+                const errJson = JSON.parse(rawText) as {
+                  error?: { message?: string } | string;
+                  message?: string;
+                };
+                const msg =
+                  typeof errJson.error === 'string'
+                    ? errJson.error
+                    : errJson.error?.message || errJson.message;
+                detail = msg ? ` Detalhe: ${msg.slice(0, 300)}` : '';
+              } catch {
+                detail = rawText ? ` Detalhe: ${rawText.slice(0, 200)}` : '';
+              }
               reject(
                 new BadGatewayException(
-                  `O provedor de IA recusou a solicitação (HTTP ${response.statusCode}). Confira modelo e chave.`
+                  `O provedor de IA recusou a solicitação (HTTP ${response.statusCode}). Confira modelo e chave.${detail}`
                 )
               );
               return;
             }
             try {
-              resolve(this.parseProviderResponse(Buffer.concat(chunks).toString('utf8')));
+              resolve(this.parseProviderResponse(rawText));
             } catch (error) {
               reject(error);
             }
           });
         }
       );
-      request.setTimeout(90000, () => request.destroy());
-      request.on('error', () =>
-        reject(new BadGatewayException('Não foi possível conectar ao provedor de IA configurado.'))
+      request.setTimeout(90000, () =>
+        request.destroy(new Error('tempo esgotado (90s)'))
       );
+      request.on('error', (err: NodeJS.ErrnoException) => {
+        console.error('[AI] Falha em postCustomJson:', url.href, err?.code, err?.message);
+        const reason = err?.code || err?.message || 'desconhecido';
+        reject(
+          new BadGatewayException(
+            `Não foi possível conectar ao provedor de IA configurado (${reason}).`
+          )
+        );
+      });
       request.end(requestBody);
     });
   }
