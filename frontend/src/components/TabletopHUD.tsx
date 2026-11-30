@@ -77,6 +77,7 @@ import {
   RoomState,
   SavedActorTemplate,
   SavedScenario,
+  SceneEnvironment,
   TerrainKind,
   tileKey,
 } from '../types/vtt';
@@ -219,6 +220,7 @@ interface TabletopHUDProps {
   scenes?: Record<string, RoomScene>;
   activeSceneId?: string;
   onSelectScene?: (sceneId: string) => void;
+  onChangeEnvironment?: (env: SceneEnvironment) => void;
   onCreateScene?: (scene: RoomScene) => void;
   onDeleteScene?: (sceneId: string) => void;
   onMoveMiniToScene?: (miniId: string, sceneId: string, targetX?: number, targetZ?: number) => void;
@@ -397,6 +399,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   scenes,
   activeSceneId,
   onSelectScene,
+  onChangeEnvironment,
   onCreateScene,
   onDeleteScene,
   onMoveMiniToScene,
@@ -2700,6 +2703,41 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
                 {/* GM Tab: Map & Terrain Sculpting */}
                 {gmTab === 'map' && (
+                  <div className="space-y-2">
+                    {/* Seletor de Céu & Clima por cenário */}
+                    <div className="flex flex-wrap items-center gap-1.5 pb-1.5 border-b border-stone-800/80">
+                      <span className="text-[11px] font-semibold text-stone-400 mr-1">
+                        Céu & Clima:
+                      </span>
+                      {(
+                        [
+                          { id: 'starry', label: '🌌 Estrelado', title: 'Noite estrelada com luar suave' },
+                          { id: 'sunny', label: '☀️ Ensolarado', title: 'Céu azul com sol brilhante' },
+                          { id: 'sunset', label: '🌅 Pôr do Sol', title: 'Entardecer quente alaranjado' },
+                          { id: 'sinister', label: '🕯️ Sinistro', title: 'Lua de sangue, névoa roxa e esporos sombrios' },
+                          { id: 'fog', label: '🌫️ Névoa', title: 'Neblina densa e luz difusa' },
+                          { id: 'snow', label: '❄️ Neve', title: 'Nevasca com flocos caindo no tabuleiro' },
+                        ] as { id: SceneEnvironment; label: string; title: string }[]
+                      ).map((env) => {
+                        const isActiveEnv = (roomState?.environment || 'starry') === env.id;
+                        return (
+                          <button
+                            key={env.id}
+                            type="button"
+                            onClick={() => onChangeEnvironment?.(env.id)}
+                            title={env.title}
+                            className={`px-2.5 py-1 text-xs rounded-lg border transition-colors cursor-pointer ${
+                              isActiveEnv
+                                ? 'bg-amber-500/20 border-amber-400 text-amber-200 font-semibold shadow-sm'
+                                : 'bg-[#181d27] border-stone-700/70 text-stone-300 hover:border-stone-500 hover:text-white'
+                            }`}
+                          >
+                            {env.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
                   <div className="flex flex-wrap items-center justify-between gap-2.5">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {TERRAINS.map((t) => (
@@ -3017,6 +3055,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         </button>
                       )}
                     </div>
+                  </div>
                   </div>
                 )}
 

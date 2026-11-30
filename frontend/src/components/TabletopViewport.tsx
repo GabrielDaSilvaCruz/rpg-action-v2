@@ -15,6 +15,7 @@ import {
   Role,
   RoomState,
   RulerMeasurement,
+  SceneEnvironment,
   TILE_SIZE,
   TerrainKind,
   TileCell,
@@ -498,6 +499,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     syncBoardBounds: (cols: number, rows: number) => void;
     updateSelectionVisuals: (selectedId: string | null, selectedIds?: string[]) => void;
     updateLayerVisuals: (layer: 'all' | 'characters' | 'props') => void;
+    syncEnvironment: (env?: SceneEnvironment) => void;
     focusOnMini: (miniId: string) => void;
   } | null>(null);
 
@@ -594,6 +596,226 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const rimLight = new THREE.DirectionalLight(0x6da4e8, 0.7);
     rimLight.position.set(-10, 11, -12);
     scene.add(rimLight);
+
+    // ── Sky, Stars, Sun/Moon & Weather Particles (per-scene atmosphere) ──
+    const atmosphereGroup = new THREE.Group();
+    scene.add(atmosphereGroup);
+
+    // 1. Starfield dome (650 stars)
+    const starCount = 650;
+    const starPositions = new Float32Array(starCount * 3);
+    for (let i = 0; i < starCount; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(0.12 + Math.random() * 0.88); // upper hemisphere
+      const r = 60 + Math.random() * 24;
+      starPositions[i * 3] = initialCenterX + r * Math.sin(phi) * Math.cos(theta);
+      starPositions[i * 3 + 1] = Math.max(4, r * Math.cos(phi));
+      starPositions[i * 3 + 2] = initialCenterZ + r * Math.sin(phi) * Math.sin(theta);
+    }
+    const starsGeo = new THREE.BufferGeometry();
+    starsGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+    const starsMat = new THREE.PointsMaterial({
+      color: 0xe2e8f0,
+      size: 0.42,
+      transparent: true,
+      opacity: 0.9,
+      fog: false,
+      depthWrite: false,
+    });
+    const starsPoints = new THREE.Points(starsGeo, starsMat);
+    atmosphereGroup.add(starsPoints);
+
+    // 2. Celestial body (Sun / Moon / Blood Moon) + soft radial halo
+    const celestialGeo = new THREE.SphereGeometry(3.2, 24, 24);
+    const celestialMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, fog: false });
+    const celestialMesh = new THREE.Mesh(celestialGeo, celestialMat);
+    const haloCanvas = document.createElement('canvas');
+    haloCanvas.width = 128;
+    haloCanvas.height = 128;
+    const hctx = haloCanvas.getContext('2d');
+    if (hctx) {
+      const grad = hctx.createRadialGradient(64, 64, 6, 64, 64, 64);
+      grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+      grad.addColorStop(0.35, 'rgba(255,245,210,0.45)');
+      grad.addColorStop(1, 'rgba(255,245,210,0)');
+      hctx.fillStyle = grad;
+      hctx.fillRect(0, 0, 128, 128);
+    }
+    const haloTex = new THREE.CanvasTexture(haloCanvas);
+    const haloMat = new THREE.SpriteMaterial({
+      map: haloTex,
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    });
+    const celestialHalo = new THREE.Sprite(haloMat);
+    celestialHalo.scale.set(20, 20, 1);
+    const celestialGroup = new THREE.Group();
+    celestialGroup.add(celestialMesh);
+    celestialGroup.add(celestialHalo);
+    atmosphereGroup.add(celestialGroup);
+
+    // 3. Weather particles (Snow / Fog wisps / Sinister embers)
+    const weatherCount = 420;
+    const weatherPositions = new Float32Array(weatherCount * 3);
+    const weatherSeeds = new Float32Array(weatherCount);
+    for (let i = 0; i < weatherCount; i++) {
+      weatherPositions[i * 3] = initialCenterX + (Math.random() - 0.5) * 44;
+      weatherPositions[i * 3 + 1] = Math.random() * 18;
+      weatherPositions[i * 3 + 2] = initialCenterZ + (Math.random() - 0.5) * 44;
+      weatherSeeds[i] = Math.random() * Math.PI * 2;
+    }
+    const weatherGeo = new THREE.BufferGeometry();
+    weatherGeo.setAttribute('position', new THREE.BufferAttribute(weatherPositions, 3));
+    const weatherMat = new THREE.PointsMaterial({
+      color: 0xffffff,
+      size: 0.18,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    });
+    const weatherPoints = new THREE.Points(weatherGeo, weatherMat);
+    weatherPoints.visible = false;
+    atmosphereGroup.add(weatherPoints);
+
+    let activeEnvironment: SceneEnvironment = 'starry';
+    const syncEnvironment = (envInput?: SceneEnvironment) => {
+      const env: SceneEnvironment = envInput || 'starry';
+      activeEnvironment = env;
+      const rs = propsRef.current.roomState;
+      const cx = ((rs?.cols || initialCols) - 1) / 2;
+      const cz = ((rs?.rows || initialRows) - 1) / 2;
+
+      if (env === 'sunny') {
+        scene.background = new THREE.Color(0x6ec5f8);
+        scene.fog = new THREE.FogExp2(0x9bd7fa, 0.0085);
+        hemiLight.color.setHex(0xdbeafe);
+        hemiLight.groundColor.setHex(0x6b5b45);
+        hemiLight.intensity = 1.15;
+        keyLight.color.setHex(0xfff5d6);
+        keyLight.intensity = 2.45;
+        keyLight.position.set(cx + 18, 28, cz + 14);
+        rimLight.color.setHex(0x93c5fd);
+        rimLight.intensity = 0.75;
+        starsPoints.visible = false;
+        celestialGroup.visible = true;
+        celestialGroup.position.set(cx + 36, 38, cz - 42);
+        celestialMat.color.setHex(0xfffbeb);
+        haloMat.color.setHex(0xfde047);
+        haloMat.opacity = 0.92;
+        celestialHalo.scale.set(24, 24, 1);
+        weatherPoints.visible = false;
+      } else if (env === 'sunset') {
+        scene.background = new THREE.Color(0x3b1d36);
+        scene.fog = new THREE.FogExp2(0x5c2738, 0.015);
+        hemiLight.color.setHex(0xfdba74);
+        hemiLight.groundColor.setHex(0x2a1824);
+        hemiLight.intensity = 0.95;
+        keyLight.color.setHex(0xfb923c);
+        keyLight.intensity = 2.15;
+        keyLight.position.set(cx - 20, 14, cz - 18);
+        rimLight.color.setHex(0xc084fc);
+        rimLight.intensity = 0.75;
+        starsPoints.visible = true;
+        starsMat.color.setHex(0xfde68a);
+        starsMat.opacity = 0.35;
+        celestialGroup.visible = true;
+        celestialGroup.position.set(cx - 42, 16, cz - 44);
+        celestialMat.color.setHex(0xf97316);
+        haloMat.color.setHex(0xfb923c);
+        haloMat.opacity = 0.88;
+        celestialHalo.scale.set(26, 26, 1);
+        weatherPoints.visible = false;
+      } else if (env === 'sinister') {
+        scene.background = new THREE.Color(0x110814);
+        scene.fog = new THREE.FogExp2(0x1b0b22, 0.032);
+        hemiLight.color.setHex(0x7e22ce);
+        hemiLight.groundColor.setHex(0x18090f);
+        hemiLight.intensity = 0.62;
+        keyLight.color.setHex(0xfca5a5);
+        keyLight.intensity = 1.15;
+        keyLight.position.set(cx + 12, 20, cz - 14);
+        rimLight.color.setHex(0x9333ea);
+        rimLight.intensity = 0.9;
+        starsPoints.visible = true;
+        starsMat.color.setHex(0xfda4af);
+        starsMat.opacity = 0.5;
+        celestialGroup.visible = true;
+        celestialGroup.position.set(cx - 28, 30, cz - 46);
+        celestialMat.color.setHex(0xdc2626);
+        haloMat.color.setHex(0xef4444);
+        haloMat.opacity = 0.75;
+        celestialHalo.scale.set(22, 22, 1);
+        weatherPoints.visible = true;
+        weatherMat.color.setHex(0xc084fc);
+        weatherMat.size = 0.2;
+        weatherMat.opacity = 0.65;
+      } else if (env === 'fog') {
+        scene.background = new THREE.Color(0x475569);
+        scene.fog = new THREE.FogExp2(0x64748b, 0.042);
+        hemiLight.color.setHex(0xcbd5e1);
+        hemiLight.groundColor.setHex(0x334155);
+        hemiLight.intensity = 0.95;
+        keyLight.color.setHex(0xe2e8f0);
+        keyLight.intensity = 1.25;
+        keyLight.position.set(cx + 10, 22, cz + 10);
+        rimLight.color.setHex(0x94a3b8);
+        rimLight.intensity = 0.65;
+        starsPoints.visible = false;
+        celestialGroup.visible = false;
+        weatherPoints.visible = true;
+        weatherMat.color.setHex(0xe2e8f0);
+        weatherMat.size = 0.85;
+        weatherMat.opacity = 0.22;
+      } else if (env === 'snow') {
+        scene.background = new THREE.Color(0x28374a);
+        scene.fog = new THREE.FogExp2(0x475569, 0.025);
+        hemiLight.color.setHex(0xe0f2fe);
+        hemiLight.groundColor.setHex(0x334155);
+        hemiLight.intensity = 1.02;
+        keyLight.color.setHex(0xf0f9ff);
+        keyLight.intensity = 1.7;
+        keyLight.position.set(cx + 14, 24, cz + 12);
+        rimLight.color.setHex(0x7dd3fc);
+        rimLight.intensity = 0.85;
+        starsPoints.visible = false;
+        celestialGroup.visible = true;
+        celestialGroup.position.set(cx + 30, 34, cz - 44);
+        celestialMat.color.setHex(0xe0f2fe);
+        haloMat.color.setHex(0xbae6fd);
+        haloMat.opacity = 0.5;
+        celestialHalo.scale.set(16, 16, 1);
+        weatherPoints.visible = true;
+        weatherMat.color.setHex(0xffffff);
+        weatherMat.size = 0.22;
+        weatherMat.opacity = 0.9;
+      } else {
+        // starry (default: noite estrelada)
+        scene.background = new THREE.Color(0x090d16);
+        scene.fog = new THREE.FogExp2(0x090d16, 0.018);
+        hemiLight.color.setHex(0x88b0e6);
+        hemiLight.groundColor.setHex(0x261e1a);
+        hemiLight.intensity = 0.72;
+        keyLight.color.setHex(0xfff0d6);
+        keyLight.intensity = 1.85;
+        keyLight.position.set(cx + 8.5, 22, cz + 6.5);
+        rimLight.color.setHex(0x6da4e8);
+        rimLight.intensity = 0.7;
+        starsPoints.visible = true;
+        starsMat.color.setHex(0xe2e8f0);
+        starsMat.opacity = 0.92;
+        celestialGroup.visible = true;
+        celestialGroup.position.set(cx - 32, 34, cz - 48);
+        celestialMat.color.setHex(0xe2e8f0);
+        haloMat.color.setHex(0x93c5fd);
+        haloMat.opacity = 0.55;
+        celestialHalo.scale.set(15, 15, 1);
+        weatherPoints.visible = false;
+      }
+    };
 
     // Procedural Textures
     const textures: ProceduralTexturePack = createProceduralTextures(
@@ -1361,8 +1583,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             child.userData.miniId = mini.id;
           });
           const isCurrentlySelected =
-            propsRef.current.selectedMiniId === mini.id ||
-            (propsRef.current.selectedMiniIds || []).includes(mini.id);
+            propsRef.current.role === 'gm' &&
+            (propsRef.current.selectedMiniId === mini.id ||
+              (propsRef.current.selectedMiniIds || []).includes(mini.id));
           if (isCurrentlySelected) {
             applyMeshSelectionGlow(
               containerGroup,
@@ -1487,7 +1710,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         built.group.traverse((child) => {
           child.userData.annotationId = id;
         });
-        if (isSel) {
+        if (isSel && activeRole === 'gm') {
           applyMeshSelectionGlow(built.group, true, 0xfbbf24, 0.72);
         }
         annotationsRoot.add(built.group);
@@ -1688,11 +1911,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const idSet = new Set(selectedIds || []);
       if (selectedId) idSet.add(selectedId);
       const rs = propsRef.current.roomState;
+      const isGm = propsRef.current.role === 'gm';
       miniEntries.forEach((entry, id) => {
         const isSel = idSet.has(id);
         entry.selectionRing.visible = isSel;
         const isProp = Boolean(rs?.miniatures?.[id]?.isPropOnly);
-        applyMeshSelectionGlow(entry.group, isSel, isProp ? 0x34d399 : 0xfbbf24, 0.48);
+        applyMeshSelectionGlow(entry.group, isSel && isGm, isProp ? 0x34d399 : 0xfbbf24, 0.48);
       });
     };
 
@@ -1885,10 +2109,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       syncBoardBounds,
       updateSelectionVisuals,
       updateLayerVisuals,
+      syncEnvironment,
       focusOnMini,
     };
 
     if (propsRef.current.roomState) {
+      syncEnvironment(propsRef.current.roomState.environment);
       syncTiles(propsRef.current.roomState);
       syncMinis(propsRef.current.roomState);
       syncAnnotations(
@@ -3250,9 +3476,59 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       terrainMaterials.lava.emissiveIntensity = 1.25 + Math.sin(elapsed * 2.2) * 0.25;
 
-      // Iluminação dinâmica (pulsante) sobre o item ou marcador selecionado / em movimento
-      const activeMiniId = propsRef.current.selectedMiniId;
-      const activeAnnIdForGlow = draggingAnnId || propsRef.current.selectedAnnotationId;
+      // Animação do clima / céu (neve caindo, névoa flutuando, esporos sinistros e cintilar das estrelas)
+      if (starsPoints.visible) {
+        starsMat.opacity =
+          activeEnvironment === 'sinister'
+            ? 0.42 + Math.sin(elapsed * 1.8) * 0.12
+            : activeEnvironment === 'sunset'
+            ? 0.3 + Math.sin(elapsed * 1.2) * 0.08
+            : 0.82 + Math.sin(elapsed * 1.4) * 0.14;
+      }
+      if (activeEnvironment === 'sinister') {
+        keyLight.intensity = 1.1 + Math.sin(elapsed * 3.1) * 0.12 + Math.sin(elapsed * 7.3) * 0.05;
+      }
+      if (weatherPoints.visible) {
+        const wPos = weatherGeo.attributes.position as THREE.BufferAttribute;
+        const rsW = propsRef.current.roomState;
+        const wcx = ((rsW?.cols || initialCols) - 1) / 2;
+        const wcz = ((rsW?.rows || initialRows) - 1) / 2;
+        for (let i = 0; i < weatherCount; i++) {
+          let wx = wPos.getX(i);
+          let wy = wPos.getY(i);
+          let wz = wPos.getZ(i);
+          const seed = weatherSeeds[i];
+          if (activeEnvironment === 'snow') {
+            wy -= dt * (1.8 + (seed % 1.2));
+            wx += Math.sin(elapsed * 1.1 + seed) * dt * 0.9 + dt * 0.35;
+            wz += Math.cos(elapsed * 0.9 + seed) * dt * 0.6;
+            if (wy < -0.2) {
+              wy = 16 + Math.random() * 4;
+              wx = wcx + (Math.random() - 0.5) * 44;
+              wz = wcz + (Math.random() - 0.5) * 44;
+            }
+          } else if (activeEnvironment === 'fog') {
+            wx += dt * (0.45 + (seed % 0.35));
+            wy = 0.7 + ((seed * 3.7) % 4.5) + Math.sin(elapsed * 0.5 + seed) * 0.25;
+            if (wx > wcx + 22) wx = wcx - 22;
+          } else if (activeEnvironment === 'sinister') {
+            wy += dt * (0.55 + (seed % 0.5));
+            wx += Math.sin(elapsed * 0.8 + seed) * dt * 0.45;
+            if (wy > 14) {
+              wy = 0.2;
+              wx = wcx + (Math.random() - 0.5) * 38;
+              wz = wcz + (Math.random() - 0.5) * 38;
+            }
+          }
+          wPos.setXYZ(i, wx, wy, wz);
+        }
+        wPos.needsUpdate = true;
+      }
+
+      // Iluminação dinâmica (pulsante) sobre o item ou marcador selecionado / em movimento (apenas para o Mestre)
+      const isGmGlow = propsRef.current.role === 'gm';
+      const activeMiniId = isGmGlow ? propsRef.current.selectedMiniId : null;
+      const activeAnnIdForGlow = isGmGlow ? draggingAnnId || propsRef.current.selectedAnnotationId : null;
       const glowMiniEntry = activeMiniId ? miniEntries.get(activeMiniId) : undefined;
       const glowAnnEntry = activeAnnIdForGlow ? annotationEntries.get(activeAnnIdForGlow) : undefined;
       if (glowMiniEntry) {
@@ -3414,6 +3690,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       collisionOverlayMaterial.dispose();
       moteGeo.dispose();
       moteMat.dispose();
+      starsGeo.dispose();
+      starsMat.dispose();
+      celestialGeo.dispose();
+      celestialMat.dispose();
+      haloTex.dispose();
+      haloMat.dispose();
+      weatherGeo.dispose();
+      weatherMat.dispose();
       unitBoxGeo.dispose();
       topCapGeo.dispose();
       beamGeo.dispose();
@@ -3451,6 +3735,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     sceneSyncRef.current.syncAnnotations(roomState, role, selectedAnnotationId);
     sceneSyncRef.current.syncRemoteRulers(roomState.rulers);
     sceneSyncRef.current.syncDiceRolls(roomState.recentRolls || [], roomState);
+    sceneSyncRef.current.syncEnvironment(roomState.environment);
     sceneSyncRef.current.updateLayerVisuals(gmLayer);
   }, [roomState, role, selectedAnnotationId, gmLayer]);
 
@@ -3475,7 +3760,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
   useEffect(() => {
     sceneSyncRef.current?.updateSelectionVisuals(selectedMiniId, selectedMiniIds);
-  }, [selectedMiniId, selectedMiniIds]);
+  }, [selectedMiniId, selectedMiniIds, role]);
 
   // Foco suave de câmera quando o turno de iniciativa avança
   const lastCombatTurnMiniRef = useRef<string | null>(null);

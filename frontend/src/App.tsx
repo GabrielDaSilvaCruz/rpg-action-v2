@@ -26,6 +26,7 @@ import {
   SavedScenario,
   SavedActorTemplate,
   RoomScene,
+  SceneEnvironment,
 } from './types/vtt';
 import {
   getSavedScenarios,
@@ -289,6 +290,7 @@ export default function App() {
         tiles: roomState.tiles || {},
         annotations: roomState.annotations || {},
         music: roomState.music,
+        environment: roomState.environment || 'starry',
       },
     };
   }, [
@@ -300,6 +302,7 @@ export default function App() {
     roomState.tiles,
     roomState.annotations,
     roomState.music,
+    roomState.environment,
   ]);
 
   // Sincronização automática de cena para jogadores conforme a posição de seu personagem
@@ -350,6 +353,7 @@ export default function App() {
       annotations: activeScene.annotations || {},
       miniatures: filteredMiniatures,
       presetName: activeScene.presetName || roomState.presetName,
+      environment: activeScene.environment || roomState.environment || 'starry',
       activeSceneId: activeScene.id,
       scenes: effectiveScenes,
     };
@@ -2491,6 +2495,32 @@ export default function App() {
     [effectiveScenes, sendWs]
   );
 
+  const handleChangeEnvironment = useCallback(
+    (environment: SceneEnvironment) => {
+      if (role !== 'gm') return;
+      const currSceneId = viewSceneIdRef.current;
+      setRoomState((prev) => {
+        const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+        if (nextScenes && nextScenes[currSceneId]) {
+          nextScenes[currSceneId] = {
+            ...nextScenes[currSceneId],
+            environment,
+          };
+        }
+        return {
+          ...prev,
+          environment,
+          ...(nextScenes ? { scenes: nextScenes } : {}),
+        };
+      });
+      sendWs({
+        type: 'scene:update',
+        payload: { sceneId: currSceneId, patch: { environment } },
+      });
+    },
+    [role, sendWs]
+  );
+
   const handleApplyAiScenario = useCallback(
     (plan: AiScenarioPlan, mode: 'replace' | 'new' = 'replace') => {
       if (userSessionRef.current.role !== 'gm') return;
@@ -3647,6 +3677,7 @@ export default function App() {
           scenes={effectiveScenes}
           activeSceneId={viewSceneId}
           onSelectScene={handleSelectScene}
+          onChangeEnvironment={handleChangeEnvironment}
           onCreateScene={handleCreateScene}
           onDeleteScene={handleDeleteScene}
           onMoveMiniToScene={handleMoveMiniToScene}

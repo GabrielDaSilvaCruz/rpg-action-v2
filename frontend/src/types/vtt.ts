@@ -291,6 +291,14 @@ export interface CombatState {
   lastUpdated?: number;
 }
 
+export type SceneEnvironment =
+  | 'starry'
+  | 'sunny'
+  | 'sunset'
+  | 'sinister'
+  | 'fog'
+  | 'snow';
+
 export interface RoomScene {
   id: string; // ex: 'scene-tavern', 'scene-crypt', 'scene-arena'
   name: string; // ex: 'Taverna de Whiterun'
@@ -300,6 +308,7 @@ export interface RoomScene {
   tiles: Record<string, TileCell>;
   annotations: Record<string, MapAnnotation>;
   music?: MusicState | null;
+  environment?: SceneEnvironment;
 }
 
 export interface RoomState {
@@ -314,6 +323,7 @@ export interface RoomState {
   activeSceneId?: string;
   rulers?: Record<string, RulerMeasurement>;
   music?: MusicState | null;
+  environment?: SceneEnvironment;
   combat?: CombatState | null;
   users: RoomUser[];
   recentRolls: DiceRollEvent[];
