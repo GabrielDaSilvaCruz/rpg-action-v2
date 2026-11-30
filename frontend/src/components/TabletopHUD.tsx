@@ -1757,14 +1757,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           <div className="flex items-center p-0.5 bg-[#12161e]/95 border border-stone-700/60 rounded-xl shadow-sm text-xs">
             <button
               type="button"
-              onClick={() => onCameraPreset('iso')}
-              title="Visão Isométrica clássica"
-              className="px-2 py-1 text-stone-300 hover:text-white hover:bg-[#1f2633] rounded-lg transition-colors cursor-pointer"
-            >
-              Iso
-            </button>
-            <button
-              type="button"
               onClick={() => onCameraPreset('top')}
               title="Visão Superior do Topo (Eixo Fixo)"
               className="px-2 py-1 text-stone-300 hover:text-white hover:bg-[#1f2633] rounded-lg transition-colors cursor-pointer"

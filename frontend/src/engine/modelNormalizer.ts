@@ -19,7 +19,90 @@ const BASE_PEDESTAL_HEIGHT = 0.085;
 const rawAssetCache = new Map<string, ArrayBuffer>();
 const inFlightAssetFetches = new Map<string, Promise<ArrayBuffer>>();
 const parsedModelCache = new Map<string, THREE.Object3D>();
+const inFlightModelParses = new Map<string, Promise<THREE.Object3D>>();
+const inFlightModelLoads = new Map<string, Promise<THREE.Object3D>>();
+const MAX_MODEL_TEXTURE_DIM = 1024;
 const stlLoader = new STLLoader();
+
+const MATERIAL_TEXTURE_KEYS = [
+  'map',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'emissiveMap',
+  'aoMap',
+  'bumpMap',
+  'alphaMap',
+] as const;
+
+function disposeMaterialWithTextures(mat: THREE.Material) {
+  const anyMat = mat as unknown as Record<string, unknown>;
+  for (const key of MATERIAL_TEXTURE_KEYS) {
+    const tex = anyMat[key];
+    if (tex instanceof THREE.Texture) {
+      const img = tex.image as { close?: () => void } | undefined;
+      if (img && typeof img.close === 'function') {
+        try {
+          img.close();
+        } catch {
+          // ignore
+        }
+      }
+      tex.dispose();
+    }
+  }
+  mat.dispose();
+}
+
+/**
+ * Reduz texturas gigantes (2K/4K, muito comuns em GLBs gerados por IA) para no máximo 1024px,
+ * economizando até 75-90% de RAM/VRAM sem perda visual perceptível na mesa 3D.
+ */
+function downscaleOversizedTextures(root: THREE.Object3D, maxDim = MAX_MODEL_TEXTURE_DIM) {
+  if (typeof document === 'undefined') return;
+  const processed = new Set<THREE.Texture>();
+
+  root.traverse((child) => {
+    if (!(child as THREE.Mesh).isMesh) return;
+    const mesh = child as THREE.Mesh;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of mats) {
+      if (!mat) continue;
+      const anyMat = mat as unknown as Record<string, unknown>;
+      for (const key of MATERIAL_TEXTURE_KEYS) {
+        const tex = anyMat[key];
+        if (!(tex instanceof THREE.Texture) || processed.has(tex)) continue;
+        processed.add(tex);
+
+        const img = tex.image as
+          | (CanvasImageSource & { width?: number; height?: number; close?: () => void })
+          | undefined;
+        const w = img?.width || 0;
+        const h = img?.height || 0;
+        if (!img || w <= maxDim && h <= maxDim) continue;
+
+        try {
+          const scale = maxDim / Math.max(w, h);
+          const targetW = Math.max(64, Math.round(w * scale));
+          const targetH = Math.max(64, Math.round(h * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) continue;
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          if (typeof img.close === 'function') {
+            img.close();
+          }
+          tex.image = canvas;
+          tex.needsUpdate = true;
+        } catch {
+          // keep original if canvas draw fails
+        }
+      }
+    }
+  });
+}
 const objLoader = new OBJLoader();
 const gltfLoader = new GLTFLoader();
 const dracoLoader = new DRACOLoader();
@@ -60,9 +143,9 @@ export function clearUnusedModelCache(placedMiniatures?: Record<string, { assetI
           const mesh = child as THREE.Mesh;
           mesh.geometry?.dispose();
           if (Array.isArray(mesh.material)) {
-            mesh.material.forEach((m) => m.dispose());
+            mesh.material.forEach((m) => disposeMaterialWithTextures(m));
           } else if (mesh.material) {
-            mesh.material.dispose();
+            disposeMaterialWithTextures(mesh.material);
           }
         }
       });
@@ -222,81 +305,134 @@ export async function parseRawModel(
   if (cacheKey && parsedModelCache.has(cacheKey)) {
     return parsedModelCache.get(cacheKey)!;
   }
-
-  let parsed: THREE.Object3D;
-
-  // Auto-detecta o formato real pelos bytes iniciais caso o arquivo tenha extensão/format trocado
-  let effectiveFormat: ModelFormat = format;
-  if (buffer.byteLength >= 4 && ['stl', 'obj', 'glb', 'gltf'].includes(format)) {
-    const headerBytes = new Uint8Array(buffer, 0, Math.min(256, buffer.byteLength));
-    const isGlbMagic =
-      headerBytes[0] === 0x67 &&
-      headerBytes[1] === 0x6c &&
-      headerBytes[2] === 0x54 &&
-      headerBytes[3] === 0x46; // "glTF"
-    const headerText = new TextDecoder('utf-8', { fatal: false }).decode(headerBytes).trimStart();
-    const isGltfJson = headerText.startsWith('{');
-
-    if (isGlbMagic) {
-      effectiveFormat = 'glb';
-    } else if (isGltfJson && (format === 'glb' || format === 'gltf')) {
-      effectiveFormat = 'gltf';
-    } else if (format === 'glb' || format === 'gltf') {
-      const looksLikeObj = /^(#|mtllib|usemtl|o |g |v |vn |vt |f )/m.test(headerText);
-      effectiveFormat = looksLikeObj ? 'obj' : 'stl';
-    }
+  if (cacheKey && inFlightModelParses.has(cacheKey)) {
+    return inFlightModelParses.get(cacheKey)!;
   }
 
-  if (effectiveFormat === 'stl') {
-    const geometry = stlLoader.parse(buffer);
-    if (!geometry.attributes.normal) {
-      geometry.computeVertexNormals();
-    }
-    ensureProjectedUVs(geometry);
-    const mesh = new THREE.Mesh(
-      geometry,
-      new THREE.MeshStandardMaterial({ color: 0xa4a9b1, roughness: 0.56, metalness: 0.05 })
-    );
-    const group = new THREE.Group();
-    group.add(mesh);
-    parsed = group;
-  } else if (effectiveFormat === 'obj') {
-    const text = new TextDecoder().decode(buffer);
-    const obj = objLoader.parse(text);
-    obj.traverse((child) => {
-      if ((child as THREE.Mesh).isMesh) {
-        const mesh = child as THREE.Mesh;
-        if (mesh.geometry && !mesh.geometry.attributes.normal) {
-          mesh.geometry.computeVertexNormals();
-        }
-        if (mesh.geometry) {
-          ensureProjectedUVs(mesh.geometry);
-        }
+  const parseTask = (async () => {
+    let parsed: THREE.Object3D;
+
+    // Auto-detecta o formato real pelos bytes iniciais caso o arquivo tenha extensão/format trocado
+    let effectiveFormat: ModelFormat = format;
+    if (buffer.byteLength >= 4 && ['stl', 'obj', 'glb', 'gltf'].includes(format)) {
+      const headerBytes = new Uint8Array(buffer, 0, Math.min(256, buffer.byteLength));
+      const isGlbMagic =
+        headerBytes[0] === 0x67 &&
+        headerBytes[1] === 0x6c &&
+        headerBytes[2] === 0x54 &&
+        headerBytes[3] === 0x46; // "glTF"
+      const headerText = new TextDecoder('utf-8', { fatal: false }).decode(headerBytes).trimStart();
+      const isGltfJson = headerText.startsWith('{');
+
+      if (isGlbMagic) {
+        effectiveFormat = 'glb';
+      } else if (isGltfJson && (format === 'glb' || format === 'gltf')) {
+        effectiveFormat = 'gltf';
+      } else if (format === 'glb' || format === 'gltf') {
+        const looksLikeObj = /^(#|mtllib|usemtl|o |g |v |vn |vt |f )/m.test(headerText);
+        effectiveFormat = looksLikeObj ? 'obj' : 'stl';
       }
-    });
-    parsed = obj;
-  } else if (effectiveFormat === 'glb' || effectiveFormat === 'gltf') {
-    parsed = await new Promise<THREE.Object3D>((resolve, reject) => {
-      gltfLoader.parse(
-        buffer,
-        '',
-        (gltf) => {
-          if (gltf.animations && gltf.animations.length > 0) {
-            gltf.scene.userData.animations = gltf.animations;
-          }
-          resolve(gltf.scene);
-        },
-        (err) => reject(err)
+    }
+
+    if (effectiveFormat === 'stl') {
+      const geometry = stlLoader.parse(buffer);
+      if (!geometry.attributes.normal) {
+        geometry.computeVertexNormals();
+      }
+      ensureProjectedUVs(geometry);
+      const mesh = new THREE.Mesh(
+        geometry,
+        new THREE.MeshStandardMaterial({ color: 0xa4a9b1, roughness: 0.56, metalness: 0.05 })
       );
-    });
-  } else {
-    throw new Error(`Formato nao suportado: ${format}`);
-  }
+      const group = new THREE.Group();
+      group.add(mesh);
+      parsed = group;
+    } else if (effectiveFormat === 'obj') {
+      const text = new TextDecoder().decode(buffer);
+      const obj = objLoader.parse(text);
+      obj.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          const mesh = child as THREE.Mesh;
+          if (mesh.geometry && !mesh.geometry.attributes.normal) {
+            mesh.geometry.computeVertexNormals();
+          }
+          if (mesh.geometry) {
+            ensureProjectedUVs(mesh.geometry);
+          }
+        }
+      });
+      parsed = obj;
+    } else if (effectiveFormat === 'glb' || effectiveFormat === 'gltf') {
+      parsed = await new Promise<THREE.Object3D>((resolve, reject) => {
+        gltfLoader.parse(
+          buffer,
+          '',
+          (gltf) => {
+            if (gltf.animations && gltf.animations.length > 0) {
+              gltf.scene.userData.animations = gltf.animations;
+            }
+            resolve(gltf.scene);
+          },
+          (err) => reject(err)
+        );
+      });
+      downscaleOversizedTextures(parsed);
+    } else {
+      throw new Error(`Formato nao suportado: ${format}`);
+    }
+
+    if (cacheKey) {
+      parsedModelCache.set(cacheKey, parsed);
+      // Libera o ArrayBuffer bruto da RAM assim que o modelo 3D já está em cache
+      rawAssetCache.delete(cacheKey);
+    }
+    return parsed;
+  })();
 
   if (cacheKey) {
-    parsedModelCache.set(cacheKey, parsed);
+    inFlightModelParses.set(cacheKey, parseTask);
   }
-  return parsed;
+  try {
+    return await parseTask;
+  } finally {
+    if (cacheKey) {
+      inFlightModelParses.delete(cacheKey);
+    }
+  }
+}
+
+/**
+ * Baixa e faz parse de um asset 3D com deduplicação total por cacheKey:
+ * se 6 casas usam o mesmo GLB de 76 MB, faz apenas 1 download e 1 parse,
+ * reduz texturas >1024px e libera o ArrayBuffer bruto da RAM imediatamente.
+ */
+export async function loadAndParseAsset(
+  format: ModelFormat,
+  assetId?: string,
+  remoteUrl?: string
+): Promise<THREE.Object3D> {
+  const cacheKey = remoteUrl || assetId || '';
+  if (!cacheKey) {
+    throw new Error('Asset sem identificador ou URL.');
+  }
+
+  const cached = parsedModelCache.get(cacheKey);
+  if (cached) return cached;
+
+  const existingLoad = inFlightModelLoads.get(cacheKey);
+  if (existingLoad) return existingLoad;
+
+  const task = (async () => {
+    const buf = await fetchAssetBuffer(assetId, remoteUrl);
+    return await parseRawModel(format, buf, cacheKey);
+  })();
+
+  inFlightModelLoads.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    inFlightModelLoads.delete(cacheKey);
+  }
 }
 
 /**

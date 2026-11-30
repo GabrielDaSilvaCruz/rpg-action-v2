@@ -38,8 +38,8 @@ import {
 } from '../engine/proceduralModels';
 import {
   fetchAssetBuffer,
+  loadAndParseAsset,
   normalizeAndDimensionModel,
-  parseRawModel,
 } from '../engine/modelNormalizer';
 import { createTazoTokenGroup } from '../engine/tazoTokenBuilder';
 import { audioSynth } from '../engine/audioSynth';
@@ -516,7 +516,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
@@ -579,8 +579,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     keyLight.position.x += initialCenterX - 7.5;
     keyLight.position.z += initialCenterZ - 7.5;
     keyLight.castShadow = !isSoftwareGl;
-    keyLight.shadow.mapSize.width = 2048;
-    keyLight.shadow.mapSize.height = 2048;
+    keyLight.shadow.mapSize.width = 1024;
+    keyLight.shadow.mapSize.height = 1024;
     keyLight.shadow.camera.near = 2;
     keyLight.shadow.camera.far = 55;
     keyLight.shadow.camera.left = -12;
@@ -1557,12 +1557,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         containerGroup.add(loadingPlaceholder);
 
         try {
-          const cacheKey = mini.remoteUrl || mini.assetId;
-          const buf = await fetchAssetBuffer(mini.assetId, mini.remoteUrl);
-          if (containerGroup.userData.buildToken !== buildToken) return;
-          const rawObj = await parseRawModel(mini.format, buf, cacheKey);
+          const rawObj = await loadAndParseAsset(mini.format, mini.assetId, mini.remoteUrl);
           if (containerGroup.userData.buildToken !== buildToken) return;
           containerGroup.remove(loadingPlaceholder);
+          loadingPlaceholder.geometry.dispose();
+          (loadingPlaceholder.material as THREE.Material).dispose();
           const { normalizedRoot } = normalizeAndDimensionModel(rawObj, {
             footprint: mini.footprint,
             scaleMultiplier: mini.scaleMultiplier,
@@ -1675,6 +1674,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       for (const [id, entry] of miniEntries.entries()) {
         if (!seen.has(id)) {
+          entry.group.traverse((obj) => {
+            if (obj instanceof THREE.Mesh && obj.userData.__glowMaterialCloned) {
+              const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+              mats.forEach((m) => m?.dispose());
+            }
+          });
           minisRoot.remove(entry.group);
           miniEntries.delete(id);
         }
