@@ -442,6 +442,13 @@ export async function loadAndParseAsset(
  * - Centers X/Z on (0,0) and places min.y flush at y=0 (or above RPG base pedestal)
  * - Auto-scales millimeter/meter/inch models cleanly into the target RPG grid footprint
  */
+export interface MiniAnimationControl {
+  mixer: THREE.AnimationMixer;
+  hasWalkClip: boolean;
+  isWalking: boolean;
+  setWalking: (walking: boolean) => void;
+}
+
 export function normalizeAndDimensionModel(
   rawObject: THREE.Object3D,
   options: {
@@ -455,6 +462,7 @@ export function normalizeAndDimensionModel(
     finish: MiniFinish;
     color: string;
     isPropOnly?: boolean;
+    enableWalkAnimation?: boolean;
     resinBump?: THREE.Texture;
     stoneMap?: THREE.Texture;
     stoneBump?: THREE.Texture;
@@ -463,19 +471,67 @@ export function normalizeAndDimensionModel(
   const wrapper = new THREE.Group();
   const inner = cloneSkinnedObject(rawObject);
 
-  // If GLB contains skeletal animations (e.g. KayKit Heroes / Draugr), apply Idle pose once
+  // If GLB contains skeletal animations (e.g. KayKit Heroes / Draugr), set up live Idle + Walk mixer
   const clips = rawObject.userData?.animations as THREE.AnimationClip[] | undefined;
+  let animControl: MiniAnimationControl | undefined;
   if (clips && clips.length > 0) {
     const idleClip =
       clips.find((c) => c.name === 'Idle') ||
-      clips.find((c) => /idle/i.test(c.name)) ||
+      clips.find((c) => /^idle/i.test(c.name)) ||
+      clips.find((c) => /idle|breath|stand/i.test(c.name)) ||
       clips[0];
-    if (idleClip) {
+    const walkClip =
+      clips.find((c) => /^walking_a$/i.test(c.name)) ||
+      clips.find((c) => /walk/i.test(c.name)) ||
+      clips.find((c) => /run|jog|sprint|stride|march|move/i.test(c.name)) ||
+      null;
+
+    if (idleClip || walkClip) {
       const mixer = new THREE.AnimationMixer(inner);
-      const action = mixer.clipAction(idleClip);
-      action.play();
-      mixer.update(0.25);
-      mixer.stopAllAction();
+      const idleAction = idleClip ? mixer.clipAction(idleClip) : null;
+      const walkAction = walkClip ? mixer.clipAction(walkClip) : null;
+
+      if (idleAction) {
+        idleAction.play();
+        mixer.update(0.25);
+      } else if (walkAction) {
+        walkAction.play();
+        mixer.update(0.05);
+        walkAction.stop();
+      }
+
+      if (options.isPropOnly || options.enableWalkAnimation === false) {
+        mixer.stopAllAction();
+      } else {
+        if (walkAction) {
+          walkAction.timeScale = 1.35;
+        }
+        let walkingState = false;
+        animControl = {
+          mixer,
+          hasWalkClip: Boolean(walkAction),
+          get isWalking() {
+            return walkingState;
+          },
+          setWalking(walking: boolean) {
+            if (walking === walkingState) return;
+            walkingState = walking;
+            if (walking && walkAction) {
+              walkAction.reset().setEffectiveTimeScale(1.35).setEffectiveWeight(1).play();
+              if (idleAction && idleAction !== walkAction) {
+                idleAction.crossFadeTo(walkAction, 0.14, false);
+              }
+            } else if (!walking) {
+              if (idleAction && walkAction && idleAction !== walkAction) {
+                idleAction.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+                walkAction.crossFadeTo(idleAction, 0.18, false);
+              } else if (walkAction && !idleAction) {
+                walkAction.fadeOut(0.18);
+              }
+            }
+          },
+        };
+      }
     }
   }
 
@@ -580,6 +636,9 @@ export function normalizeAndDimensionModel(
   inner.position.y += baseOffsetY - scaledBox.min.y;
 
   wrapper.add(inner);
+  if (animControl) {
+    wrapper.userData.animControl = animControl;
+  }
 
   const maxRaw = Math.max(rawSize.x, rawSize.y, rawSize.z);
   const unitHint =

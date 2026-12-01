@@ -39,6 +39,7 @@ import {
 import {
   fetchAssetBuffer,
   loadAndParseAsset,
+  MiniAnimationControl,
   normalizeAndDimensionModel,
 } from '../engine/modelNormalizer';
 import { createTazoTokenGroup } from '../engine/tazoTokenBuilder';
@@ -137,6 +138,12 @@ interface MiniVisualEntry {
   targetY: number;
   targetRotY: number;
   hopProgress: number;
+  isCharacter: boolean;
+  walkPhase: number;
+  walkBlend: number;
+  walkHoldTimer: number;
+  animVisual?: THREE.Object3D;
+  animControl?: MiniAnimationControl;
   signature: string;
   selectionRing: THREE.Object3D;
 }
@@ -1527,6 +1534,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         );
         fig.scale.multiplyScalar(mini.scaleMultiplier || 1);
         containerGroup.add(fig);
+        const builtEntry = miniEntries.get(mini.id);
+        if (builtEntry) {
+          builtEntry.animVisual = fig;
+          builtEntry.animControl = undefined;
+        }
       } else if (mini.format === 'image' && (mini.assetId || mini.remoteUrl)) {
         const loadingDisc = new THREE.Mesh(
           new THREE.CylinderGeometry(
@@ -1557,6 +1569,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           if (containerGroup.userData.buildToken !== buildToken) return;
           containerGroup.remove(loadingDisc);
           containerGroup.add(tazoGroup);
+          const tazoEntry = miniEntries.get(mini.id);
+          if (tazoEntry) {
+            tazoEntry.animVisual = tazoGroup;
+            tazoEntry.animControl = undefined;
+          }
           containerGroup.traverse((child) => {
             child.userData.miniId = mini.id;
           });
@@ -1593,11 +1610,17 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             finish: mini.finish,
             color: mini.color,
             isPropOnly: mini.isPropOnly,
+            enableWalkAnimation: !mini.isPropOnly && !mini.sheet?.isMonster,
             resinBump: textures.resinBump,
             stoneMap: textures.chessStoneMap,
             stoneBump: textures.chessStoneBump,
           });
           containerGroup.add(normalizedRoot);
+          const modelEntry = miniEntries.get(mini.id);
+          if (modelEntry) {
+            modelEntry.animVisual = normalizedRoot;
+            modelEntry.animControl = normalizedRoot.userData?.animControl as MiniAnimationControl | undefined;
+          }
           containerGroup.traverse((child) => {
             child.userData.miniId = mini.id;
           });
@@ -1625,6 +1648,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             textures.resinBump
           );
           containerGroup.add(fallback);
+          const fallbackEntry = miniEntries.get(mini.id);
+          if (fallbackEntry) {
+            fallbackEntry.animVisual = fallback;
+            fallbackEntry.animControl = undefined;
+          }
           containerGroup.traverse((child) => {
             child.userData.miniId = mini.id;
           });
@@ -1640,7 +1668,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const seen = new Set<string>();
       for (const [id, mini] of Object.entries(state.miniatures)) {
         seen.add(id);
-        const visualSig = `${mini.format}:${mini.builtinKind}:${mini.assetId}:${mini.remoteUrl || ''}:${mini.footprint}:${mini.scaleMultiplier}:${mini.fixZUp}:${mini.modelRotX || 0}:${mini.modelRotY || 0}:${mini.modelRotZ || 0}:${mini.showBase}:${mini.baseStyle || 'rune'}:${mini.color}:${mini.finish}:${mini.isPropOnly}`;
+        const isCharacter = !mini.isPropOnly && !mini.sheet?.isMonster;
+        const visualSig = `${mini.format}:${mini.builtinKind}:${mini.assetId}:${mini.remoteUrl || ''}:${mini.footprint}:${mini.scaleMultiplier}:${mini.fixZUp}:${mini.modelRotX || 0}:${mini.modelRotY || 0}:${mini.modelRotZ || 0}:${mini.showBase}:${mini.baseStyle || 'rune'}:${mini.color}:${mini.finish}:${mini.isPropOnly}:${Boolean(mini.sheet?.isMonster)}`;
         const targetY = getSurfaceYForCoord(state, mini.x, mini.z);
 
         const existing = miniEntries.get(id);
@@ -1652,7 +1681,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           existing.targetZ = mini.z;
           existing.targetY = targetY;
           existing.targetRotY = mini.rotationY;
-          if (moved) existing.hopProgress = 0;
+          existing.isCharacter = isCharacter;
+          if (moved) {
+            if (existing.isCharacter) {
+              existing.walkHoldTimer = 0.26;
+            } else {
+              existing.hopProgress = 0;
+            }
+          }
 
           if (existing.signature !== visualSig) {
             existing.signature = visualSig;
@@ -1684,6 +1720,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             targetY,
             targetRotY: mini.rotationY,
             hopProgress: 1,
+            isCharacter,
+            walkPhase: 0,
+            walkBlend: 0,
+            walkHoldTimer: 0,
             signature: visualSig,
             selectionRing,
           };
@@ -1700,6 +1740,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               mats.forEach((m) => m?.dispose());
             }
           });
+          entry.animControl?.mixer.stopAllAction();
           minisRoot.remove(entry.group);
           miniEntries.delete(id);
         }
@@ -3357,7 +3398,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             0.75,
             Math.min(3.5, (followMini?.scaleMultiplier || 1) * Math.max(1, (followMini?.footprint || 1) * 0.7))
           );
-          const eyeHeight = Math.max(1.05, Math.min(4.2, 1.32 * scaleRef));
+          const eyeHeight =
+            Math.max(1.05, Math.min(4.2, 1.32 * scaleRef)) +
+            Math.sin(followEntry.walkPhase * 2) * 0.045 * followEntry.walkBlend;
 
           const pos = followEntry.group.position;
           const yaw = followEntry.group.rotation.y + fpYawOffset;
@@ -3442,27 +3485,69 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         controls.update();
       }
 
-      // Smooth damped miniature movement + playful tabletop hop arc
-      const moveFactor = 1 - Math.exp(-12 * dt);
+      // Smooth damped miniature movement + skeletal/procedural walking animation
+      const propMoveFactor = 1 - Math.exp(-12 * dt);
+      const charMoveFactor = 1 - Math.exp(-9.5 * dt);
       miniEntries.forEach((entry) => {
         const dx = entry.targetX - entry.group.position.x;
         const dz = entry.targetZ - entry.group.position.z;
         const dist = Math.hypot(dx, dz);
 
-        entry.group.position.x += dx * moveFactor;
-        entry.group.position.z += dz * moveFactor;
+        const factor = entry.isCharacter ? charMoveFactor : propMoveFactor;
+        entry.group.position.x += dx * factor;
+        entry.group.position.z += dz * factor;
 
-        if (entry.hopProgress < 1) {
-          entry.hopProgress = Math.min(1, entry.hopProgress + dt * 3.4);
+        if (!entry.isCharacter) {
+          if (entry.hopProgress < 1) {
+            entry.hopProgress = Math.min(1, entry.hopProgress + dt * 3.4);
+          }
+          const arc = Math.sin(entry.hopProgress * Math.PI) * 0.34 * Math.min(1, dist + 0.3);
+          entry.group.position.y = THREE.MathUtils.damp(
+            entry.group.position.y,
+            entry.targetY + arc,
+            14,
+            dt
+          );
+        } else {
+          // Keep character feet grounded smoothly while walking across elevations
+          entry.group.position.y = THREE.MathUtils.damp(
+            entry.group.position.y,
+            entry.targetY,
+            14,
+            dt
+          );
+
+          if (dist > 0.045) {
+            entry.walkHoldTimer = Math.max(entry.walkHoldTimer, 0.2);
+          } else if (entry.walkHoldTimer > 0) {
+            entry.walkHoldTimer = Math.max(0, entry.walkHoldTimer - dt);
+          }
+
+          const isWalking = dist > 0.035 || entry.walkHoldTimer > 0;
+          entry.walkBlend = THREE.MathUtils.damp(entry.walkBlend, isWalking ? 1 : 0, 11, dt);
+          if (entry.walkBlend > 0.005) {
+            entry.walkPhase += dt * 11.5;
+          }
+
+          if (entry.animControl) {
+            entry.animControl.setWalking(isWalking);
+            entry.animControl.mixer.update(dt);
+          }
+
+          // Procedural stride for characters without a skeletal Walk clip
+          if (entry.animVisual && !entry.animControl?.hasWalkClip) {
+            const b = entry.walkBlend;
+            if (b > 0.003) {
+              entry.animVisual.position.y = Math.abs(Math.sin(entry.walkPhase)) * 0.11 * b;
+              entry.animVisual.rotation.z = Math.sin(entry.walkPhase) * 0.085 * b;
+              entry.animVisual.rotation.x = 0.075 * b;
+              entry.animVisual.rotation.y = Math.cos(entry.walkPhase) * 0.055 * b;
+            } else {
+              entry.animVisual.position.y = 0;
+              entry.animVisual.rotation.set(0, 0, 0);
+            }
+          }
         }
-        const arc = Math.sin(entry.hopProgress * Math.PI) * 0.34 * Math.min(1, dist + 0.3);
-        const dampedBaseY = THREE.MathUtils.damp(
-          entry.group.position.y,
-          entry.targetY + arc,
-          14,
-          dt
-        );
-        entry.group.position.y = dampedBaseY;
 
         // Shortest-angle rotation damping
         let diffRot = entry.targetRotY - entry.group.rotation.y;
