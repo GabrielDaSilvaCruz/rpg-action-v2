@@ -55,6 +55,7 @@ import {
 import {
   AnnotationBrush,
   CameraPreset,
+  FollowCameraMode,
   RulerLineCoords,
   SculptBrush,
   TabletopViewport,
@@ -237,7 +238,7 @@ export default function App() {
     preset: CameraPreset;
     seq: number;
   } | null>(null);
-  const [followShoulderCamera, setFollowShoulderCamera] = useState(false);
+  const [followCameraMode, setFollowCameraMode] = useState<FollowCameraMode>('none');
   const [muted, setMuted] = useState(false);
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [undoStack, setUndoStack] = useState<MapHistoryEntry[]>([]);
@@ -3397,7 +3398,7 @@ export default function App() {
         selectedMiniId={selectedMiniId}
         selectedMiniIds={selectedMiniIds}
         selectedAnnotationId={selectedAnnotationId}
-        followShoulderCamera={followShoulderCamera}
+        followCameraMode={followCameraMode}
         attackEffect={attackEffect}
         onTriggerAttack={handleTriggerAttack}
         cameraCommand={cameraCommand}
@@ -3635,11 +3636,13 @@ export default function App() {
           onFillBoard={handleFillBoard}
           onRollDice={handleRollDice}
           onCameraPreset={(preset) => {
-            setFollowShoulderCamera(false);
+            setFollowCameraMode('none');
             setCameraCommand((prev) => ({ preset, seq: (prev?.seq || 0) + 1 }));
           }}
-          followShoulderCamera={followShoulderCamera}
-          onToggleShoulderCamera={() => setFollowShoulderCamera((prev) => !prev)}
+          followCameraMode={followCameraMode}
+          onChangeFollowCamera={(mode) =>
+            setFollowCameraMode((prev) => (prev === mode ? 'none' : mode))
+          }
           onToggleMute={handleToggleMute}
           onSwitchRole={handleSwitchRole}
           onOpenSheet={(id) => setSheetMiniId(id)}

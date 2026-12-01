@@ -82,7 +82,13 @@ import {
   tileKey,
 } from '../types/vtt';
 import { buildMapPreset } from '../utils/mapPresets';
-import { AnnotationBrush, CameraPreset, RulerLineCoords, SculptBrush } from './TabletopViewport';
+import {
+  AnnotationBrush,
+  CameraPreset,
+  FollowCameraMode,
+  RulerLineCoords,
+  SculptBrush,
+} from './TabletopViewport';
 import {
   fetchAssetBuffer,
   normalizeAndDimensionModel,
@@ -176,8 +182,8 @@ interface TabletopHUDProps {
   onFillBoard: (terrain: TerrainKind) => void;
   onRollDice: (die: number, modifier?: number, count?: number, label?: string) => void;
   onCameraPreset: (preset: CameraPreset) => void;
-  followShoulderCamera?: boolean;
-  onToggleShoulderCamera?: () => void;
+  followCameraMode?: FollowCameraMode;
+  onChangeFollowCamera?: (mode: FollowCameraMode) => void;
   onToggleMute: () => void;
   onSwitchRole: (nextRole: Role) => void;
   onOpenSheet: (miniId: string) => void;
@@ -364,8 +370,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   onFillBoard,
   onRollDice,
   onCameraPreset,
-  followShoulderCamera = false,
-  onToggleShoulderCamera,
+  followCameraMode = 'none',
+  onChangeFollowCamera,
   onToggleMute,
   onSwitchRole,
   onOpenSheet,
@@ -1771,20 +1777,35 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
             >
               3D
             </button>
-            {onToggleShoulderCamera && (
-              <button
-                type="button"
-                onClick={onToggleShoulderCamera}
-                aria-pressed={followShoulderCamera}
-                title="Câmera acompanhando pelo ombro do personagem (use WASD para andar e Q/E para girar)"
-                className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
-                  followShoulderCamera
-                    ? 'bg-amber-500/25 text-amber-300 font-semibold'
-                    : 'text-stone-300 hover:text-white hover:bg-[#1f2633]'
-                }`}
-              >
-                Ombro
-              </button>
+            {onChangeFollowCamera && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onChangeFollowCamera('shoulder')}
+                  aria-pressed={followCameraMode === 'shoulder'}
+                  title="Câmera acompanhando pelo ombro do personagem (use WASD para andar e Q/E para girar)"
+                  className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                    followCameraMode === 'shoulder'
+                      ? 'bg-amber-500/25 text-amber-300 font-semibold'
+                      : 'text-stone-300 hover:text-white hover:bg-[#1f2633]'
+                  }`}
+                >
+                  Ombro
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeFollowCamera('first-person')}
+                  aria-pressed={followCameraMode === 'first-person'}
+                  title="Câmera em 1ª Pessoa pelos olhos do personagem (WASD para andar, Q/E para girar, arraste o mouse para olhar ao redor)"
+                  className={`px-2 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                    followCameraMode === 'first-person'
+                      ? 'bg-amber-500/25 text-amber-300 font-semibold'
+                      : 'text-stone-300 hover:text-white hover:bg-[#1f2633]'
+                  }`}
+                >
+                  1ª Pessoa
+                </button>
+              </>
             )}
           </div>
 

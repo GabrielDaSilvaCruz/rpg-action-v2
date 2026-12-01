@@ -50,6 +50,7 @@ import {
 } from '../utils/collision';
 
 export type CameraPreset = 'iso' | 'top' | 'dramatic';
+export type FollowCameraMode = 'none' | 'shoulder' | 'first-person';
 
 export interface SculptBrush {
   terrain: TerrainKind;
@@ -108,7 +109,7 @@ interface TabletopViewportProps {
   selectedMiniId: string | null;
   selectedMiniIds?: string[];
   selectedAnnotationId: string | null;
-  followShoulderCamera?: boolean;
+  followCameraMode?: FollowCameraMode;
   attackEffect?: AttackEffectEvent | null;
   onTriggerAttack?: (attackerId: string, target: { targetId?: string; x: number; z: number }) => void;
   cameraCommand: { preset: CameraPreset; seq: number } | null;
@@ -392,7 +393,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   selectedMiniId,
   selectedMiniIds = [],
   selectedAnnotationId,
-  followShoulderCamera = false,
+  followCameraMode = 'none',
   attackEffect = null,
   onTriggerAttack,
   cameraCommand,
@@ -433,7 +434,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     selectedMiniId,
     selectedMiniIds,
     selectedAnnotationId,
-    followShoulderCamera,
+    followCameraMode,
     onTriggerAttack,
     onSelectMini,
     onSelectMinis,
@@ -467,7 +468,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     selectedMiniId,
     selectedMiniIds,
     selectedAnnotationId,
-    followShoulderCamera,
+    followCameraMode,
     onTriggerAttack,
     onSelectMini,
     onSelectMinis,
@@ -564,6 +565,25 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     // Camera transition state (cancelled immediately on manual OrbitControls start)
     let cameraTargetPos: THREE.Vector3 | null = null;
     let cameraTargetLook: THREE.Vector3 | null = null;
+
+    // First-person camera freelook & hidden-self state
+    let fpYawOffset = 0;
+    let fpPitch = -0.06;
+    let isFpLooking = false;
+    let fpLookLastX = 0;
+    let fpLookLastY = 0;
+    let hiddenFirstPersonMiniId: string | null = null;
+    let lastFpFollowId: string | null = null;
+    let wasFirstPerson = false;
+    const fpLookTarget = new THREE.Vector3(initialCenterX, 1.2, initialCenterZ);
+
+    const restoreHiddenFirstPersonMini = () => {
+      if (hiddenFirstPersonMiniId) {
+        const prevEntry = miniEntries.get(hiddenFirstPersonMiniId);
+        if (prevEntry) prevEntry.group.visible = true;
+        hiddenFirstPersonMiniId = null;
+      }
+    };
 
     controls.addEventListener('start', () => {
       cameraTargetPos = null;
@@ -2267,6 +2287,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     const handlePointerMove = (e: PointerEvent) => {
       if (propsRef.current.isLobby) return;
+      if (isFpLooking && propsRef.current.followCameraMode === 'first-person') {
+        const deltaX = e.clientX - fpLookLastX;
+        const deltaY = e.clientY - fpLookLastY;
+        fpLookLastX = e.clientX;
+        fpLookLastY = e.clientY;
+        fpYawOffset -= deltaX * 0.0055;
+        fpPitch = THREE.MathUtils.clamp(fpPitch - deltaY * 0.0045, -Math.PI * 0.38, Math.PI * 0.38);
+      }
       if (isBoxSelecting && boxStartCell) {
         updateMouseFromEvent(e);
         const cell = raycastGridCell();
@@ -2390,12 +2418,27 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (propsRef.current.isLobby) return;
       if (e.button === 2) {
         rightDownPos = { x: e.clientX, y: e.clientY };
+        if (propsRef.current.followCameraMode === 'first-person') {
+          isFpLooking = true;
+          fpLookLastX = e.clientX;
+          fpLookLastY = e.clientY;
+        }
         return;
       }
       if (e.button === 0) {
         propsRef.current.onDismissContextMenu?.();
       }
       pointerDownPos = { x: e.clientX, y: e.clientY };
+
+      if (
+        e.button === 0 &&
+        propsRef.current.followCameraMode === 'first-person' &&
+        propsRef.current.toolMode === 'interact'
+      ) {
+        isFpLooking = true;
+        fpLookLastX = e.clientX;
+        fpLookLastY = e.clientY;
+      }
 
       if (
         e.button === 0 &&
@@ -2486,6 +2529,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               }
             }
             if (!blockedByMini) {
+              isFpLooking = false;
               draggingAnnId = hitAnnId;
               dragAnnMoved = false;
               lastDraggedAnnKey = '';
@@ -2498,6 +2542,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
 
     const handlePointerUp = (e: PointerEvent) => {
+      isFpLooking = false;
       if (isBoxSelecting) {
         isBoxSelecting = false;
         controls.enabled = true;
@@ -3102,12 +3147,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           if (e.key === 'e' || e.key === 'E' || e.key === 'r' || e.key === 'R') {
             e.preventDefault();
             const nextRot = Math.round((mini.rotationY - Math.PI / 2) / (Math.PI / 2)) * (Math.PI / 2);
+            fpYawOffset = 0;
             propsRef.current.onMoveMini(mini.id, mini.x, mini.z, nextRot);
             audioSynth.playCursorMove();
             return;
           } else if (e.key === 'q' || e.key === 'Q') {
             e.preventDefault();
             const nextRot = Math.round((mini.rotationY + Math.PI / 2) / (Math.PI / 2)) * (Math.PI / 2);
+            fpYawOffset = 0;
             propsRef.current.onMoveMini(mini.id, mini.x, mini.z, nextRot);
             audioSynth.playCursorMove();
             return;
@@ -3256,8 +3303,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         controls.autoRotate = false;
       }
 
-      // Over-the-shoulder follow camera (3rd person behind player's character)
-      if (!propsRef.current.isLobby && propsRef.current.followShoulderCamera) {
+      // Follow camera modes: Over-the-shoulder (3rd person) & First-Person (POV)
+      const followMode: FollowCameraMode = propsRef.current.followCameraMode || 'none';
+      let isFirstPersonActive = false;
+
+      if (!propsRef.current.isLobby && followMode !== 'none') {
         const rs = propsRef.current.roomState;
         const curSelId = propsRef.current.selectedMiniId;
         const curUser = propsRef.current.userName;
@@ -3283,7 +3333,58 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           followId = owned?.id || fallback?.id || null;
         }
         const followEntry = followId ? miniEntries.get(followId) : null;
-        if (followEntry) {
+        if (followEntry && followMode === 'first-person') {
+          isFirstPersonActive = true;
+          cameraTargetPos = null;
+          cameraTargetLook = null;
+
+          if (hiddenFirstPersonMiniId !== followId) {
+            restoreHiddenFirstPersonMini();
+            followEntry.group.visible = false;
+            hiddenFirstPersonMiniId = followId;
+          }
+          if (lastFpFollowId !== followId) {
+            lastFpFollowId = followId;
+            fpYawOffset = 0;
+            fpPitch = -0.06;
+          }
+
+          controls.enabled = false;
+          wasFirstPerson = true;
+
+          const followMini = followId ? rs?.miniatures?.[followId] : undefined;
+          const scaleRef = Math.max(
+            0.75,
+            Math.min(3.5, (followMini?.scaleMultiplier || 1) * Math.max(1, (followMini?.footprint || 1) * 0.7))
+          );
+          const eyeHeight = Math.max(1.05, Math.min(4.2, 1.32 * scaleRef));
+
+          const pos = followEntry.group.position;
+          const yaw = followEntry.group.rotation.y + fpYawOffset;
+          const cosPitch = Math.cos(fpPitch);
+          const dirX = Math.sin(yaw) * cosPitch;
+          const dirY = Math.sin(fpPitch);
+          const dirZ = Math.cos(yaw) * cosPitch;
+
+          const desiredPos = new THREE.Vector3(pos.x, pos.y + eyeHeight, pos.z);
+          const desiredLook = new THREE.Vector3(
+            pos.x + dirX * 6,
+            pos.y + eyeHeight + dirY * 6,
+            pos.z + dirZ * 6
+          );
+          const posK = 1 - Math.exp(-12 * dt);
+          const lookK = 1 - Math.exp(-18 * dt);
+          camera.position.lerp(desiredPos, posK);
+          fpLookTarget.lerp(desiredLook, lookK);
+          controls.target.copy(fpLookTarget);
+          camera.lookAt(fpLookTarget);
+        } else if (followEntry && followMode === 'shoulder') {
+          restoreHiddenFirstPersonMini();
+          if (wasFirstPerson) {
+            controls.enabled = true;
+            wasFirstPerson = false;
+            lastFpFollowId = null;
+          }
           cameraTargetPos = null;
           cameraTargetLook = null;
           const pos = followEntry.group.position;
@@ -3304,19 +3405,42 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const k = 1 - Math.exp(-7 * dt);
           camera.position.lerp(desiredPos, k);
           controls.target.lerp(desiredLook, k);
+        } else {
+          restoreHiddenFirstPersonMini();
+          if (wasFirstPerson) {
+            controls.enabled = true;
+            wasFirstPerson = false;
+            lastFpFollowId = null;
+          }
         }
-      } else if (cameraTargetPos && cameraTargetLook) {
-        // Smooth camera preset damping
-        const k = 1 - Math.exp(-5.5 * dt);
-        camera.position.lerp(cameraTargetPos, k);
-        controls.target.lerp(cameraTargetLook, k);
-        if (camera.position.distanceTo(cameraTargetPos) < 0.05) {
-          cameraTargetPos = null;
-          cameraTargetLook = null;
+      } else {
+        restoreHiddenFirstPersonMini();
+        if (wasFirstPerson) {
+          controls.enabled = true;
+          wasFirstPerson = false;
+          lastFpFollowId = null;
+        }
+        if (cameraTargetPos && cameraTargetLook) {
+          // Smooth camera preset damping
+          const k = 1 - Math.exp(-5.5 * dt);
+          camera.position.lerp(cameraTargetPos, k);
+          controls.target.lerp(cameraTargetLook, k);
+          if (camera.position.distanceTo(cameraTargetPos) < 0.05) {
+            cameraTargetPos = null;
+            cameraTargetLook = null;
+          }
         }
       }
 
-      controls.update();
+      const targetFov = isFirstPersonActive ? 62 : 42;
+      if (Math.abs(camera.fov - targetFov) > 0.05) {
+        camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 10, dt);
+        camera.updateProjectionMatrix();
+      }
+
+      if (!isFirstPersonActive) {
+        controls.update();
+      }
 
       // Smooth damped miniature movement + playful tabletop hop arc
       const moveFactor = 1 - Math.exp(-12 * dt);
@@ -3677,6 +3801,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
 
+      restoreHiddenFirstPersonMini();
       controls.dispose();
       textures.dispose();
       envTex.dispose();
