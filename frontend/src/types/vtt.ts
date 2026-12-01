@@ -128,6 +128,7 @@ export interface MiniatureData {
   ownerName: string; // '' = any player, '__GM__' = GM locked, or specific player name
   ownerUid?: string;
   isPropOnly?: boolean;
+  aiDescription?: string; // Descrição livre para ajudar a IA a identificar este personagem ou objeto de cenário
   collision?: boolean | null;
   collisionWidth?: number | null;
   collisionDepth?: number | null;

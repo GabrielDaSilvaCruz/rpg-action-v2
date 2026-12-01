@@ -52,9 +52,38 @@ interface ModelPreview3DProps {
   finish: MiniFinish;
   color: string;
   isPropOnly?: boolean;
+  showFrontIndicator?: boolean;
+  autoRotate?: boolean;
+  showCollision?: boolean;
+  collisionWidth?: number;
+  collisionDepth?: number;
   label?: string;
   sizePx?: number;
   className?: string;
+}
+
+function createFrontLabelSprite(): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 72;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.92)';
+    ctx.beginPath();
+    ctx.roundRect(8, 8, 240, 56, 16);
+    ctx.fill();
+    ctx.font = 'bold 30px sans-serif';
+    ctx.fillStyle = '#052e16';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('FRENTE', 128, 37);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(0.68, 0.19, 1);
+  return sprite;
 }
 
 export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
@@ -74,6 +103,11 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
   finish,
   color,
   isPropOnly = false,
+  showFrontIndicator = false,
+  autoRotate = true,
+  showCollision = false,
+  collisionWidth,
+  collisionDepth,
   label,
   sizePx = 128,
   className = '',
@@ -144,19 +178,79 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     const turret = new THREE.Group();
     scene.add(turret);
 
+    // Optional front-direction arrow (+Z) so the user can align the character/object's real front
+    if (showFrontIndicator) {
+      const frontGroup = new THREE.Group();
+      const arrowStart = fpUnits * 0.42;
+      const shaftLen = Math.max(0.35, fpUnits * 0.32);
+      const arrowMat = new THREE.MeshStandardMaterial({
+        color: '#10b981',
+        emissive: '#059669',
+        emissiveIntensity: 0.65,
+        roughness: 0.3,
+      });
+      const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.04, shaftLen), arrowMat);
+      shaft.position.set(0, 0.03, arrowStart + shaftLen * 0.5);
+      frontGroup.add(shaft);
+
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.28, 12), arrowMat);
+      cone.rotation.x = Math.PI / 2;
+      cone.position.set(0, 0.04, arrowStart + shaftLen + 0.14);
+      frontGroup.add(cone);
+
+      const frontSprite = createFrontLabelSprite();
+      frontSprite.position.set(0, 0.24, arrowStart + shaftLen + 0.36);
+      frontGroup.add(frontSprite);
+      turret.add(frontGroup);
+    }
+
+    // Optional collision footprint wireframe preview
+    if (showCollision) {
+      const colW = Math.max(0.5, collisionWidth || footprint || 1) * TILE_SIZE;
+      const colD = Math.max(0.5, collisionDepth || footprint || 1) * TILE_SIZE;
+      const colH = Math.max(0.85, fpUnits * 0.85);
+      const colGeo = new THREE.BoxGeometry(colW, colH, colD);
+      const colFill = new THREE.Mesh(
+        colGeo,
+        new THREE.MeshBasicMaterial({
+          color: '#f43f5e',
+          transparent: true,
+          opacity: 0.14,
+          depthWrite: false,
+        })
+      );
+      colFill.position.y = colH / 2;
+      turret.add(colFill);
+
+      const colWire = new THREE.LineSegments(
+        new THREE.EdgesGeometry(colGeo),
+        new THREE.LineBasicMaterial({ color: '#fb7185', transparent: true, opacity: 0.85 })
+      );
+      colWire.position.y = colH / 2;
+      turret.add(colWire);
+    }
+
     let dragActive = false;
     let lastX = 0;
-    let userYaw = 0.38;
+    let lastY = 0;
+    let userYaw = showFrontIndicator ? 0.32 : 0.38;
+    let userPitch = 0.0;
 
     const onPointerDown = (e: PointerEvent) => {
       dragActive = true;
       lastX = e.clientX;
+      lastY = e.clientY;
     };
     const onPointerMove = (e: PointerEvent) => {
       if (!dragActive) return;
       const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
       lastX = e.clientX;
-      userYaw += dx * 0.015;
+      lastY = e.clientY;
+      userYaw += dx * 0.014;
+      if (showFrontIndicator) {
+        userPitch = THREE.MathUtils.clamp(userPitch + dy * 0.009, -0.45, 0.75);
+      }
     };
     const onPointerUp = () => {
       dragActive = false;
@@ -197,6 +291,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
           finish,
           color,
           isPropOnly,
+          enableWalkAnimation: false,
         });
         turret.add(normalizedRoot);
 
@@ -208,7 +303,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
         box.getSize(size);
         box.getCenter(center);
 
-        const maxDim = Math.max(fpUnits * 1.05, size.x, size.y, size.z, 0.85);
+        const maxDim = Math.max(fpUnits * (showFrontIndicator ? 1.3 : 1.05), size.x, size.y, size.z, 0.85);
         const dist = maxDim * 1.95;
         camera.position.set(0, center.y + maxDim * 0.72, dist);
         camera.lookAt(0, Math.max(0.28, center.y * 0.92), 0);
@@ -229,10 +324,11 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
       animId = requestAnimationFrame(animate);
       if (time - lastRenderTime < 33) return; // Cap previews at ~30 FPS to save GPU
       lastRenderTime = time;
-      if (!dragActive) {
+      if (!dragActive && autoRotate && !showFrontIndicator) {
         userYaw += 0.01;
       }
       turret.rotation.y = userYaw;
+      turret.rotation.x = showFrontIndicator ? userPitch : 0;
       renderer.render(scene, camera);
     };
     animId = requestAnimationFrame(animate);
@@ -282,6 +378,11 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     finish,
     color,
     isPropOnly,
+    showFrontIndicator,
+    autoRotate,
+    showCollision,
+    collisionWidth,
+    collisionDepth,
     sizePx,
   ]);
 

@@ -56,7 +56,7 @@ export function miniCoversCell(mini: MiniatureData, x: number, z: number): boole
   return x >= bounds.minX && x <= bounds.maxX && z >= bounds.minZ && z <= bounds.maxZ;
 }
 
-// Objetos e cenários não bloqueiam mais: apenas blocos invisíveis de colisão bloqueiam.
-export function hasMiniCollision(_mini: MiniatureData): boolean {
-  return false;
+// Objetos e cenários só bloqueiam quando a colisão estiver explicitamente ativada (além dos blocos invisíveis).
+export function hasMiniCollision(mini: MiniatureData): boolean {
+  return mini.collision === true;
 }

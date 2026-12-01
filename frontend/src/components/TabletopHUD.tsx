@@ -513,6 +513,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     fileName: string;
     format: ModelFormat;
     name: string;
+    aiDescription: string;
     footprint: FootprintSize;
     scaleMultiplier: number;
     fixZUp: boolean;
@@ -525,6 +526,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     color: string;
     ownerName: string;
     isPropOnly: boolean;
+    collision: boolean;
+    collisionWidth: number;
+    collisionDepth: number;
     dimInfo: ModelDimensionsInfo | null;
     rawObject: unknown;
   } | null>(null);
@@ -606,7 +610,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           previewUrl,
           fileName,
           format: 'image',
-          name: fileName.replace(/\.[^.]+$/, '').slice(0, 24) || 'Tazo',
+          name: fileName.replace(/\.[^.]+$/, '').slice(0, 40) || 'Tazo',
+          aiDescription: '',
           footprint: 1,
           scaleMultiplier: 1,
           fixZUp: false,
@@ -619,6 +624,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           color: '#d97706',
           ownerName: '',
           isPropOnly: false,
+          collision: false,
+          collisionWidth: 1,
+          collisionDepth: 1,
           dimInfo: null,
           rawObject: null,
         };
@@ -664,7 +672,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         preUploadedAssetId,
         fileName,
         format,
-        name: fileName.replace(/\.[^.]+$/, '').slice(0, 24),
+        name: fileName.replace(/\.[^.]+$/, '').slice(0, 40),
+        aiDescription: '',
         footprint: 1,
         scaleMultiplier: 1,
         fixZUp: defaultZUp,
@@ -677,6 +686,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         color: '#d97706',
         ownerName: '',
         isPropOnly: false,
+        collision: false,
+        collisionWidth: 1,
+        collisionDepth: 1,
         dimInfo: info,
         rawObject: rawObj,
       };
@@ -904,6 +916,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       if (applyToSelected && selectedMini) {
         onUpdateMini(selectedMini.id, {
+          name: importDraft.name.trim() || selectedMini.name,
+          aiDescription: importDraft.aiDescription.trim() || undefined,
           format: importDraft.format,
           assetId,
           assetName,
@@ -918,6 +932,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           baseStyle: importDraft.baseStyle,
           finish: importDraft.finish,
           isPropOnly: importDraft.isPropOnly,
+          collision: importDraft.collision ? true : null,
+          collisionWidth: importDraft.collision ? importDraft.collisionWidth : null,
+          collisionDepth: importDraft.collision ? importDraft.collisionDepth : null,
         });
         clearImportDraft();
         setGmTab('scale');
@@ -928,7 +945,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       const isMonster = !importDraft.isPropOnly && importDraft.ownerName === '__GM__';
       const newMini: MiniatureData = {
         id: `mini-${crypto.randomUUID().slice(0, 8)}`,
-        name: importDraft.name || (importDraft.format === 'image' ? 'Tazo' : 'Miniatura 3D'),
+        name: importDraft.name.trim() || (importDraft.format === 'image' ? 'Tazo' : 'Miniatura 3D'),
+        aiDescription: importDraft.aiDescription.trim() || undefined,
         format: importDraft.format,
         assetId,
         assetName,
@@ -949,6 +967,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         maxHp: 35,
         ownerName: importDraft.isPropOnly ? '__GM__' : importDraft.ownerName,
         isPropOnly: importDraft.isPropOnly,
+        collision: importDraft.collision ? true : null,
+        collisionWidth: importDraft.collision ? importDraft.collisionWidth : null,
+        collisionDepth: importDraft.collision ? importDraft.collisionDepth : null,
         sheet: importDraft.isPropOnly
           ? undefined
           : createDefaultSheet(isMonster, importDraft.name),
@@ -3422,318 +3443,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       </div>
                     )}
 
-                    {/* Smart Dimensioning / Live 3D Turntable Preview Panel */}
-                    {importDraft && (
-                      <div className="p-3 bg-[#0c0f15] border border-amber-500/40 rounded-lg flex flex-wrap items-center gap-3">
-                        <ModelPreview3D
-                          format={importDraft.format}
-                          assetId={importDraft.preUploadedAssetId}
-                          rawObject={importDraft.rawObject as THREE.Object3D | null}
-                          imagePreviewUrl={importDraft.previewUrl}
-                          footprint={importDraft.footprint}
-                          scaleMultiplier={importDraft.scaleMultiplier}
-                          fixZUp={importDraft.fixZUp}
-                          modelRotX={importDraft.modelRotX}
-                          modelRotY={importDraft.modelRotY}
-                          modelRotZ={importDraft.modelRotZ}
-                          showBase={importDraft.format === 'image' ? false : importDraft.showBase}
-                          baseStyle={importDraft.baseStyle}
-                          finish={importDraft.finish}
-                          color={importDraft.color}
-                          isPropOnly={importDraft.isPropOnly}
-                          label={importDraft.name}
-                          sizePx={104}
-                        />
-
-                        <div className="flex-1 min-w-[260px] space-y-2.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <input
-                                type="text"
-                                value={importDraft.name}
-                                onChange={(e) => updateImportDraft({ name: e.target.value })}
-                                className="px-2 py-1 text-xs font-semibold bg-[#161b24] border border-stone-700 rounded text-stone-100 w-44"
-                              />
-                              <span className="text-xs font-mono-tabular text-sky-300">
-                                {importDraft.format === 'image'
-                                  ? 'TAZO (IMAGEM)'
-                                  : `.${importDraft.format.toUpperCase()}`}
-                              </span>
-
-                              {importDraft.format === 'image' ? (
-                                <select
-                                  value={
-                                    importDraft.isPropOnly
-                                      ? '__PROP__'
-                                      : importDraft.ownerName === '__GM__'
-                                      ? '__GM__'
-                                      : importDraft.ownerName
-                                  }
-                                  onChange={(e) => {
-                                    const v = e.target.value;
-                                    if (v === '__PROP__') {
-                                      updateImportDraft({ isPropOnly: true, ownerName: '__GM__' });
-                                    } else {
-                                      updateImportDraft({ isPropOnly: false, ownerName: v });
-                                    }
-                                  }}
-                                  className="px-2 py-1 text-xs bg-[#161b24] border border-stone-700 rounded text-stone-200"
-                                >
-                                  <option value="">Heroi (Qualquer Jogador)</option>
-                                  <option value="__GM__">Monstro / NPC (So Mestre)</option>
-                                  {(roomState?.users || [])
-                                    .filter((u) => u.role === 'player')
-                                    .map((u) => (
-                                      <option key={u.id} value={u.name}>
-                                        Jogador: {u.name}
-                                      </option>
-                                    ))}
-                                  <option value="__PROP__">Marcador de Cenario (s/ Ficha)</option>
-                                </select>
-                              ) : (
-                                <div className="flex items-center p-0.5 bg-[#0b0e14] border border-stone-700 rounded-lg text-xs">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      updateImportDraft({ isPropOnly: true, showBase: false })
-                                    }
-                                    className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
-                                      importDraft.isPropOnly
-                                        ? 'bg-emerald-600 text-stone-950 font-semibold'
-                                        : 'text-stone-400 hover:text-stone-200'
-                                    }`}
-                                  >
-                                    🧱 Objeto de Cenário
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      updateImportDraft({ isPropOnly: false, showBase: true })
-                                    }
-                                    className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
-                                      !importDraft.isPropOnly
-                                        ? 'bg-sky-600 text-white font-semibold'
-                                        : 'text-stone-400 hover:text-stone-200'
-                                    }`}
-                                  >
-                                    🧙 Personagem
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-
-                            {importDraft.dimInfo ? (
-                              <span className="text-xs font-mono-tabular text-stone-400">
-                                Bruto: {importDraft.dimInfo.rawWidth} × {importDraft.dimInfo.rawHeight} ×{' '}
-                                {importDraft.dimInfo.rawDepth} · {importDraft.dimInfo.unitHint} · Final:{' '}
-                                {importDraft.dimInfo.finalHeight}u
-                              </span>
-                            ) : importDraft.format === 'image' ? (
-                              <span className="text-xs text-stone-400">
-                                Ficha circular com borda metalica 3D na mesa
-                              </span>
-                            ) : null}
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2.5">
-                            <div className="flex items-center gap-1">
-                              <span className="text-xs text-stone-400">Grade:</span>
-                              {FOOTPRINTS.map((fp) => (
-                                <button
-                                  key={fp.value}
-                                  type="button"
-                                  onClick={() => updateImportDraft({ footprint: fp.value })}
-                                  className={`px-2 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
-                                    importDraft.footprint === fp.value
-                                      ? 'bg-amber-600 text-stone-950 border-amber-500 font-semibold'
-                                      : 'bg-[#161b24] text-stone-300 border-stone-700'
-                                  }`}
-                                >
-                                  {fp.label}
-                                </button>
-                              ))}
-                            </div>
-
-                            <label className="flex items-center gap-2 text-xs text-stone-300">
-                              <span>Escala {importDraft.scaleMultiplier.toFixed(2)}x</span>
-                              <input
-                                type="range"
-                                min="0.25"
-                                max="2.5"
-                                step="0.05"
-                                value={importDraft.scaleMultiplier}
-                                onChange={(e) =>
-                                  updateImportDraft({ scaleMultiplier: parseFloat(e.target.value) })
-                                }
-                                className="w-20 accent-amber-500"
-                              />
-                            </label>
-
-                            {importDraft.format !== 'image' && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => updateImportDraft({ fixZUp: !importDraft.fixZUp })}
-                                  className={`px-2 py-1 text-xs rounded border cursor-pointer ${
-                                    importDraft.fixZUp
-                                      ? 'bg-sky-900/60 border-sky-500 text-sky-200'
-                                      : 'bg-[#161b24] border-stone-700 text-stone-400'
-                                  }`}
-                                >
-                                  {importDraft.fixZUp ? 'Z-Up Corrigido' : 'Y-Up'}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateImportDraft({
-                                      modelRotX: (importDraft.modelRotX + 90) % 360,
-                                    })
-                                  }
-                                  title="Girar modelo 90° no eixo X (levantar objeto deitado frente/trás)"
-                                  className={`px-2 py-1 text-xs rounded border cursor-pointer ${
-                                    importDraft.modelRotX !== 0
-                                      ? 'bg-amber-900/50 border-amber-500 text-amber-200'
-                                      : 'bg-[#161b24] border-stone-700 text-stone-300 hover:border-stone-500'
-                                  }`}
-                                >
-                                  ↻ X {importDraft.modelRotX}°
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateImportDraft({
-                                      modelRotY: (importDraft.modelRotY + 90) % 360,
-                                    })
-                                  }
-                                  title="Girar modelo 90° no eixo Y / horizontal (ajustar para qual lado o personagem olha/anda)"
-                                  className={`px-2 py-1 text-xs rounded border cursor-pointer ${
-                                    importDraft.modelRotY !== 0
-                                      ? 'bg-amber-900/50 border-amber-500 text-amber-200'
-                                      : 'bg-[#161b24] border-stone-700 text-stone-300 hover:border-stone-500'
-                                  }`}
-                                >
-                                  ↻ Y {importDraft.modelRotY}°
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateImportDraft({
-                                      modelRotZ: (importDraft.modelRotZ + 90) % 360,
-                                    })
-                                  }
-                                  title="Girar modelo 90° no eixo Z (levantar objeto deitado para o lado)"
-                                  className={`px-2 py-1 text-xs rounded border cursor-pointer ${
-                                    importDraft.modelRotZ !== 0
-                                      ? 'bg-amber-900/50 border-amber-500 text-amber-200'
-                                      : 'bg-[#161b24] border-stone-700 text-stone-300 hover:border-stone-500'
-                                  }`}
-                                >
-                                  ↻ Z {importDraft.modelRotZ}°
-                                </button>
-                              </>
-                            )}
-
-                            {importDraft.format !== 'image' && !importDraft.isPropOnly && (
-                              <select
-                                value={importDraft.baseStyle}
-                                onChange={(e) =>
-                                  updateImportDraft({ baseStyle: e.target.value as BaseStyle })
-                                }
-                                className="px-2 py-1 text-xs bg-[#161b24] border border-stone-700 rounded text-stone-200"
-                              >
-                                {BASE_STYLES.map((b) => (
-                                  <option key={b.id} value={b.id}>
-                                    {b.label}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-
-                            {importDraft.format !== 'image' && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateImportDraft({
-                                    finish: importDraft.finish === 'original' ? 'stone' : 'original',
-                                  })
-                                }
-                                title="Mantém as cores e texturas originais do modelo 3D"
-                                className={`px-2 py-1 text-xs rounded border cursor-pointer ${
-                                  importDraft.finish === 'original'
-                                    ? 'bg-emerald-900/60 border-emerald-500 text-emerald-200 font-medium'
-                                    : 'bg-[#161b24] border-stone-700 text-stone-300 hover:border-stone-500'
-                                }`}
-                              >
-                                {importDraft.finish === 'original'
-                                  ? '✓ Textura Original'
-                                  : 'Manter Textura'}
-                              </button>
-                            )}
-
-                            <select
-                              value={importDraft.finish}
-                              onChange={(e) =>
-                                updateImportDraft({ finish: e.target.value as MiniFinish })
-                              }
-                              className="px-2 py-1 text-xs bg-[#161b24] border border-stone-700 rounded text-stone-200"
-                            >
-                              {FINISHES.map((f) => (
-                                <option key={f.id} value={f.id}>
-                                  {importDraft.format === 'image' ? 'Borda' : 'Material'}: {f.label}
-                                </option>
-                              ))}
-                            </select>
-
-                            {importDraft.format === 'image' && (
-                              <div className="flex items-center gap-1">
-                                {MINI_COLORS.map((c) => (
-                                  <button
-                                    key={c}
-                                    type="button"
-                                    onClick={() => updateImportDraft({ color: c })}
-                                    aria-label={`Cor ${c}`}
-                                    className={`w-4 h-4 rounded-full border cursor-pointer ${
-                                      importDraft.color === c
-                                        ? 'border-white scale-110'
-                                        : 'border-transparent opacity-70'
-                                    }`}
-                                    style={{ backgroundColor: c }}
-                                  />
-                                ))}
-                              </div>
-                            )}
-
-                            <div className="flex items-center gap-1.5 ml-auto">
-                              <button
-                                type="button"
-                                onClick={clearImportDraft}
-                                className="px-2.5 py-1.5 text-xs text-stone-300 hover:text-white cursor-pointer"
-                              >
-                                Cancelar
-                              </button>
-                              {selectedMini && (
-                                <button
-                                  type="button"
-                                  disabled={uploading}
-                                  onClick={() => handleConfirmImport(true)}
-                                  className="px-3 py-1.5 text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-stone-950 rounded-lg cursor-pointer"
-                                >
-                                  {uploading ? 'Enviando...' : `Aplicar em "${selectedMini.name}"`}
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                disabled={uploading}
-                                onClick={() => handleConfirmImport(false)}
-                                className="px-3.5 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-stone-950 rounded-lg cursor-pointer"
-                              >
-                                {uploading ? 'Enviando...' : 'Colocar na Mesa'}
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    )}
+                    {/* O modal 3D de ajuste/importação abre automaticamente em tela cheia quando importDraft está ativo */}
                   </div>
                 )}
 
@@ -6257,6 +5967,528 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 className="rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-bold text-stone-950 hover:bg-amber-400 cursor-pointer"
               >
                 Entendi
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {importDraft && (
+        <div
+          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={clearImportDraft}
+        >
+          <div
+            className="w-[95vw] max-w-5xl max-h-[92vh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="shrink-0 flex items-center justify-between border-b border-stone-800 px-5 py-3">
+              <div>
+                <h2 className="text-sm font-bold text-amber-200 flex items-center gap-2">
+                  <span>Importar e Alinhar Modelo 3D</span>
+                  <span className="rounded bg-sky-950/80 border border-sky-500/40 px-1.5 py-0.5 text-[10px] font-mono-tabular text-sky-300">
+                    {importDraft.format === 'image'
+                      ? 'TAZO (IMAGEM)'
+                      : `.${importDraft.format.toUpperCase()}`}
+                  </span>
+                </h2>
+                <p className="text-[11px] text-stone-400 mt-0.5">
+                  Confira a frente do modelo, ajuste a posição de pé, descreva para a IA e configure a colisão antes de colocar na mesa.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={clearImportDraft}
+                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                aria-label="Fechar modal de importação"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Body: 3D Preview Left + Form Right */}
+            <div className="flex-1 min-h-0 overflow-y-auto grid grid-cols-1 md:grid-cols-[340px_1fr] gap-5 p-5">
+              {/* Left Column: 3D Preview + Orientation Quick Controls */}
+              <div className="flex flex-col items-center gap-3">
+                <ModelPreview3D
+                  format={importDraft.format}
+                  assetId={importDraft.preUploadedAssetId}
+                  rawObject={importDraft.rawObject as THREE.Object3D | null}
+                  imagePreviewUrl={importDraft.previewUrl}
+                  footprint={importDraft.footprint}
+                  scaleMultiplier={importDraft.scaleMultiplier}
+                  fixZUp={importDraft.fixZUp}
+                  modelRotX={importDraft.modelRotX}
+                  modelRotY={importDraft.modelRotY}
+                  modelRotZ={importDraft.modelRotZ}
+                  showBase={importDraft.format === 'image' ? false : importDraft.showBase}
+                  baseStyle={importDraft.baseStyle}
+                  finish={importDraft.finish}
+                  color={importDraft.color}
+                  isPropOnly={importDraft.isPropOnly}
+                  showFrontIndicator={importDraft.format !== 'image'}
+                  autoRotate={false}
+                  showCollision={importDraft.collision}
+                  collisionWidth={importDraft.collisionWidth}
+                  collisionDepth={importDraft.collisionDepth}
+                  label={importDraft.name}
+                  sizePx={290}
+                />
+
+                {importDraft.format !== 'image' && (
+                  <div className="w-full space-y-2.5 rounded-xl border border-stone-800 bg-[#0b0e14] p-3">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-emerald-300">
+                        1. Frente do modelo (seta verde)
+                      </span>
+                      <span className="font-mono-tabular text-stone-400">
+                        Y: {importDraft.modelRotY}°
+                      </span>
+                    </div>
+                    <p className="text-[10px] leading-relaxed text-stone-400">
+                      Arraste o 3D acima para inspecionar. O rosto/frente deve apontar para a seta <strong className="text-emerald-300">FRENTE</strong>.
+                    </p>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {[0, 90, 180, 270].map((deg) => (
+                        <button
+                          key={deg}
+                          type="button"
+                          onClick={() => updateImportDraft({ modelRotY: deg })}
+                          className={`py-1 text-xs font-mono-tabular rounded-lg border cursor-pointer transition-colors ${
+                            importDraft.modelRotY === deg
+                              ? 'bg-emerald-600 text-stone-950 border-emerald-400 font-bold'
+                              : 'bg-[#161b24] text-stone-300 border-stone-700 hover:border-stone-500'
+                          }`}
+                        >
+                          {deg}°
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="pt-1 border-t border-stone-800/80 space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-amber-200">
+                          2. Posição de pé (se veio deitado)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateImportDraft({
+                              fixZUp: false,
+                              modelRotX: 0,
+                              modelRotY: 0,
+                              modelRotZ: 0,
+                            })
+                          }
+                          className="text-[10px] text-stone-400 hover:text-white underline cursor-pointer"
+                        >
+                          Resetar
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => updateImportDraft({ fixZUp: !importDraft.fixZUp })}
+                          className={`px-2 py-1.5 text-[11px] rounded-lg border cursor-pointer ${
+                            importDraft.fixZUp
+                              ? 'bg-sky-900/60 border-sky-500 text-sky-200 font-semibold'
+                              : 'bg-[#161b24] border-stone-700 text-stone-300 hover:border-stone-500'
+                          }`}
+                        >
+                          {importDraft.fixZUp ? 'Z-Up ✓' : 'Y-Up'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateImportDraft({
+                              modelRotX: (importDraft.modelRotX + 90) % 360,
+                            })
+                          }
+                          title="Inclinar 90° no eixo X (frente/trás)"
+                          className={`px-2 py-1.5 text-[11px] font-mono-tabular rounded-lg border cursor-pointer ${
+                            importDraft.modelRotX !== 0
+                              ? 'bg-amber-900/50 border-amber-500 text-amber-200 font-semibold'
+                              : 'bg-[#161b24] border-stone-700 text-stone-300 hover:border-stone-500'
+                          }`}
+                        >
+                          ↻ X {importDraft.modelRotX}°
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateImportDraft({
+                              modelRotZ: (importDraft.modelRotZ + 90) % 360,
+                            })
+                          }
+                          title="Inclinar 90° no eixo Z (lateral)"
+                          className={`px-2 py-1.5 text-[11px] font-mono-tabular rounded-lg border cursor-pointer ${
+                            importDraft.modelRotZ !== 0
+                              ? 'bg-amber-900/50 border-amber-500 text-amber-200 font-semibold'
+                              : 'bg-[#161b24] border-stone-700 text-stone-300 hover:border-stone-500'
+                          }`}
+                        >
+                          ↻ Z {importDraft.modelRotZ}°
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {importDraft.dimInfo && (
+                  <p className="text-[10px] font-mono-tabular text-stone-400 text-center">
+                    Bruto: {importDraft.dimInfo.rawWidth}×{importDraft.dimInfo.rawHeight}×
+                    {importDraft.dimInfo.rawDepth} · Final: {importDraft.dimInfo.finalHeight}u
+                  </p>
+                )}
+              </div>
+
+              {/* Right Column: Name, Type, AI Description, Collision, Scale & Visual */}
+              <div className="space-y-4">
+                {/* Type Selector */}
+                <div className="space-y-1.5">
+                  <span className="text-xs font-semibold text-stone-300">Tipo na Mesa</span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateImportDraft({
+                          isPropOnly: false,
+                          ownerName: importDraft.ownerName === '__GM__' ? '' : importDraft.ownerName,
+                          showBase: importDraft.format !== 'image',
+                        })
+                      }
+                      className={`px-2.5 py-2 text-xs rounded-xl border cursor-pointer transition-colors ${
+                        !importDraft.isPropOnly && importDraft.ownerName !== '__GM__'
+                          ? 'bg-sky-600 text-white border-sky-400 font-semibold'
+                          : 'bg-[#161b24] text-stone-300 border-stone-700 hover:border-stone-500'
+                      }`}
+                    >
+                      🧙 Personagem
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateImportDraft({
+                          isPropOnly: false,
+                          ownerName: '__GM__',
+                          showBase: importDraft.format !== 'image',
+                        })
+                      }
+                      className={`px-2.5 py-2 text-xs rounded-xl border cursor-pointer transition-colors ${
+                        !importDraft.isPropOnly && importDraft.ownerName === '__GM__'
+                          ? 'bg-rose-600 text-white border-rose-400 font-semibold'
+                          : 'bg-[#161b24] text-stone-300 border-stone-700 hover:border-stone-500'
+                      }`}
+                    >
+                      👹 Monstro / NPC
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateImportDraft({
+                          isPropOnly: true,
+                          ownerName: '__GM__',
+                          showBase: false,
+                        })
+                      }
+                      className={`px-2.5 py-2 text-xs rounded-xl border cursor-pointer transition-colors ${
+                        importDraft.isPropOnly
+                          ? 'bg-emerald-600 text-stone-950 border-emerald-400 font-semibold'
+                          : 'bg-[#161b24] text-stone-300 border-stone-700 hover:border-stone-500'
+                      }`}
+                    >
+                      🧱 Cenário / Objeto
+                    </button>
+                  </div>
+                </div>
+
+                {/* Name & Owner */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block space-y-1">
+                    <span className="text-xs font-semibold text-stone-300">
+                      Nome do {importDraft.isPropOnly ? 'Objeto / Cenário' : 'Personagem'}
+                    </span>
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={importDraft.name}
+                      onChange={(e) => updateImportDraft({ name: e.target.value })}
+                      placeholder="Ex.: Mesa de Taverna, Cavaleiro..."
+                      className="w-full px-3 py-2 text-xs font-medium bg-[#0b0e14] border border-stone-700 rounded-lg text-stone-100 focus:border-amber-400 focus:outline-none"
+                    />
+                  </label>
+
+                  {!importDraft.isPropOnly && (
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-stone-300">Controle / Dono</span>
+                      <select
+                        value={importDraft.ownerName}
+                        onChange={(e) => updateImportDraft({ ownerName: e.target.value })}
+                        className="w-full px-3 py-2 text-xs bg-[#0b0e14] border border-stone-700 rounded-lg text-stone-200"
+                      >
+                        <option value="">Qualquer Jogador</option>
+                        <option value="__GM__">Somente Mestre (Monstro / NPC)</option>
+                        {(roomState?.users || [])
+                          .filter((u) => u.role === 'player')
+                          .map((u) => (
+                            <option key={u.id} value={u.name}>
+                              Jogador: {u.name}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+
+                {/* AI Description */}
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-amber-200">
+                    Descrição para o Assistente de IA
+                  </span>
+                  <textarea
+                    rows={2}
+                    maxLength={240}
+                    value={importDraft.aiDescription}
+                    onChange={(e) => updateImportDraft({ aiDescription: e.target.value })}
+                    placeholder={
+                      importDraft.isPropOnly
+                        ? 'Ex.: Casa medieval de pedra com porta na frente, mesa grande de madeira, árvore alta...'
+                        : 'Ex.: Guerreiro humano com espada longa e escudo, arqueira elfa com capa verde...'
+                    }
+                    className="w-full px-3 py-2 text-xs bg-[#0b0e14] border border-stone-700 rounded-lg text-stone-100 placeholder:text-stone-500 focus:border-amber-400 focus:outline-none resize-none"
+                  />
+                  <span className="block text-[10px] text-stone-400">
+                    A IA usa esse nome e descrição para entender o objeto/personagem e posicionar ou duplicar corretamente no mapa.
+                  </span>
+                </label>
+
+                {/* Collision Configuration */}
+                <div className="rounded-xl border border-stone-800 bg-[#0b0e14] p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-rose-300">Colisão (Bloqueio de Movimento)</p>
+                      <p className="text-[10px] text-stone-400">
+                        Quando ativa, impede que personagens atravessem a área destacada em vermelho no 3D.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateImportDraft({
+                          collision: !importDraft.collision,
+                          collisionWidth: importDraft.collisionWidth || importDraft.footprint,
+                          collisionDepth: importDraft.collisionDepth || importDraft.footprint,
+                        })
+                      }
+                      aria-pressed={importDraft.collision}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer shrink-0 transition-colors ${
+                        importDraft.collision
+                          ? 'bg-rose-600 text-white border-rose-400'
+                          : 'bg-[#161b24] text-stone-300 border-stone-700 hover:border-stone-500'
+                      }`}
+                    >
+                      {importDraft.collision ? '✓ Colisão Ativa' : 'Sem Colisão'}
+                    </button>
+                  </div>
+
+                  {importDraft.collision && (
+                    <div className="grid grid-cols-2 gap-3 pt-1 border-t border-stone-800/80">
+                      <label className="space-y-1 text-[11px] text-stone-300">
+                        <div className="flex justify-between">
+                          <span>Largura (X)</span>
+                          <span className="font-mono-tabular text-rose-300">
+                            {importDraft.collisionWidth.toFixed(1)} casas
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.5"
+                          max="4"
+                          step="0.5"
+                          value={importDraft.collisionWidth}
+                          onChange={(e) =>
+                            updateImportDraft({ collisionWidth: parseFloat(e.target.value) })
+                          }
+                          className="w-full accent-rose-500"
+                        />
+                      </label>
+                      <label className="space-y-1 text-[11px] text-stone-300">
+                        <div className="flex justify-between">
+                          <span>Profundidade (Z)</span>
+                          <span className="font-mono-tabular text-rose-300">
+                            {importDraft.collisionDepth.toFixed(1)} casas
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.5"
+                          max="4"
+                          step="0.5"
+                          value={importDraft.collisionDepth}
+                          onChange={(e) =>
+                            updateImportDraft({ collisionDepth: parseFloat(e.target.value) })
+                          }
+                          className="w-full accent-rose-500"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+
+                {/* Grid Size, Scale & Material */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <span className="text-xs font-semibold text-stone-300">Tamanho na Grade</span>
+                    <div className="flex flex-wrap gap-1">
+                      {FOOTPRINTS.map((fp) => (
+                        <button
+                          key={fp.value}
+                          type="button"
+                          onClick={() =>
+                            updateImportDraft({
+                              footprint: fp.value,
+                              collisionWidth: fp.value,
+                              collisionDepth: fp.value,
+                            })
+                          }
+                          className={`px-2 py-1 text-xs font-mono-tabular rounded-lg border cursor-pointer ${
+                            importDraft.footprint === fp.value
+                              ? 'bg-amber-600 text-stone-950 border-amber-500 font-semibold'
+                              : 'bg-[#161b24] text-stone-300 border-stone-700'
+                          }`}
+                        >
+                          {fp.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="space-y-1 text-xs text-stone-300">
+                    <div className="flex justify-between">
+                      <span className="font-semibold">Escala Visual</span>
+                      <span className="font-mono-tabular text-amber-300">
+                        {importDraft.scaleMultiplier.toFixed(2)}x
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.25"
+                      max="2.5"
+                      step="0.05"
+                      value={importDraft.scaleMultiplier}
+                      onChange={(e) =>
+                        updateImportDraft({ scaleMultiplier: parseFloat(e.target.value) })
+                      }
+                      className="w-full accent-amber-500 mt-1"
+                    />
+                  </label>
+                </div>
+
+                {/* Visual Finish / Base / Color */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {importDraft.format !== 'image' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateImportDraft({
+                          finish: importDraft.finish === 'original' ? 'stone' : 'original',
+                        })
+                      }
+                      className={`px-2.5 py-1.5 text-xs rounded-lg border cursor-pointer ${
+                        importDraft.finish === 'original'
+                          ? 'bg-emerald-900/60 border-emerald-500 text-emerald-200 font-medium'
+                          : 'bg-[#161b24] border-stone-700 text-stone-300'
+                      }`}
+                    >
+                      {importDraft.finish === 'original' ? '✓ Textura Original' : 'Manter Textura'}
+                    </button>
+                  )}
+
+                  <select
+                    value={importDraft.finish}
+                    onChange={(e) =>
+                      updateImportDraft({ finish: e.target.value as MiniFinish })
+                    }
+                    className="px-2.5 py-1.5 text-xs bg-[#0b0e14] border border-stone-700 rounded-lg text-stone-200"
+                  >
+                    {FINISHES.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {importDraft.format === 'image' ? 'Borda' : 'Material'}: {f.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  {importDraft.format !== 'image' && !importDraft.isPropOnly && (
+                    <select
+                      value={importDraft.baseStyle}
+                      onChange={(e) =>
+                        updateImportDraft({ baseStyle: e.target.value as BaseStyle })
+                      }
+                      className="px-2.5 py-1.5 text-xs bg-[#0b0e14] border border-stone-700 rounded-lg text-stone-200"
+                    >
+                      {BASE_STYLES.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          Base: {b.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {importDraft.format === 'image' && (
+                    <div className="flex items-center gap-1">
+                      {MINI_COLORS.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => updateImportDraft({ color: c })}
+                          aria-label={`Cor ${c}`}
+                          className={`w-4 h-4 rounded-full border cursor-pointer ${
+                            importDraft.color === c
+                              ? 'border-white scale-110'
+                              : 'border-transparent opacity-70'
+                          }`}
+                          style={{ backgroundColor: c }}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {importError && (
+                  <div className="text-xs text-rose-300 bg-rose-950/60 border border-rose-500/40 rounded-lg px-3 py-2">
+                    {importError}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Footer Actions */}
+            <div className="shrink-0 flex flex-wrap items-center justify-end gap-2.5 border-t border-stone-800 px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+              <button
+                type="button"
+                onClick={clearImportDraft}
+                className="px-3.5 py-2 text-xs font-medium text-stone-300 hover:text-white cursor-pointer"
+              >
+                Cancelar
+              </button>
+              {selectedMini && (
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => handleConfirmImport(true)}
+                  className="px-3.5 py-2 text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-stone-950 rounded-lg cursor-pointer"
+                >
+                  {uploading ? 'Salvando...' : `Aplicar em "${selectedMini.name}"`}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => handleConfirmImport(false)}
+                className="px-4 py-2 text-xs font-bold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-stone-950 rounded-lg cursor-pointer shadow-sm"
+              >
+                {uploading ? 'Salvando...' : 'Salvar e Colocar na Mesa'}
               </button>
             </div>
           </div>

@@ -1409,7 +1409,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       for (const mini of Object.values(state.miniatures || {})) {
-        if (!mini.isPropOnly || !hasMiniCollision(mini)) continue;
+        if (!hasMiniCollision(mini)) continue;
         const overlayKey = `mini:${mini.id}`;
         seen.add(overlayKey);
         const overlay = getOverlay(overlayKey, mini.x, mini.z);

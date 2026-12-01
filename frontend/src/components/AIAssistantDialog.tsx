@@ -139,8 +139,10 @@ function buildRoomContext(
     .map((mini) => ({
       id: mini.id,
       name: mini.name,
+      description: mini.aiDescription || undefined,
       ownerName: mini.ownerName || undefined,
       type: mini.isPropOnly ? 'scenery' : mini.sheet?.isMonster ? 'monster' : 'character',
+      collision: mini.collision ? true : undefined,
       x: mini.x,
       z: mini.z,
       footprint: mini.footprint,
@@ -202,10 +204,12 @@ function buildRoomContext(
     .slice(0, 120)
     .map((mini) => ({
       name: mini.name,
+      description: mini.aiDescription || undefined,
       asset: (mini.assetId || '').replace(/^cat:/, '') || mini.name,
       x: mini.x,
       z: mini.z,
       size: mini.footprint,
+      collision: mini.collision ? true : undefined,
     }));
 
   return {

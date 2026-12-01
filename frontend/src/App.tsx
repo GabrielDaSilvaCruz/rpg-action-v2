@@ -133,8 +133,7 @@ function canMiniOccupy(
         Object.values(state.miniatures).some(
           (obstacle) =>
             obstacle.id !== mini.id &&
-            obstacle.isPropOnly &&
-            hasMiniCollision(obstacle) &&
+            (hasMiniCollision(obstacle) || (!obstacle.isPropOnly && hasMiniCollision(mini))) &&
             miniCoversCell(obstacle, cellX, cellZ)
         )
       ) {
