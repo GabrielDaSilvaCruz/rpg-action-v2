@@ -242,6 +242,18 @@ const TERRAINS: { id: TerrainKind; label: string; swatch: string }[] = [
   { id: 'lava', label: 'Lava', swatch: '#dc4b13' },
 ];
 
+const SCENE_ENVIRONMENTS: { id: SceneEnvironment; label: string; title: string; description: string }[] = [
+  { id: 'starry', label: '🌌 Estrelado', title: 'Noite Estrelada', description: 'Lua, estrelas distantes e nuvens em movimento.' },
+  { id: 'sunny', label: '☀️ Ensolarado', title: 'Ensolarado', description: 'Céu azul claro com nuvens iluminadas.' },
+  { id: 'sunset', label: '🌅 Pôr do Sol', title: 'Pôr do Sol', description: 'Entardecer dourado e atmosfera quente.' },
+  { id: 'sinister', label: '🕯️ Sinistro', title: 'Sinistro', description: 'Céu rubro e iluminação ameaçadora.' },
+  { id: 'fog', label: '🌫️ Névoa', title: 'Névoa Densa', description: 'Visibilidade curta e clima no estilo Silent Hill.' },
+  { id: 'snow', label: '❄️ Neve', title: 'Nevasca', description: 'Inverno encoberto, frio e neve forte.' },
+  { id: 'interior-wood', label: '🏠 Casa / Taverna', title: 'Casa / Taverna', description: 'Interior modular com blocos de madeira.' },
+  { id: 'interior-mansion', label: '🖼️ Mansão', title: 'Mansão', description: 'Interior escuro com materiais nobres.' },
+  { id: 'interior-castle', label: '🏰 Castelo', title: 'Castelo', description: 'Interior medieval construído em pedra.' },
+];
+
 const FOOTPRINTS: { value: FootprintSize; label: string }[] = [
   { value: 0.5, label: '0.5x' },
   { value: 1, label: '1x1' },
@@ -413,6 +425,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 }) => {
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [showAddMapModal, setShowAddMapModal] = useState(false);
+  const [showMapSelectorModal, setShowMapSelectorModal] = useState(false);
+  const [showEnvironmentModal, setShowEnvironmentModal] = useState(false);
   const [newMapName, setNewMapName] = useState('');
   const [newMapTemplate, setNewMapTemplate] = useState<string>('tavern');
   const [boardCols, setBoardCols] = useState(String(roomState?.cols || 16));
@@ -1650,88 +1664,32 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
           {/* Multi-Map Scene Selector Bar - Diretamente abaixo com o mesmo design do logo */}
           <div className="pointer-events-auto flex items-center gap-1.5 px-2.5 py-1 bg-[#12161e]/95 border border-stone-700/60 rounded-xl shadow-lg text-xs overflow-x-auto max-w-full">
-            <div className="flex items-center gap-1.5 pr-1.5 border-r border-stone-800 text-xs font-semibold text-amber-400 shrink-0">
-              <Map className="w-3.5 h-3.5 text-amber-400" />
-              <span className="hidden sm:inline">Mapas:</span>
-            </div>
-
-            {/* Scene Tabs */}
-            <div className="flex items-center gap-1 overflow-x-auto scrollbar-none py-0.5">
-              {scenes &&
-                Object.values(scenes).map((scene) => {
-                  const isCurrentView = (activeSceneId || 'scene-default') === scene.id;
-                  const sceneUsers = (roomState?.users || []).filter((u) => {
-                    if (u.currentSceneId === scene.id) return true;
-                    const userMini = Object.values(allMiniatures || roomState?.miniatures || {}).find(
-                      (m) =>
-                        (m.sceneId || 'scene-default') === scene.id &&
-                        m.ownerName &&
-                        m.ownerName.toLowerCase() === u.name.toLowerCase()
-                    );
-                    return Boolean(userMini);
-                  });
-
-                  if (role === 'player') {
-                    if (!isCurrentView) return null;
-                    return (
-                      <div
-                        key={scene.id}
-                        className="flex items-center gap-1.5 px-2 py-0.5 text-xs bg-amber-500/20 border border-amber-500/60 rounded-md text-amber-300 font-semibold"
-                      >
-                        <MapPin className="w-3 h-3 text-amber-400" />
-                        <span>{scene.name}</span>
-                      </div>
-                    );
-                  }
-
-                  return (
-                    <div
-                      key={scene.id}
-                      className={`flex items-center gap-1 px-2 py-0.5 text-xs rounded-md border transition-all cursor-pointer shrink-0 ${
-                        isCurrentView
-                          ? 'bg-amber-600 text-stone-950 font-bold border-amber-500 shadow-sm'
-                          : 'bg-[#1b212d] border-stone-700/70 text-stone-300 hover:text-stone-100 hover:bg-[#242c3b]'
-                      }`}
-                      onClick={() => onSelectScene?.(scene.id)}
-                      title={`Alternar visão do Mestre para "${scene.name}"`}
-                    >
-                      <span>{scene.name}</span>
-                      {sceneUsers.length > 0 && (
-                        <span
-                          className={`flex items-center gap-0.5 text-[10px] px-1 py-0.2 rounded-full font-mono ${
-                            isCurrentView
-                              ? 'bg-stone-950 text-amber-300'
-                              : 'bg-stone-900 text-sky-300 border border-stone-700'
-                          }`}
-                          title={`Jogadores aqui: ${sceneUsers.map((u) => u.name).join(', ')}`}
-                        >
-                          <Users className="w-2.5 h-2.5" />
-                          <span>{sceneUsers.length}</span>
-                        </span>
-                      )}
-                      {Object.keys(scenes).length > 1 && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (confirm(`Deseja realmente remover o mapa "${scene.name}" da mesa?`)) {
-                              onDeleteScene?.(scene.id);
-                            }
-                          }}
-                          title="Excluir este mapa da mesa"
-                          className={`ml-0.5 p-0.5 transition-colors cursor-pointer rounded ${
-                            isCurrentView
-                              ? 'text-stone-950 hover:text-rose-950'
-                              : 'text-stone-500 hover:text-rose-400'
-                          }`}
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-            </div>
+            {(() => {
+              const currentScene = Object.values(scenes || {}).find(
+                (scene) => scene.id === (activeSceneId || 'scene-default')
+              ) || Object.values(scenes || {})[0];
+              return (
+                <button
+                  type="button"
+                  onClick={() => role === 'gm' && setShowMapSelectorModal(true)}
+                  title={role === 'gm' ? 'Abrir seletor de mapas' : 'Mapa atual'}
+                  className={`flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1 font-semibold transition-colors ${
+                    role === 'gm'
+                      ? 'cursor-pointer border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                      : 'border-stone-700 bg-[#1b212d] text-stone-300'
+                  }`}
+                >
+                  <Map className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  <span className="truncate">{currentScene?.name || 'Mapa atual'}</span>
+                  {role === 'gm' && <ChevronDown className="h-3.5 w-3.5 shrink-0" />}
+                  {scenes && Object.keys(scenes).length > 1 && (
+                    <span className="rounded-full bg-stone-950/80 px-1.5 py-0.5 text-[10px] font-mono text-stone-300">
+                      {Object.keys(scenes).length}
+                    </span>
+                  )}
+                </button>
+              );
+            })()}
 
             {/* GM Map Actions: Add New Map & Gather All Players */}
             {role === 'gm' && (
@@ -2745,12 +2703,15 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       </span>
                       {(
                         [
-                          { id: 'starry', label: '🌌 Estrelado', title: 'Noite estrelada com luar suave' },
-                          { id: 'sunny', label: '☀️ Ensolarado', title: 'Céu azul com sol brilhante' },
-                          { id: 'sunset', label: '🌅 Pôr do Sol', title: 'Entardecer quente alaranjado' },
-                          { id: 'sinister', label: '🕯️ Sinistro', title: 'Lua de sangue, névoa roxa e esporos sombrios' },
-                          { id: 'fog', label: '🌫️ Névoa', title: 'Neblina densa e luz difusa' },
-                          { id: 'snow', label: '❄️ Neve', title: 'Nevasca com flocos caindo no tabuleiro' },
+                          { id: 'starry', label: '🌌 Estrelado', title: 'Noite gótica com lua cheia e nuvens dramáticas' },
+                          { id: 'sunny', label: '☀️ Ensolarado', title: 'Céu azul com nuvens iluminadas pelo sol' },
+                          { id: 'sunset', label: '🌅 Pôr do Sol', title: 'Entardecer dourado com nuvens e raios de sol' },
+                          { id: 'sinister', label: '🕯️ Sinistro', title: 'Tempestade rubro-alaranjada e esporos sombrios' },
+                          { id: 'fog', label: '🌫️ Névoa', title: 'Neblina densa e nuvens baixas' },
+                          { id: 'snow', label: '❄️ Neve', title: 'Céu invernal nublado com neve caindo' },
+                          { id: 'interior-wood', label: '🏠 Casa / Taverna', title: 'Interior pré-renderizado de madeira com quadros, janelas e vigas' },
+                          { id: 'interior-mansion', label: '🖼️ Mansão', title: 'Interior gótico estilo Resident Evil com papel de parede, retratos e estantes' },
+                          { id: 'interior-castle', label: '🏰 Castelo', title: 'Interior de salão de pedra medieval com vitrais, estandartes e tochas' },
                         ] as { id: SceneEnvironment; label: string; title: string }[]
                       ).map((env) => {
                         const isActiveEnv = (roomState?.environment || 'starry') === env.id;

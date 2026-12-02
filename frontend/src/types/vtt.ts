@@ -298,7 +298,10 @@ export type SceneEnvironment =
   | 'sunset'
   | 'sinister'
   | 'fog'
-  | 'snow';
+  | 'snow'
+  | 'interior-wood'
+  | 'interior-mansion'
+  | 'interior-castle';
 
 export interface RoomScene {
   id: string; // ex: 'scene-tavern', 'scene-crypt', 'scene-arena'

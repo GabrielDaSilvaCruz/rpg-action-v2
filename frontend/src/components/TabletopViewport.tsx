@@ -43,6 +43,12 @@ import {
   normalizeAndDimensionModel,
 } from '../engine/modelNormalizer';
 import { createTazoTokenGroup } from '../engine/tazoTokenBuilder';
+import {
+  getInteriorRoomMaterials,
+  getOutdoorCloudTexture,
+  getOutdoorSkyTexture,
+  isInteriorEnvironment,
+} from '../engine/skyEnvironments';
 import { audioSynth } from '../engine/audioSynth';
 import {
   getMiniCollisionDimensions,
@@ -624,38 +630,171 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     rimLight.position.set(-10, 11, -12);
     scene.add(rimLight);
 
-    // ── Sky, Stars, Sun/Moon & Weather Particles (per-scene atmosphere) ──
+    // ── Sky Dome, Pre-Rendered Interiors, Stars & Weather Particles ──
     const atmosphereGroup = new THREE.Group();
     scene.add(atmosphereGroup);
 
-    // 1. Starfield dome (650 stars)
-    const starCount = 650;
-    const starPositions = new Float32Array(starCount * 3);
-    for (let i = 0; i < starCount; i++) {
-      const theta = Math.random() * Math.PI * 2;
-      const phi = Math.acos(0.12 + Math.random() * 0.88); // upper hemisphere
-      const r = 60 + Math.random() * 24;
-      starPositions[i * 3] = initialCenterX + r * Math.sin(phi) * Math.cos(theta);
-      starPositions[i * 3 + 1] = Math.max(4, r * Math.cos(phi));
-      starPositions[i * 3 + 2] = initialCenterZ + r * Math.sin(phi) * Math.sin(theta);
-    }
-    const starsGeo = new THREE.BufferGeometry();
-    starsGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
-    const starsMat = new THREE.PointsMaterial({
-      color: 0xe2e8f0,
-      size: 0.42,
-      transparent: true,
-      opacity: 0.9,
+    // 0. Lightweight procedural outdoor sky dome (clouds + sun/moon + horizon)
+    const skyDomeGeo = new THREE.SphereGeometry(92, 32, 20);
+    const skyDomeMat = new THREE.MeshBasicMaterial({
+      side: THREE.BackSide,
       fog: false,
       depthWrite: false,
     });
+    const skyDomeMesh = new THREE.Mesh(skyDomeGeo, skyDomeMat);
+    skyDomeMesh.position.set(initialCenterX, 0, initialCenterZ);
+    atmosphereGroup.add(skyDomeMesh);
+
+    // Independent transparent cloud dome. It sits closer than the celestial
+    // bodies, allowing clouds to naturally cross in front of the Sun and Moon.
+    const cloudDomeGeo = new THREE.SphereGeometry(52, 40, 24);
+    const cloudDomeMat = new THREE.MeshBasicMaterial({
+      side: THREE.BackSide,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      fog: false,
+    });
+    const cloudDomeMesh = new THREE.Mesh(cloudDomeGeo, cloudDomeMat);
+    cloudDomeMesh.position.set(initialCenterX, 0, initialCenterZ);
+    cloudDomeMesh.renderOrder = 2;
+    atmosphereGroup.add(cloudDomeMesh);
+
+    // 0b. Simple modular block room (wood for house/tavern, masonry for the others)
+    const interiorBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const interiorRoomMesh = new THREE.Mesh(
+      interiorBoxGeo,
+      getInteriorRoomMaterials('interior-wood')
+    );
+    interiorRoomMesh.visible = false;
+    atmosphereGroup.add(interiorRoomMesh);
+
+    // 1. Distant shader starfield: fixed pixel-size points never stretch at the pole.
+    const starCount = 3600;
+    const starPositions = new Float32Array(starCount * 3);
+    const starColors = new Float32Array(starCount * 3);
+    const starPhases = new Float32Array(starCount);
+    const starBrightness = new Float32Array(starCount);
+    for (let i = 0; i < starCount; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const bandNoise = (Math.random() + Math.random() + Math.random() - 1.5) * 0.13;
+      const yNorm = i < 2200
+        ? 0.08 + Math.random() * 0.88
+        : THREE.MathUtils.clamp(0.48 + Math.sin(theta + 0.55) * 0.18 + bandNoise, 0.08, 0.96);
+      const horizontal = Math.sqrt(Math.max(0, 1 - yNorm * yNorm));
+      const radius = 88 + Math.random() * 1.5;
+      starPositions[i * 3] = radius * horizontal * Math.cos(theta);
+      starPositions[i * 3 + 1] = radius * yNorm;
+      starPositions[i * 3 + 2] = radius * horizontal * Math.sin(theta);
+
+      const tint = Math.random();
+      const color = tint < 0.06
+        ? [1, 0.88, 0.65]
+        : tint < 0.38
+        ? [0.7, 0.84, 1]
+        : [0.96, 0.98, 1];
+      starColors.set(color, i * 3);
+      starPhases[i] = Math.random() * Math.PI * 2;
+      starBrightness[i] = 0.58 + Math.pow(Math.random(), 2.2) * 0.42;
+    }
+    const starsGeo = new THREE.BufferGeometry();
+    starsGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+    starsGeo.setAttribute('color', new THREE.BufferAttribute(starColors, 3));
+    starsGeo.setAttribute('phase', new THREE.BufferAttribute(starPhases, 1));
+    starsGeo.setAttribute('brightness', new THREE.BufferAttribute(starBrightness, 1));
+    const starsMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 } },
+      vertexShader: `
+        attribute vec3 color;
+        attribute float phase;
+        attribute float brightness;
+        uniform float uTime;
+        varying vec3 vColor;
+        varying float vAlpha;
+        void main() {
+          float twinkle = 0.82 + 0.18 * sin(uTime * (1.15 + brightness) + phase);
+          vColor = color;
+          vAlpha = brightness * twinkle;
+          gl_PointSize = mix(0.7, 1.35, brightness) * (0.9 + twinkle * 0.1);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vColor;
+        varying float vAlpha;
+        void main() {
+          float d = length(gl_PointCoord - vec2(0.5));
+          float core = 1.0 - smoothstep(0.08, 0.5, d);
+          if (core <= 0.01) discard;
+          gl_FragColor = vec4(vColor * (1.0 + vAlpha * 0.38), core * vAlpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      toneMapped: false,
+    });
     const starsPoints = new THREE.Points(starsGeo, starsMat);
+    starsPoints.position.set(initialCenterX, 0, initialCenterZ);
+    starsPoints.visible = false;
     atmosphereGroup.add(starsPoints);
 
-    // 2. Celestial body (Sun / Moon / Blood Moon) + soft radial halo
-    const celestialGeo = new THREE.SphereGeometry(3.2, 24, 24);
-    const celestialMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, fog: false });
-    const celestialMesh = new THREE.Mesh(celestialGeo, celestialMat);
+    // 2. Detailed Sun / Moon discs + soft radial halo
+    const createBodyTexture = (kind: 'sun' | 'moon') => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 192;
+      canvas.height = 192;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        const radial = ctx.createRadialGradient(82, 72, 5, 96, 96, 82);
+        if (kind === 'sun') {
+          radial.addColorStop(0, 'rgba(255,255,244,1)');
+          radial.addColorStop(0.58, 'rgba(255,232,142,1)');
+          radial.addColorStop(0.86, 'rgba(255,177,62,0.96)');
+          radial.addColorStop(1, 'rgba(255,135,24,0)');
+        } else {
+          radial.addColorStop(0, 'rgba(255,253,232,1)');
+          radial.addColorStop(0.72, 'rgba(215,220,211,1)');
+          radial.addColorStop(0.96, 'rgba(158,168,164,1)');
+          radial.addColorStop(1, 'rgba(130,140,138,0)');
+        }
+        ctx.fillStyle = radial;
+        ctx.fillRect(0, 0, 192, 192);
+        if (kind === 'moon') {
+          const craters = [
+            [65, 62, 14, 0.12], [118, 55, 9, 0.1], [126, 104, 17, 0.14],
+            [74, 122, 11, 0.13], [99, 82, 6, 0.1], [52, 95, 7, 0.09],
+          ] as const;
+          for (const [x, y, radius, alpha] of craters) {
+            const crater = ctx.createRadialGradient(x - 3, y - 3, 1, x, y, radius);
+            crater.addColorStop(0, `rgba(95,108,112,${alpha})`);
+            crater.addColorStop(0.68, `rgba(75,88,92,${alpha * 0.72})`);
+            crater.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = crater;
+            ctx.beginPath();
+            ctx.arc(x, y, radius, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      return texture;
+    };
+    const sunBodyTex = createBodyTexture('sun');
+    const moonBodyTex = createBodyTexture('moon');
+    const celestialMat = new THREE.SpriteMaterial({
+      map: moonBodyTex,
+      color: 0xffffff,
+      transparent: true,
+      depthWrite: false,
+      fog: false,
+    });
+    const celestialMesh = new THREE.Sprite(celestialMat);
+    celestialMesh.scale.set(7, 7, 1);
+    celestialMesh.renderOrder = 1;
     const haloCanvas = document.createElement('canvas');
     haloCanvas.width = 128;
     haloCanvas.height = 128;
@@ -680,45 +819,212 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     });
     const celestialHalo = new THREE.Sprite(haloMat);
     celestialHalo.scale.set(20, 20, 1);
+    celestialHalo.renderOrder = 1;
     const celestialGroup = new THREE.Group();
     celestialGroup.add(celestialMesh);
     celestialGroup.add(celestialHalo);
     atmosphereGroup.add(celestialGroup);
 
     // 3. Weather particles (Snow / Fog wisps / Sinister embers)
-    const weatherCount = 420;
+    const weatherCount = 1000;
     const weatherPositions = new Float32Array(weatherCount * 3);
     const weatherSeeds = new Float32Array(weatherCount);
+    const weatherScales = new Float32Array(weatherCount);
     for (let i = 0; i < weatherCount; i++) {
-      weatherPositions[i * 3] = initialCenterX + (Math.random() - 0.5) * 44;
+      weatherPositions[i * 3] = (Math.random() - 0.5) * 44;
       weatherPositions[i * 3 + 1] = Math.random() * 18;
-      weatherPositions[i * 3 + 2] = initialCenterZ + (Math.random() - 0.5) * 44;
+      weatherPositions[i * 3 + 2] = (Math.random() - 0.5) * 44;
       weatherSeeds[i] = Math.random() * Math.PI * 2;
+      weatherScales[i] = Math.random();
     }
     const weatherGeo = new THREE.BufferGeometry();
     weatherGeo.setAttribute('position', new THREE.BufferAttribute(weatherPositions, 3));
+    weatherGeo.setAttribute('flakeScale', new THREE.BufferAttribute(weatherScales, 1));
+    const weatherCanvas = document.createElement('canvas');
+    weatherCanvas.width = 64;
+    weatherCanvas.height = 64;
+    const weatherCtx = weatherCanvas.getContext('2d');
+    if (weatherCtx) {
+      const particleGlow = weatherCtx.createRadialGradient(32, 32, 2, 32, 32, 31);
+      particleGlow.addColorStop(0, 'rgba(255,255,255,1)');
+      particleGlow.addColorStop(0.22, 'rgba(255,255,255,0.88)');
+      particleGlow.addColorStop(0.62, 'rgba(255,255,255,0.22)');
+      particleGlow.addColorStop(1, 'rgba(255,255,255,0)');
+      weatherCtx.fillStyle = particleGlow;
+      weatherCtx.fillRect(0, 0, 64, 64);
+    }
+    const weatherTexture = new THREE.CanvasTexture(weatherCanvas);
     const weatherMat = new THREE.PointsMaterial({
+      map: weatherTexture,
       color: 0xffffff,
       size: 0.18,
       transparent: true,
       opacity: 0.85,
+      alphaTest: 0.015,
       depthWrite: false,
     });
     const weatherPoints = new THREE.Points(weatherGeo, weatherMat);
     weatherPoints.visible = false;
-    atmosphereGroup.add(weatherPoints);
+    const weatherAnchor = new THREE.Group();
+    weatherAnchor.position.set(camera.position.x, 0, camera.position.z);
+    atmosphereGroup.add(weatherAnchor);
+    weatherAnchor.add(weatherPoints);
+
+    // Camera-local round snowflakes, separate from the large soft fog wisps.
+    const snowMat = new THREE.ShaderMaterial({
+      vertexShader: `
+        attribute float flakeScale;
+        varying float vAlpha;
+        void main() {
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          float distanceScale = clamp(75.0 / max(20.0, -mvPosition.z), 0.62, 1.18);
+          gl_PointSize = (2.2 + flakeScale * 3.8) * distanceScale;
+          gl_Position = projectionMatrix * mvPosition;
+          vAlpha = 0.72 + flakeScale * 0.28;
+        }
+      `,
+      fragmentShader: `
+        varying float vAlpha;
+        void main() {
+          float d = length(gl_PointCoord - vec2(0.5));
+          float softCircle = 1.0 - smoothstep(0.22, 0.5, d);
+          float core = 1.0 - smoothstep(0.0, 0.2, d);
+          float alpha = (softCircle * 0.72 + core * 0.28) * vAlpha;
+          if (alpha < 0.02) discard;
+          gl_FragColor = vec4(0.94, 0.98, 1.0, alpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      blending: THREE.NormalBlending,
+      fog: false,
+      toneMapped: false,
+    });
+    const snowPoints = new THREE.Points(weatherGeo, snowMat);
+    snowPoints.visible = false;
+    weatherAnchor.add(snowPoints);
+
+    const seedSnowAroundCamera = () => {
+      const positions = weatherGeo.attributes.position.array as Float32Array;
+      for (let i = 0; i < weatherCount; i++) {
+        const offset = i * 3;
+        positions[offset] = (Math.random() - 0.5) * 44;
+        positions[offset + 1] = -7 + Math.random() * 28;
+        positions[offset + 2] = (Math.random() - 0.5) * 44;
+      }
+      (weatherGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    };
 
     let activeEnvironment: SceneEnvironment = 'starry';
+    let weatherFrame = 0;
     const syncEnvironment = (envInput?: SceneEnvironment) => {
       const env: SceneEnvironment = envInput || 'starry';
+      const previousEnvironment = activeEnvironment;
       activeEnvironment = env;
       const rs = propsRef.current.roomState;
-      const cx = ((rs?.cols || initialCols) - 1) / 2;
-      const cz = ((rs?.rows || initialRows) - 1) / 2;
+      const curCols = rs?.cols || initialCols;
+      const curRows = rs?.rows || initialRows;
+      const cx = (curCols - 1) / 2;
+      const cz = (curRows - 1) / 2;
+      weatherPoints.visible = false;
+      snowPoints.visible = false;
+
+      if (isInteriorEnvironment(env)) {
+        skyDomeMesh.visible = false;
+        cloudDomeMesh.visible = false;
+        starsPoints.visible = false;
+        celestialGroup.visible = false;
+        weatherPoints.visible = false;
+        interiorRoomMesh.visible = true;
+        interiorRoomMesh.material = getInteriorRoomMaterials(env);
+        const roomW = Math.max(curCols, 14) + 8;
+        const roomD = Math.max(curRows, 14) + 8;
+        const roomH = 12.5;
+        interiorRoomMesh.scale.set(roomW, roomH, roomD);
+        interiorRoomMesh.position.set(cx, roomH / 2 - 1.2, cz);
+
+        if (env === 'interior-wood') {
+          scene.background = new THREE.Color(0x1c120b);
+          scene.fog = new THREE.FogExp2(0x23160d, 0.008);
+          hemiLight.color.setHex(0xffd9a0);
+          hemiLight.groundColor.setHex(0x3b2618);
+          hemiLight.intensity = 1.0;
+          keyLight.color.setHex(0xffe4b5);
+          keyLight.intensity = 1.9;
+          keyLight.position.set(cx + 6, 18, cz + 6);
+          rimLight.color.setHex(0xf59e0b);
+          rimLight.intensity = 0.55;
+        } else if (env === 'interior-mansion') {
+          scene.background = new THREE.Color(0x0d1514);
+          scene.fog = new THREE.FogExp2(0x111c1a, 0.013);
+          hemiLight.color.setHex(0x9ab8b0);
+          hemiLight.groundColor.setHex(0x1b120e);
+          hemiLight.intensity = 0.82;
+          keyLight.color.setHex(0xfde0b0);
+          keyLight.intensity = 1.5;
+          keyLight.position.set(cx - 8, 17, cz + 8);
+          rimLight.color.setHex(0x60a5fa);
+          rimLight.intensity = 0.65;
+        } else {
+          // interior-castle
+          scene.background = new THREE.Color(0x11131a);
+          scene.fog = new THREE.FogExp2(0x171a24, 0.011);
+          hemiLight.color.setHex(0x94a3b8);
+          hemiLight.groundColor.setHex(0x1e1815);
+          hemiLight.intensity = 0.85;
+          keyLight.color.setHex(0xfdba74);
+          keyLight.intensity = 1.7;
+          keyLight.position.set(cx + 8, 19, cz - 6);
+          rimLight.color.setHex(0x64748b);
+          rimLight.intensity = 0.65;
+        }
+        return;
+      }
+
+      // Outdoor environments with detailed procedural cloud sky dome
+      interiorRoomMesh.visible = false;
+      skyDomeMesh.visible = true;
+      cloudDomeMesh.visible = true;
+      skyDomeMesh.position.set(cx, 0, cz);
+      cloudDomeMesh.position.set(cx, 0, cz);
+      starsPoints.position.set(cx, 0, cz);
+      const nextSkyTex = getOutdoorSkyTexture(env);
+      const nextCloudTex = getOutdoorCloudTexture(env);
+      if (skyDomeMat.map !== nextSkyTex) {
+        skyDomeMat.map = nextSkyTex;
+        skyDomeMat.needsUpdate = true;
+      }
+      if (cloudDomeMat.map !== nextCloudTex) {
+        cloudDomeMat.map = nextCloudTex;
+        cloudDomeMat.needsUpdate = true;
+      }
+      celestialGroup.visible = false;
+      const showCelestial = (
+        x: number,
+        y: number,
+        z: number,
+        bodyColor: number,
+        haloColor: number,
+        haloOpacity: number,
+        haloSize: number,
+        bodyScale = 1,
+        bodyTexture: THREE.Texture = moonBodyTex
+      ) => {
+        celestialGroup.visible = true;
+        celestialGroup.position.set(x, y, z);
+        celestialMesh.scale.set(7 * bodyScale, 7 * bodyScale, 1);
+        celestialMat.map = bodyTexture;
+        celestialMat.needsUpdate = true;
+        celestialMat.color.setHex(bodyColor);
+        haloMat.color.setHex(haloColor);
+        haloMat.opacity = haloOpacity;
+        celestialHalo.scale.set(haloSize, haloSize, 1);
+      };
 
       if (env === 'sunny') {
         scene.background = new THREE.Color(0x6ec5f8);
-        scene.fog = new THREE.FogExp2(0x9bd7fa, 0.0085);
+        scene.fog = new THREE.FogExp2(0x9bd7fa, 0.007);
         hemiLight.color.setHex(0xdbeafe);
         hemiLight.groundColor.setHex(0x6b5b45);
         hemiLight.intensity = 1.15;
@@ -728,119 +1034,86 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         rimLight.color.setHex(0x93c5fd);
         rimLight.intensity = 0.75;
         starsPoints.visible = false;
-        celestialGroup.visible = true;
-        celestialGroup.position.set(cx + 36, 38, cz - 42);
-        celestialMat.color.setHex(0xfffbeb);
-        haloMat.color.setHex(0xfde047);
-        haloMat.opacity = 0.92;
-        celestialHalo.scale.set(24, 24, 1);
         weatherPoints.visible = false;
+        showCelestial(cx + 34, 34, cz - 46, 0xfff8d6, 0xffd76a, 0.82, 25, 1.08, sunBodyTex);
       } else if (env === 'sunset') {
         scene.background = new THREE.Color(0x3b1d36);
-        scene.fog = new THREE.FogExp2(0x5c2738, 0.015);
+        scene.fog = new THREE.FogExp2(0x5c2738, 0.012);
         hemiLight.color.setHex(0xfdba74);
         hemiLight.groundColor.setHex(0x2a1824);
-        hemiLight.intensity = 0.95;
+        hemiLight.intensity = 0.98;
         keyLight.color.setHex(0xfb923c);
-        keyLight.intensity = 2.15;
+        keyLight.intensity = 2.2;
         keyLight.position.set(cx - 20, 14, cz - 18);
         rimLight.color.setHex(0xc084fc);
         rimLight.intensity = 0.75;
-        starsPoints.visible = true;
-        starsMat.color.setHex(0xfde68a);
-        starsMat.opacity = 0.35;
-        celestialGroup.visible = true;
-        celestialGroup.position.set(cx - 42, 16, cz - 44);
-        celestialMat.color.setHex(0xf97316);
-        haloMat.color.setHex(0xfb923c);
-        haloMat.opacity = 0.88;
-        celestialHalo.scale.set(26, 26, 1);
-        weatherPoints.visible = false;
-      } else if (env === 'sinister') {
-        scene.background = new THREE.Color(0x110814);
-        scene.fog = new THREE.FogExp2(0x1b0b22, 0.032);
-        hemiLight.color.setHex(0x7e22ce);
-        hemiLight.groundColor.setHex(0x18090f);
-        hemiLight.intensity = 0.62;
-        keyLight.color.setHex(0xfca5a5);
-        keyLight.intensity = 1.15;
-        keyLight.position.set(cx + 12, 20, cz - 14);
-        rimLight.color.setHex(0x9333ea);
-        rimLight.intensity = 0.9;
-        starsPoints.visible = true;
-        starsMat.color.setHex(0xfda4af);
-        starsMat.opacity = 0.5;
-        celestialGroup.visible = true;
-        celestialGroup.position.set(cx - 28, 30, cz - 46);
-        celestialMat.color.setHex(0xdc2626);
-        haloMat.color.setHex(0xef4444);
-        haloMat.opacity = 0.75;
-        celestialHalo.scale.set(22, 22, 1);
-        weatherPoints.visible = true;
-        weatherMat.color.setHex(0xc084fc);
-        weatherMat.size = 0.2;
-        weatherMat.opacity = 0.65;
-      } else if (env === 'fog') {
-        scene.background = new THREE.Color(0x475569);
-        scene.fog = new THREE.FogExp2(0x64748b, 0.042);
-        hemiLight.color.setHex(0xcbd5e1);
-        hemiLight.groundColor.setHex(0x334155);
-        hemiLight.intensity = 0.95;
-        keyLight.color.setHex(0xe2e8f0);
-        keyLight.intensity = 1.25;
-        keyLight.position.set(cx + 10, 22, cz + 10);
-        rimLight.color.setHex(0x94a3b8);
-        rimLight.intensity = 0.65;
         starsPoints.visible = false;
-        celestialGroup.visible = false;
-        weatherPoints.visible = true;
-        weatherMat.color.setHex(0xe2e8f0);
-        weatherMat.size = 0.85;
-        weatherMat.opacity = 0.22;
-      } else if (env === 'snow') {
-        scene.background = new THREE.Color(0x28374a);
-        scene.fog = new THREE.FogExp2(0x475569, 0.025);
-        hemiLight.color.setHex(0xe0f2fe);
-        hemiLight.groundColor.setHex(0x334155);
-        hemiLight.intensity = 1.02;
-        keyLight.color.setHex(0xf0f9ff);
-        keyLight.intensity = 1.7;
-        keyLight.position.set(cx + 14, 24, cz + 12);
-        rimLight.color.setHex(0x7dd3fc);
+        weatherPoints.visible = false;
+        showCelestial(cx - 38, 17, cz - 45, 0xffb34d, 0xff7a32, 0.78, 27, 1.12, sunBodyTex);
+      } else if (env === 'sinister') {
+        scene.background = new THREE.Color(0x16060c);
+        scene.fog = new THREE.FogExp2(0x240a12, 0.022);
+        hemiLight.color.setHex(0xb91c1c);
+        hemiLight.groundColor.setHex(0x18090f);
+        hemiLight.intensity = 0.7;
+        keyLight.color.setHex(0xfca5a5);
+        keyLight.intensity = 1.35;
+        keyLight.position.set(cx + 12, 20, cz - 14);
+        rimLight.color.setHex(0xf97316);
         rimLight.intensity = 0.85;
         starsPoints.visible = false;
-        celestialGroup.visible = true;
-        celestialGroup.position.set(cx + 30, 34, cz - 44);
-        celestialMat.color.setHex(0xe0f2fe);
-        haloMat.color.setHex(0xbae6fd);
-        haloMat.opacity = 0.5;
-        celestialHalo.scale.set(16, 16, 1);
+        // No unrelated floating embers: the dramatic sky is enough.
+        weatherPoints.visible = false;
+        showCelestial(cx - 31, 29, cz - 47, 0xdc2626, 0xef4444, 0.68, 22, 0.9);
+      } else if (env === 'fog') {
+        scene.background = new THREE.Color(0x7b858b);
+        scene.fog = new THREE.FogExp2(0x8b9498, 0.072);
+        hemiLight.color.setHex(0xb8c0c2);
+        hemiLight.groundColor.setHex(0x4b5355);
+        hemiLight.intensity = 0.72;
+        keyLight.color.setHex(0xd4d8d6);
+        keyLight.intensity = 0.82;
+        keyLight.position.set(cx + 10, 22, cz + 10);
+        rimLight.color.setHex(0x94a3b8);
+        rimLight.intensity = 0.35;
+        starsPoints.visible = false;
         weatherPoints.visible = true;
-        weatherMat.color.setHex(0xffffff);
-        weatherMat.size = 0.22;
-        weatherMat.opacity = 0.9;
+        weatherGeo.setDrawRange(0, 380);
+        weatherMat.color.setHex(0xd8dddc);
+        weatherMat.size = 5.6;
+        weatherMat.opacity = 0.24;
+        showCelestial(cx + 32, 31, cz - 46, 0xe9eef2, 0xd8e2e8, 0.25, 17, 0.72, sunBodyTex);
+      } else if (env === 'snow') {
+        scene.background = new THREE.Color(0xa9c0ce);
+        scene.fog = new THREE.FogExp2(0xc6d7df, 0.055);
+        hemiLight.color.setHex(0xe5f1f6);
+        hemiLight.groundColor.setHex(0x6d8495);
+        hemiLight.intensity = 0.86;
+        keyLight.color.setHex(0xedf6f9);
+        keyLight.intensity = 1.08;
+        keyLight.position.set(cx + 14, 24, cz + 12);
+        rimLight.color.setHex(0x60aee0);
+        rimLight.intensity = 0.52;
+        starsPoints.visible = false;
+        snowPoints.visible = true;
+        weatherGeo.setDrawRange(0, weatherCount);
+        if (previousEnvironment !== 'snow') seedSnowAroundCamera();
+        celestialGroup.visible = false;
       } else {
-        // starry (default: noite estrelada)
+        // starry (default: noite estrelada com lua cheia e nuvens dramáticas)
         scene.background = new THREE.Color(0x090d16);
-        scene.fog = new THREE.FogExp2(0x090d16, 0.018);
+        scene.fog = new THREE.FogExp2(0x0e1828, 0.013);
         hemiLight.color.setHex(0x88b0e6);
         hemiLight.groundColor.setHex(0x261e1a);
-        hemiLight.intensity = 0.72;
-        keyLight.color.setHex(0xfff0d6);
-        keyLight.intensity = 1.85;
+        hemiLight.intensity = 0.78;
+        keyLight.color.setHex(0xdbeafe);
+        keyLight.intensity = 1.9;
         keyLight.position.set(cx + 8.5, 22, cz + 6.5);
         rimLight.color.setHex(0x6da4e8);
-        rimLight.intensity = 0.7;
+        rimLight.intensity = 0.75;
         starsPoints.visible = true;
-        starsMat.color.setHex(0xe2e8f0);
-        starsMat.opacity = 0.92;
-        celestialGroup.visible = true;
-        celestialGroup.position.set(cx - 32, 34, cz - 48);
-        celestialMat.color.setHex(0xe2e8f0);
-        haloMat.color.setHex(0x93c5fd);
-        haloMat.opacity = 0.55;
-        celestialHalo.scale.set(15, 15, 1);
         weatherPoints.visible = false;
+        showCelestial(cx - 31, 33, cz - 47, 0xf5f1d8, 0x9ecbff, 0.5, 18, 0.92);
       }
     };
 
@@ -932,6 +1205,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       blending: THREE.AdditiveBlending,
     });
     const motePoints = new THREE.Points(moteGeo, moteMat);
+    // Do not fill the playable space from floor to ceiling with dust particles.
+    // Atmospheric detail now lives only in the distant sky or explicit weather.
+    motePoints.visible = false;
     scene.add(motePoints);
 
     // Subtle grid lines overlay
@@ -3690,51 +3966,61 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       terrainMaterials.lava.emissiveIntensity = 1.25 + Math.sin(elapsed * 2.2) * 0.25;
 
-      // Animação do clima / céu (neve caindo, névoa flutuando, esporos sinistros e cintilar das estrelas)
+      // Only the transparent cloud layer moves; stars, horizon and celestial
+      // background remain fixed, avoiding a rotating-sky illusion.
+      if (cloudDomeMesh.visible) {
+        cloudDomeMesh.rotation.y += dt * 0.018;
+      }
       if (starsPoints.visible) {
-        starsMat.opacity =
-          activeEnvironment === 'sinister'
-            ? 0.42 + Math.sin(elapsed * 1.8) * 0.12
-            : activeEnvironment === 'sunset'
-            ? 0.3 + Math.sin(elapsed * 1.2) * 0.08
-            : 0.82 + Math.sin(elapsed * 1.4) * 0.14;
+        starsMat.uniforms.uTime.value = elapsed;
       }
       if (activeEnvironment === 'sinister') {
         keyLight.intensity = 1.1 + Math.sin(elapsed * 3.1) * 0.12 + Math.sin(elapsed * 7.3) * 0.05;
       }
-      if (weatherPoints.visible) {
+      if (weatherPoints.visible || snowPoints.visible) {
+        // Camera-local weather volume: climate follows the player's view instead
+        // of filling and updating the entire board.
+        weatherAnchor.position.x = camera.position.x;
+        weatherAnchor.position.z = camera.position.z;
+        weatherAnchor.position.y = snowPoints.visible ? camera.position.y : 0;
+      }
+      if ((weatherPoints.visible || snowPoints.visible) && ++weatherFrame % 2 === 0) {
         const wPos = weatherGeo.attributes.position as THREE.BufferAttribute;
-        const rsW = propsRef.current.roomState;
-        const wcx = ((rsW?.cols || initialCols) - 1) / 2;
-        const wcz = ((rsW?.rows || initialRows) - 1) / 2;
-        for (let i = 0; i < weatherCount; i++) {
-          let wx = wPos.getX(i);
-          let wy = wPos.getY(i);
-          let wz = wPos.getZ(i);
+        const wArray = wPos.array as Float32Array;
+        const weatherDt = Math.min(0.05, dt * 2);
+        const activeWeatherCount = activeEnvironment === 'fog' ? 380 : weatherCount;
+        for (let i = 0; i < activeWeatherCount; i++) {
+          const offset = i * 3;
+          let wx = wArray[offset];
+          let wy = wArray[offset + 1];
+          let wz = wArray[offset + 2];
           const seed = weatherSeeds[i];
           if (activeEnvironment === 'snow') {
-            wy -= dt * (1.8 + (seed % 1.2));
-            wx += Math.sin(elapsed * 1.1 + seed) * dt * 0.9 + dt * 0.35;
-            wz += Math.cos(elapsed * 0.9 + seed) * dt * 0.6;
-            if (wy < -0.2) {
-              wy = 16 + Math.random() * 4;
-              wx = wcx + (Math.random() - 0.5) * 44;
-              wz = wcz + (Math.random() - 0.5) * 44;
+            const gust = 1.15 + Math.sin(elapsed * 0.48) * 0.48 + Math.sin(elapsed * 1.37) * 0.2;
+            wy -= weatherDt * (3.8 + (seed % 2.6));
+            wx += weatherDt * (0.85 * gust + Math.sin(elapsed * 1.1 + seed) * 0.5);
+            wz += weatherDt * (0.35 * gust + Math.cos(elapsed * 0.9 + seed) * 0.42);
+            if (wy < -8) {
+              wy = 13 + Math.random() * 12;
+              wx = (Math.random() - 0.5) * 44;
+              wz = (Math.random() - 0.5) * 44;
             }
           } else if (activeEnvironment === 'fog') {
-            wx += dt * (0.45 + (seed % 0.35));
+            wx += weatherDt * (0.45 + (seed % 0.35));
             wy = 0.7 + ((seed * 3.7) % 4.5) + Math.sin(elapsed * 0.5 + seed) * 0.25;
-            if (wx > wcx + 22) wx = wcx - 22;
+            if (wx > 22) wx = -22;
           } else if (activeEnvironment === 'sinister') {
-            wy += dt * (0.55 + (seed % 0.5));
-            wx += Math.sin(elapsed * 0.8 + seed) * dt * 0.45;
+            wy += weatherDt * (0.55 + (seed % 0.5));
+            wx += Math.sin(elapsed * 0.8 + seed) * weatherDt * 0.45;
             if (wy > 14) {
               wy = 0.2;
-              wx = wcx + (Math.random() - 0.5) * 38;
-              wz = wcz + (Math.random() - 0.5) * 38;
+              wx = (Math.random() - 0.5) * 38;
+              wz = (Math.random() - 0.5) * 38;
             }
           }
-          wPos.setXYZ(i, wx, wy, wz);
+          wArray[offset] = wx;
+          wArray[offset + 1] = wy;
+          wArray[offset + 2] = wz;
         }
         wPos.needsUpdate = true;
       }
@@ -3766,17 +4052,18 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         selectionGlowLight.intensity = 0;
       }
 
-      // Gentle atmospheric ember drift (zero GC)
-      const moteAttr = moteGeo.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < moteCount; i++) {
-        const phase = moteSeeds[i * 2];
-        const speed = moteSeeds[i * 2 + 1];
-        let py = moteAttr.getY(i) + dt * speed;
-        if (py > 3.8) py = 0.35;
-        moteAttr.setY(i, py);
-        moteAttr.setX(i, moteAttr.getX(i) + Math.sin(elapsed * 0.8 + phase) * dt * 0.08);
+      if (motePoints.visible) {
+        const moteAttr = moteGeo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < moteCount; i++) {
+          const phase = moteSeeds[i * 2];
+          const speed = moteSeeds[i * 2 + 1];
+          let py = moteAttr.getY(i) + dt * speed;
+          if (py > 3.8) py = 0.35;
+          moteAttr.setY(i, py);
+          moteAttr.setX(i, moteAttr.getX(i) + Math.sin(elapsed * 0.8 + phase) * dt * 0.08);
+        }
+        moteAttr.needsUpdate = true;
       }
-      moteAttr.needsUpdate = true;
 
       // 🌟 Atualizar Holofote, Feixe de Luz e Halo da Vez de Iniciativa
       const combat = propsRef.current.roomState?.combat;
@@ -3887,6 +4174,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
 
       restoreHiddenFirstPersonMini();
+      skyDomeGeo.dispose();
+      skyDomeMat.dispose();
+      cloudDomeGeo.dispose();
+      cloudDomeMat.dispose();
+      interiorBoxGeo.dispose();
       controls.dispose();
       textures.dispose();
       envTex.dispose();
@@ -3907,12 +4199,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       moteMat.dispose();
       starsGeo.dispose();
       starsMat.dispose();
-      celestialGeo.dispose();
       celestialMat.dispose();
+      sunBodyTex.dispose();
+      moonBodyTex.dispose();
       haloTex.dispose();
       haloMat.dispose();
       weatherGeo.dispose();
       weatherMat.dispose();
+      snowMat.dispose();
+      weatherTexture.dispose();
       unitBoxGeo.dispose();
       topCapGeo.dispose();
       beamGeo.dispose();
