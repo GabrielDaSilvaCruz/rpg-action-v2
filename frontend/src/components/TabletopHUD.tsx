@@ -427,6 +427,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [showAddMapModal, setShowAddMapModal] = useState(false);
   const [showMapSelectorModal, setShowMapSelectorModal] = useState(false);
   const [showEnvironmentModal, setShowEnvironmentModal] = useState(false);
+  const [showCatalogModal, setShowCatalogModal] = useState(false);
   const [newMapName, setNewMapName] = useState('');
   const [newMapTemplate, setNewMapTemplate] = useState<string>('tavern');
   const [boardCols, setBoardCols] = useState(String(roomState?.cols || 16));
@@ -2696,41 +2697,41 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 {/* GM Tab: Map & Terrain Sculpting */}
                 {gmTab === 'map' && (
                   <div className="space-y-2">
-                    {/* Seletor de Céu & Clima por cenário */}
-                    <div className="flex flex-wrap items-center gap-1.5 pb-1.5 border-b border-stone-800/80">
-                      <span className="text-[11px] font-semibold text-stone-400 mr-1">
-                        Céu & Clima:
+                    {/* Seletor compacto de Céu, Clima & Interiores (abre modal dedicado) */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-stone-800/80">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-semibold text-stone-400">
+                          Céu & Ambiente:
+                        </span>
+                        {(() => {
+                          const envLabels: Record<SceneEnvironment, string> = {
+                            starry: '🌌 Estrelado',
+                            sunny: '☀️ Ensolarado',
+                            sunset: '🌅 Pôr do Sol',
+                            sinister: '🕯️ Sinistro',
+                            fog: '🌫️ Névoa',
+                            snow: '❄️ Neve',
+                            'interior-wood': '🏠 Casa / Taverna',
+                            'interior-mansion': '🖼️ Mansão',
+                            'interior-castle': '🏰 Castelo',
+                          };
+                          const currentEnv = (roomState?.environment || 'starry') as SceneEnvironment;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => setShowEnvironmentModal(true)}
+                              title="Escolher céu, clima ou interior pré-renderizado"
+                              className="flex items-center gap-2 px-3 py-1 text-xs font-semibold rounded-lg border border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 transition-colors cursor-pointer"
+                            >
+                              <span>{envLabels[currentEnv] || '🌌 Estrelado'}</span>
+                              <ChevronDown className="w-3.5 h-3.5 text-amber-300" />
+                            </button>
+                          );
+                        })()}
+                      </div>
+                      <span className="text-[10px] text-stone-500 hidden sm:inline">
+                        6 céus com nuvens · 3 interiores (Casa, Mansão, Castelo)
                       </span>
-                      {(
-                        [
-                          { id: 'starry', label: '🌌 Estrelado', title: 'Noite gótica com lua cheia e nuvens dramáticas' },
-                          { id: 'sunny', label: '☀️ Ensolarado', title: 'Céu azul com nuvens iluminadas pelo sol' },
-                          { id: 'sunset', label: '🌅 Pôr do Sol', title: 'Entardecer dourado com nuvens e raios de sol' },
-                          { id: 'sinister', label: '🕯️ Sinistro', title: 'Tempestade rubro-alaranjada e esporos sombrios' },
-                          { id: 'fog', label: '🌫️ Névoa', title: 'Neblina densa e nuvens baixas' },
-                          { id: 'snow', label: '❄️ Neve', title: 'Céu invernal nublado com neve caindo' },
-                          { id: 'interior-wood', label: '🏠 Casa / Taverna', title: 'Interior pré-renderizado de madeira com quadros, janelas e vigas' },
-                          { id: 'interior-mansion', label: '🖼️ Mansão', title: 'Interior gótico estilo Resident Evil com papel de parede, retratos e estantes' },
-                          { id: 'interior-castle', label: '🏰 Castelo', title: 'Interior de salão de pedra medieval com vitrais, estandartes e tochas' },
-                        ] as { id: SceneEnvironment; label: string; title: string }[]
-                      ).map((env) => {
-                        const isActiveEnv = (roomState?.environment || 'starry') === env.id;
-                        return (
-                          <button
-                            key={env.id}
-                            type="button"
-                            onClick={() => onChangeEnvironment?.(env.id)}
-                            title={env.title}
-                            className={`px-2.5 py-1 text-xs rounded-lg border transition-colors cursor-pointer ${
-                              isActiveEnv
-                                ? 'bg-amber-500/20 border-amber-400 text-amber-200 font-semibold shadow-sm'
-                                : 'bg-[#181d27] border-stone-700/70 text-stone-300 hover:border-stone-500 hover:text-white'
-                            }`}
-                          >
-                            {env.label}
-                          </button>
-                        );
-                      })}
                     </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -3136,211 +3137,42 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       </div>
                     </div>
 
-                    {/* View 1: Curated 3D Models with Live Turntable Preview before Spawn / Apply */}
-                    {assetSourceView === 'catalog' && (() => {
-                      const q = catalogSearch.trim().toLowerCase();
-                      const filteredCatalog = CURATED_3D_CATALOG.filter((c) => {
-                        const matchCat =
-                          catalogFilter === 'all'
-                            ? true
-                            : catalogFilter === 'scenery'
-                              ? Boolean(c.isPropOnly)
-                              : c.category === catalogFilter;
-                        if (!matchCat) return false;
-                        if (!q) return true;
-                        return (
-                          c.name.toLowerCase().includes(q) ||
-                          c.id.toLowerCase().includes(q) ||
-                          c.category.toLowerCase().includes(q)
-                        );
-                      });
-                      const previewItem =
-                        (q ? filteredCatalog[0] : CATALOG_BY_ID[previewCatalogId]) ||
-                        filteredCatalog[0] ||
-                        CURATED_3D_CATALOG[0];
-
-                      return (
-                        <div className="space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-1 p-0.5 bg-[#0b0e14] border border-stone-800 rounded-lg">
-                              {[
-                                { id: 'all', label: `Todos (${CURATED_3D_CATALOG.length})` },
-                                { id: 'scenery', label: '🏰 Cenário & Props (40+)' },
-                                { id: 'character', label: 'Herois (.STL Xadrez)' },
-                                { id: 'monster', label: 'Monstros (.STL Xadrez)' },
-                                { id: 'dungeon', label: 'Masmorra (.GLB)' },
-                                { id: 'tavern', label: 'Taverna (.GLB)' },
-                                { id: 'nature', label: 'Natureza (.GLB)' },
-                              ].map((f) => (
-                                <button
-                                  key={f.id}
-                                  type="button"
-                                  onClick={() => {
-                                    const nextCat = f.id as typeof catalogFilter;
-                                    setCatalogFilter(nextCat);
-                                    const firstInCat = CURATED_3D_CATALOG.find(
-                                      (c) =>
-                                        nextCat === 'all' ||
-                                        (nextCat === 'scenery' ? Boolean(c.isPropOnly) : c.category === nextCat)
-                                    );
-                                    if (firstInCat) {
-                                      setPreviewCatalogId(firstInCat.id);
-                                      setPreviewFinish(firstInCat.finish);
-                                    }
-                                  }}
-                                  className={`px-2.5 py-1 text-xs rounded-md cursor-pointer ${
-                                    catalogFilter === f.id
-                                      ? 'bg-[#222938] text-amber-300 font-medium'
-                                      : 'text-stone-400 hover:text-stone-200'
-                                  }`}
-                                >
-                                  {f.label}
-                                </button>
-                              ))}
-                            </div>
-                            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 w-full">
-                              <div className="relative flex-1 min-w-[200px] max-w-sm">
-                                <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                                <input
-                                  type="text"
-                                  value={catalogSearch}
-                                  onChange={(e) => setCatalogSearch(e.target.value)}
-                                  placeholder="Pesquisar objetos de cenário, heróis ou monstros..."
-                                  className="w-full pl-8 pr-7 py-1 text-xs bg-[#0b0e14] border border-stone-700/80 rounded-lg text-stone-100 placeholder:text-stone-500 focus:outline-none focus:border-amber-500/70"
-                                />
-                                {catalogSearch && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setCatalogSearch('')}
-                                    aria-label="Limpar pesquisa"
-                                    className="absolute right-2 top-1/2 -translate-y-1/2 text-stone-400 hover:text-white cursor-pointer"
-                                  >
-                                    <X className="w-3 h-3" />
-                                  </button>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const res = clearUnusedModelCache(allMiniatures || roomState?.miniatures);
-                                  setCacheNotice(`Cache limpo: ${res.clearedModels} modelos e ${res.clearedBuffers} arquivos liberados da memória.`);
-                                  setTimeout(() => setCacheNotice(null), 3500);
-                                }}
-                                title="Libera da memória modelos 3D que foram visualizados mas não foram escolhidos"
-                                className="flex items-center gap-1.5 px-2 py-0.5 text-[11px] bg-[#1a202c] hover:bg-stone-700 border border-stone-600 rounded text-stone-300 hover:text-amber-300 cursor-pointer transition-colors"
-                              >
-                                <Trash2 className="w-3 h-3 text-stone-400" />
-                                <span>Limpar Cache</span>
-                              </button>
-                            </div>
-                            {cacheNotice && (
-                              <div className="text-[11px] text-emerald-400 bg-emerald-950/50 border border-emerald-500/40 rounded px-2.5 py-1 animate-in fade-in">
-                                {cacheNotice}
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                            {filteredCatalog.map((item) => {
-                              const isPreviewed = previewItem?.id === item.id;
-                              return (
-                                <button
-                                  key={item.id}
-                                  type="button"
-                                  onClick={() => {
-                                    setPreviewCatalogId(item.id);
-                                    setPreviewFinish(item.finish);
-                                  }}
-                                  className={`flex flex-col items-start gap-0.5 px-3 py-1.5 text-xs border rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                                    isPreviewed
-                                      ? 'bg-[#252d3d] border-amber-400 text-amber-200'
-                                      : 'bg-[#1a202c] hover:bg-[#252d3d] border-stone-700/80 text-stone-200'
-                                  }`}
-                                >
-                                  <div className="flex items-center gap-1.5 font-medium">
-                                    <span
-                                      className="w-2 h-2 rounded-full shrink-0"
-                                      style={{ backgroundColor: item.color }}
-                                    />
-                                    <span>{item.name}</span>
-                                  </div>
-                                  <span className="text-[10px] font-mono-tabular text-stone-400">
-                                    {item.footprint}x{item.footprint} · {item.sizeLabel}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-
-                          {previewItem && (
-                            <div className="flex flex-wrap items-center gap-3 p-2.5 bg-[#0c0f15] border border-stone-700/80 rounded-xl">
-                              <ModelPreview3D
-                                format={previewItem.format}
-                                assetId={`cat:${previewItem.id}`}
-                                remoteUrl={previewItem.url}
-                                footprint={previewItem.footprint}
-                                scaleMultiplier={previewItem.scaleMultiplier}
-                                fixZUp={previewItem.fixZUp}
-                                showBase={!previewItem.isPropOnly && previewItem.showBase}
-                                baseStyle={previewItem.baseStyle}
-                                finish={previewFinish}
-                                color={previewItem.color}
-                                isPropOnly={previewItem.isPropOnly}
-                                label={previewItem.name}
-                                sizePx={104}
-                              />
-
-                              <div className="flex-1 min-w-[220px] space-y-1.5">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="text-xs font-semibold text-amber-300">
-                                    Preview 3D: {previewItem.name}
-                                  </span>
-                                  <span className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded bg-[#181d27] border border-stone-700 text-stone-300">
-                                    Grade {previewItem.footprint}x{previewItem.footprint} · {previewItem.sizeLabel}
-                                  </span>
-                                </div>
-                                <p className="text-[11px] text-stone-400">
-                                  Arraste o modelo ao lado para girar e conferir proporcao e acabamento antes de aplicar.
-                                </p>
-                                <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                                  <select
-                                    value={previewFinish}
-                                    onChange={(e) => setPreviewFinish(e.target.value as MiniFinish)}
-                                    className="px-2 py-1 text-xs bg-[#161b24] border border-stone-700 rounded-lg text-stone-200"
-                                  >
-                                    {FINISHES.map((f) => (
-                                      <option key={f.id} value={f.id}>
-                                        Material: {f.label}
-                                      </option>
-                                    ))}
-                                  </select>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => spawnCatalogAsset(previewItem, previewFinish)}
-                                    className="flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-stone-950 rounded-lg cursor-pointer"
-                                  >
-                                    <Plus className="w-3.5 h-3.5" />
-                                    <span>Colocar na Mesa</span>
-                                  </button>
-
-                                  {selectedMini && (
-                                    <button
-                                      type="button"
-                                      onClick={() => applyCatalogAssetToSelected(previewItem, previewFinish)}
-                                      className="flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-stone-950 rounded-lg cursor-pointer"
-                                    >
-                                      <Check className="w-3.5 h-3.5" />
-                                      <span>Aplicar em "{selectedMini.name}"</span>
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          )}
+                    {/* View 1: Compact Launcher for the Full 3D Catalog Modal */}
+                    {assetSourceView === 'catalog' && (
+                      <div className="flex flex-wrap items-center justify-between gap-2.5 p-2.5 bg-[#0c0f15] border border-stone-800 rounded-xl">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setShowCatalogModal(true)}
+                            className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 rounded-lg shadow-sm transition-colors cursor-pointer"
+                          >
+                            <Search className="w-3.5 h-3.5" />
+                            <span>Abrir Catálogo 3D ({CURATED_3D_CATALOG.length} modelos)</span>
+                          </button>
+                          <span className="text-[11px] text-stone-400">
+                            Cenários, móveis, heróis e monstros com preview 3D em tela cheia.
+                          </span>
                         </div>
-                      );
-                    })()}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = clearUnusedModelCache(allMiniatures || roomState?.miniatures);
+                            setCacheNotice(`Cache limpo: ${res.clearedModels} modelos e ${res.clearedBuffers} arquivos liberados da memória.`);
+                            setTimeout(() => setCacheNotice(null), 3500);
+                          }}
+                          title="Libera da memória modelos 3D que foram visualizados mas não foram escolhidos"
+                          className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] bg-[#1a202c] hover:bg-stone-700 border border-stone-700 rounded-lg text-stone-300 hover:text-amber-300 cursor-pointer transition-colors"
+                        >
+                          <Trash2 className="w-3 h-3 text-stone-400" />
+                          <span>Limpar Cache</span>
+                        </button>
+                        {cacheNotice && (
+                          <div className="w-full text-[11px] text-emerald-400 bg-emerald-950/50 border border-emerald-500/40 rounded px-2.5 py-1">
+                            {cacheNotice}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {/* View 3: Custom URL + MakerWorld / GitHub Browser */}
                     {assetSourceView === 'import' && (
@@ -5754,6 +5586,176 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         </div>
       )}
 
+      {/* 🗺️ Modal Seletor de Mapas / Cenários */}
+      {showMapSelectorModal && (() => {
+        const sceneList = Object.values(scenes || {});
+        const curActiveId = activeSceneId || 'scene-default';
+        return (
+          <div
+            className="pointer-events-auto fixed inset-0 z-[115] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+            onClick={() => setShowMapSelectorModal(false)}
+          >
+            <div
+              className="w-[95vw] max-w-2xl max-h-[86vh] overflow-hidden rounded-2xl border border-amber-500/50 bg-[#10141d] text-stone-100 shadow-2xl flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Header */}
+              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-5 py-3.5">
+                <div className="flex items-center gap-2">
+                  <Map className="w-5 h-5 text-amber-400" />
+                  <div>
+                    <h3 className="text-sm font-bold text-amber-200">
+                      Mapas & Cenários ({sceneList.length})
+                    </h3>
+                    <p className="text-[11px] text-stone-400">
+                      Selecione um cenário para abrir, reunir os jogadores ou gerenciar.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {role === 'gm' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMapSelectorModal(false);
+                        setNewMapName('');
+                        setShowAddMapModal(true);
+                      }}
+                      className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 rounded-lg cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Novo Mapa</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowMapSelectorModal(false)}
+                    className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                    aria-label="Fechar seletor de cenários"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Body */}
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-2.5">
+                {sceneList.map((scene) => {
+                  const isActive = scene.id === curActiveId;
+                  const usersInScene = (roomState?.users || []).filter(
+                    (u) => (u.currentSceneId || 'scene-default') === scene.id
+                  ).length;
+                  return (
+                    <div
+                      key={scene.id}
+                      onClick={() => {
+                        onSelectScene?.(scene.id);
+                        setShowMapSelectorModal(false);
+                      }}
+                      className={`flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-amber-500/15 border-amber-400/70'
+                          : 'bg-[#161b24] border-stone-800 hover:border-stone-600 hover:bg-[#1c2330]'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <Map className={`w-4 h-4 shrink-0 ${isActive ? 'text-amber-300' : 'text-stone-400'}`} />
+                          <span className="text-sm font-bold text-stone-100 truncate">
+                            {scene.name}
+                          </span>
+                          {isActive && (
+                            <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-amber-500/25 text-amber-200 border border-amber-400/40">
+                              ✓ Atual
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 mt-1 text-[11px] text-stone-400">
+                          <span className="font-mono-tabular">
+                            Grade {scene.cols}×{scene.rows}
+                          </span>
+                          {usersInScene > 0 && (
+                            <span className="text-emerald-300">
+                              • {usersInScene} jogador(es) aqui
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div
+                        className="flex items-center gap-1.5 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {!isActive && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectScene?.(scene.id);
+                              setShowMapSelectorModal(false);
+                            }}
+                            className="px-3 py-1.5 text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-stone-950 rounded-lg cursor-pointer"
+                          >
+                            Abrir
+                          </button>
+                        )}
+                        {role === 'gm' && onGatherAllToScene && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (confirm(`Reunir todos os personagens em "${scene.name}"?`)) {
+                                onGatherAllToScene(scene.id);
+                                onSelectScene?.(scene.id);
+                                setShowMapSelectorModal(false);
+                              }
+                            }}
+                            title="Trazer todos os personagens para este mapa"
+                            className="flex items-center gap-1 px-2.5 py-1.5 text-xs bg-[#0c0f15] hover:bg-sky-950/60 text-sky-300 border border-stone-700 hover:border-sky-500/50 rounded-lg cursor-pointer"
+                          >
+                            <Users className="w-3.5 h-3.5" />
+                            <span>Reunir</span>
+                          </button>
+                        )}
+                        {role === 'gm' && onDeleteScene && sceneList.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (confirm(`Excluir o mapa "${scene.name}" permanentemente?`)) {
+                                onDeleteScene(scene.id);
+                              }
+                            }}
+                            title="Excluir este mapa"
+                            className="p-1.5 text-stone-400 hover:text-rose-300 hover:bg-rose-950/50 rounded-lg border border-transparent hover:border-rose-500/40 cursor-pointer"
+                            aria-label={`Excluir mapa ${scene.name}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                {sceneList.length === 0 && (
+                  <p className="text-center text-xs text-stone-500 py-8">
+                    Nenhum cenário cadastrado ainda.
+                  </p>
+                )}
+              </div>
+
+              {/* Footer */}
+              <div className="shrink-0 flex justify-end border-t border-stone-800 px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+                <button
+                  type="button"
+                  onClick={() => setShowMapSelectorModal(false)}
+                  className="px-4 py-1.5 text-xs font-semibold text-stone-200 bg-stone-800 hover:bg-stone-700 rounded-lg cursor-pointer"
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* 🗺️ Modal para Criar Novo Mapa na Mesa */}
       {showAddMapModal && (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
@@ -5933,6 +5935,429 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           </div>
         </div>
       )}
+
+      {showEnvironmentModal && (
+        <div
+          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={() => setShowEnvironmentModal(false)}
+        >
+          <div
+            className="w-[95vw] max-w-3xl max-h-[90vh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 flex items-center justify-between border-b border-stone-800 px-5 py-3.5">
+              <div>
+                <h2 className="text-sm font-bold text-amber-200">
+                  Céu, Clima & Ambientes Internos
+                </h2>
+                <p className="text-[11px] text-stone-400 mt-0.5">
+                  Escolha um céu com nuvens ou um interior pré-renderizado para o mapa atual.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEnvironmentModal(false)}
+                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                aria-label="Fechar seletor de ambiente"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5">
+              {/* Outdoor Skies */}
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-sky-300">
+                  Céus & Clima (Externos)
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      {
+                        id: 'starry',
+                        icon: '🌌',
+                        name: 'Estrelado',
+                        desc: 'Noite gótica com lua cheia detalhada e nuvens ao luar',
+                      },
+                      {
+                        id: 'sunny',
+                        icon: '☀️',
+                        name: 'Ensolarado',
+                        desc: 'Céu azul vibrante com nuvens cúmulos e raios solares',
+                      },
+                      {
+                        id: 'sunset',
+                        icon: '🌅',
+                        name: 'Pôr do Sol',
+                        desc: 'Entardecer dourado com nuvens iluminadas em contraluz',
+                      },
+                      {
+                        id: 'sinister',
+                        icon: '🕯️',
+                        name: 'Sinistro',
+                        desc: 'Tempestade rubro-alaranjada com brasas e névoa sombria',
+                      },
+                      {
+                        id: 'fog',
+                        icon: '🌫️',
+                        name: 'Névoa',
+                        desc: 'Neblina densa, nuvens baixas e iluminação difusa',
+                      },
+                      {
+                        id: 'snow',
+                        icon: '❄️',
+                        name: 'Neve',
+                        desc: 'Céu invernal nublado com flocos caindo no tabuleiro',
+                      },
+                    ] as { id: SceneEnvironment; icon: string; name: string; desc: string }[]
+                  ).map((env) => {
+                    const active = (roomState?.environment || 'starry') === env.id;
+                    return (
+                      <button
+                        key={env.id}
+                        type="button"
+                        onClick={() => onChangeEnvironment?.(env.id)}
+                        className={`text-left p-3 rounded-xl border transition-colors cursor-pointer flex flex-col gap-1 ${
+                          active
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-100 shadow-sm'
+                            : 'bg-[#161b24] border-stone-800 text-stone-200 hover:border-stone-600 hover:bg-[#1c2330]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold flex items-center gap-1.5">
+                            <span>{env.icon}</span>
+                            <span>{env.name}</span>
+                          </span>
+                          {active && (
+                            <span className="text-[10px] font-bold text-amber-300">✓ Ativo</span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-stone-400 leading-snug">{env.desc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Pre-Rendered Interiors */}
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                  Interiores Pré-Renderizados (Paredes 360°)
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      {
+                        id: 'interior-wood',
+                        icon: '🏠',
+                        name: 'Casa / Taverna',
+                        desc: 'Paredes de madeira, quadros emoldurados, janela medieval e vigas no teto',
+                      },
+                      {
+                        id: 'interior-mansion',
+                        icon: '🖼️',
+                        name: 'Mansão (RE)',
+                        desc: 'Estilo Resident Evil com papel de parede gótico, retratos antigos e estantes',
+                      },
+                      {
+                        id: 'interior-castle',
+                        icon: '🏰',
+                        name: 'Castelo',
+                        desc: 'Salão medieval de pedra com estandartes, vitrais em arco e tochas',
+                      },
+                    ] as { id: SceneEnvironment; icon: string; name: string; desc: string }[]
+                  ).map((env) => {
+                    const active = (roomState?.environment || 'starry') === env.id;
+                    return (
+                      <button
+                        key={env.id}
+                        type="button"
+                        onClick={() => onChangeEnvironment?.(env.id)}
+                        className={`text-left p-3 rounded-xl border transition-colors cursor-pointer flex flex-col gap-1 ${
+                          active
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100 shadow-sm'
+                            : 'bg-[#161b24] border-stone-800 text-stone-200 hover:border-stone-600 hover:bg-[#1c2330]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold flex items-center gap-1.5">
+                            <span>{env.icon}</span>
+                            <span>{env.name}</span>
+                          </span>
+                          {active && (
+                            <span className="text-[10px] font-bold text-emerald-300">✓ Ativo</span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-stone-400 leading-snug">{env.desc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="shrink-0 flex justify-end border-t border-stone-800 px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+              <button
+                type="button"
+                onClick={() => setShowEnvironmentModal(false)}
+                className="px-4 py-1.5 text-xs font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 rounded-lg cursor-pointer"
+              >
+                Concluir
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showCatalogModal && (() => {
+        const q = catalogSearch.trim().toLowerCase();
+        const filteredCatalog = CURATED_3D_CATALOG.filter((c) => {
+          const matchCat =
+            catalogFilter === 'all'
+              ? true
+              : catalogFilter === 'scenery'
+                ? Boolean(c.isPropOnly)
+                : c.category === catalogFilter;
+          if (!matchCat) return false;
+          if (!q) return true;
+          return (
+            c.name.toLowerCase().includes(q) ||
+            c.id.toLowerCase().includes(q) ||
+            c.category.toLowerCase().includes(q)
+          );
+        });
+        const previewItem =
+          (q ? filteredCatalog[0] : CATALOG_BY_ID[previewCatalogId]) ||
+          filteredCatalog[0] ||
+          CURATED_3D_CATALOG[0];
+
+        return (
+          <div
+            className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+            onClick={() => setShowCatalogModal(false)}
+          >
+            <div
+              className="w-[95vw] max-w-5xl h-[86vh] max-h-[86vh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Header */}
+              <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 px-5 py-3">
+                <div>
+                  <h2 className="text-sm font-bold text-amber-200">
+                    Catálogo 3D — Cenários, Heróis & Monstros
+                  </h2>
+                  <p className="text-[11px] text-stone-400">
+                    {filteredCatalog.length} modelo(s) disponível(is) · Clique em um item para inspecionar em 3D e colocar na mesa.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = clearUnusedModelCache(allMiniatures || roomState?.miniatures);
+                      setCacheNotice(`Cache limpo: ${res.clearedModels} modelos e ${res.clearedBuffers} arquivos liberados da memória.`);
+                      setTimeout(() => setCacheNotice(null), 3500);
+                    }}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] bg-[#1a202c] hover:bg-stone-700 border border-stone-700 rounded-lg text-stone-300 hover:text-amber-300 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3 text-stone-400" />
+                    <span>Limpar Cache</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCatalogModal(false)}
+                    className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                    aria-label="Fechar catálogo 3D"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Body */}
+              <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[1fr_300px] overflow-hidden">
+                {/* Left: Categories + Search + Grid */}
+                <div className="flex flex-col min-h-0 overflow-hidden p-4 gap-3">
+                  <div className="shrink-0 flex flex-wrap items-center gap-1 p-1 bg-[#0b0e14] border border-stone-800 rounded-xl">
+                    {[
+                      { id: 'all', label: `Todos (${CURATED_3D_CATALOG.length})` },
+                      { id: 'scenery', label: '🏰 Cenário & Props' },
+                      { id: 'character', label: '🧙 Heróis' },
+                      { id: 'monster', label: '👹 Monstros' },
+                      { id: 'dungeon', label: 'Masmorra' },
+                      { id: 'tavern', label: 'Taverna' },
+                      { id: 'nature', label: 'Natureza' },
+                    ].map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => {
+                          const nextCat = f.id as typeof catalogFilter;
+                          setCatalogFilter(nextCat);
+                          const firstInCat = CURATED_3D_CATALOG.find(
+                            (c) =>
+                              nextCat === 'all' ||
+                              (nextCat === 'scenery' ? Boolean(c.isPropOnly) : c.category === nextCat)
+                          );
+                          if (firstInCat) {
+                            setPreviewCatalogId(firstInCat.id);
+                            setPreviewFinish(firstInCat.finish);
+                          }
+                        }}
+                        className={`px-2.5 py-1 text-xs rounded-lg cursor-pointer transition-colors ${
+                          catalogFilter === f.id
+                            ? 'bg-amber-500/20 text-amber-200 font-semibold border border-amber-500/40'
+                            : 'text-stone-400 hover:text-stone-200 border border-transparent'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="shrink-0 relative">
+                    <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={catalogSearch}
+                      onChange={(e) => setCatalogSearch(e.target.value)}
+                      placeholder="Pesquisar objetos de cenário, heróis ou monstros..."
+                      className="w-full pl-9 pr-8 py-2 text-xs bg-[#0b0e14] border border-stone-700/80 rounded-xl text-stone-100 placeholder:text-stone-500 focus:outline-none focus:border-amber-500/70"
+                    />
+                    {catalogSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setCatalogSearch('')}
+                        aria-label="Limpar pesquisa"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-white cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {cacheNotice && (
+                    <div className="shrink-0 text-[11px] text-emerald-400 bg-emerald-950/50 border border-emerald-500/40 rounded-lg px-3 py-1.5">
+                      {cacheNotice}
+                    </div>
+                  )}
+
+                  <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {filteredCatalog.map((item) => {
+                        const isPreviewed = previewItem?.id === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setPreviewCatalogId(item.id);
+                              setPreviewFinish(item.finish);
+                            }}
+                            className={`flex flex-col items-start gap-1 p-2.5 text-xs border rounded-xl text-left cursor-pointer transition-colors ${
+                              isPreviewed
+                                ? 'bg-amber-500/15 border-amber-400 text-amber-100'
+                                : 'bg-[#161b24] hover:bg-[#1e2533] border-stone-800 text-stone-200'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5 font-semibold w-full">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: item.color }}
+                              />
+                              <span className="truncate">{item.name}</span>
+                            </div>
+                            <span className="text-[10px] font-mono-tabular text-stone-400">
+                              {item.footprint}x{item.footprint} · {item.sizeLabel}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {filteredCatalog.length === 0 && (
+                      <p className="text-center text-xs text-stone-500 py-10">
+                        Nenhum modelo encontrado para "{catalogSearch}".
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Right: 3D Preview & Actions */}
+                <div className="shrink-0 border-t md:border-t-0 md:border-l border-stone-800 bg-[#0c0f15] p-4 flex flex-col items-center justify-between gap-3 overflow-y-auto">
+                  {previewItem && (
+                    <>
+                      <div className="w-full flex flex-col items-center gap-2.5">
+                        <ModelPreview3D
+                          format={previewItem.format}
+                          assetId={`cat:${previewItem.id}`}
+                          remoteUrl={previewItem.url}
+                          footprint={previewItem.footprint}
+                          scaleMultiplier={previewItem.scaleMultiplier}
+                          fixZUp={previewItem.fixZUp}
+                          showBase={!previewItem.isPropOnly && previewItem.showBase}
+                          baseStyle={previewItem.baseStyle}
+                          finish={previewFinish}
+                          color={previewItem.color}
+                          isPropOnly={previewItem.isPropOnly}
+                          label={previewItem.name}
+                          sizePx={230}
+                        />
+                        <div className="w-full text-center space-y-1">
+                          <p className="text-xs font-bold text-amber-200">{previewItem.name}</p>
+                          <p className="text-[10px] font-mono-tabular text-stone-400">
+                            Grade {previewItem.footprint}×{previewItem.footprint} · {previewItem.sizeLabel}
+                          </p>
+                        </div>
+                        <label className="w-full space-y-1 text-[11px] text-stone-300">
+                          <span>Acabamento / Material</span>
+                          <select
+                            value={previewFinish}
+                            onChange={(e) => setPreviewFinish(e.target.value as MiniFinish)}
+                            className="w-full px-2.5 py-1.5 text-xs bg-[#161b24] border border-stone-700 rounded-lg text-stone-200"
+                          >
+                            {FINISHES.map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+
+                      <div className="w-full flex flex-col gap-2 pt-2 border-t border-stone-800">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            spawnCatalogAsset(previewItem, previewFinish);
+                            setShowCatalogModal(false);
+                          }}
+                          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 rounded-lg cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Colocar na Mesa</span>
+                        </button>
+                        {selectedMini && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              applyCatalogAssetToSelected(previewItem, previewFinish);
+                              setShowCatalogModal(false);
+                            }}
+                            className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-stone-950 rounded-lg cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Aplicar em "{selectedMini.name}"</span>
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {importDraft && (
         <div
