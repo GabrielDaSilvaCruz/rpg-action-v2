@@ -1516,9 +1516,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       stone: new THREE.MeshStandardMaterial({
         map: textures.stoneMap,
         bumpMap: textures.stoneBump,
-        bumpScale: 0.032,
-        roughness: 0.82,
-        metalness: 0.07,
+        bumpScale: 0.042,
+        roughness: 0.86,
+        metalness: 0.05,
       }),
       cobble: new THREE.MeshStandardMaterial({
         map: textures.cobbleMap,
@@ -1542,21 +1542,39 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         metalness: 0.02,
       }),
       water: new THREE.MeshPhysicalMaterial({
-        color: 0x16658a,
-        roughness: 0.08,
-        metalness: 0.22,
-        clearcoat: 1,
-        clearcoatRoughness: 0.08,
+        map: textures.waterMap,
+        bumpMap: textures.waterBump,
+        bumpScale: 0.032,
+        roughness: 0.14,
+        metalness: 0.18,
+        clearcoat: 0.9,
+        clearcoatRoughness: 0.12,
         transparent: true,
-        opacity: 0.82,
+        opacity: 0.88,
       }),
       lava: new THREE.MeshStandardMaterial({
         map: textures.lavaMap,
-        emissive: new THREE.Color(0xea580c),
-        emissiveMap: textures.lavaMap,
-        emissiveIntensity: 1.4,
-        roughness: 0.65,
-        metalness: 0.1,
+        bumpMap: textures.lavaBump,
+        bumpScale: 0.048,
+        emissive: new THREE.Color(0xffffff),
+        emissiveMap: textures.lavaEmissiveMap,
+        emissiveIntensity: 1.65,
+        roughness: 0.78,
+        metalness: 0.06,
+      }),
+      snow: new THREE.MeshStandardMaterial({
+        map: textures.snowMap,
+        bumpMap: textures.snowBump,
+        bumpScale: 0.025,
+        roughness: 0.72,
+        metalness: 0.04,
+      }),
+      sand: new THREE.MeshStandardMaterial({
+        map: textures.sandMap,
+        bumpMap: textures.sandBump,
+        bumpScale: 0.032,
+        roughness: 0.88,
+        metalness: 0.02,
       }),
     };
     const cliffSideMat = new THREE.MeshStandardMaterial({
@@ -3964,7 +3982,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
       }
 
-      terrainMaterials.lava.emissiveIntensity = 1.25 + Math.sin(elapsed * 2.2) * 0.25;
+      terrainMaterials.lava.emissiveIntensity = 1.35 + Math.sin(elapsed * 2.2) * 0.25;
+      textures.waterMap.offset.x = (elapsed * 0.022) % 1;
+      textures.waterMap.offset.y = (elapsed * 0.014) % 1;
+      textures.waterBump.offset.x = (elapsed * 0.022) % 1;
+      textures.waterBump.offset.y = (elapsed * 0.014) % 1;
 
       // Only the transparent cloud layer moves; stars, horizon and celestial
       // background remain fixed, avoiding a rotating-sky illusion.

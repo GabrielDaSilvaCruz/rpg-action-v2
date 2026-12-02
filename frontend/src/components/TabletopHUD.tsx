@@ -233,13 +233,69 @@ interface TabletopHUDProps {
   onGatherAllToScene?: (sceneId: string) => void;
 }
 
-const TERRAINS: { id: TerrainKind; label: string; swatch: string }[] = [
-  { id: 'stone', label: 'Pedra', swatch: '#525866' },
-  { id: 'cobble', label: 'Lajota', swatch: '#6d727e' },
-  { id: 'wood', label: 'Madeira', swatch: '#785032' },
-  { id: 'grass', label: 'Grama', swatch: '#3d5e35' },
-  { id: 'water', label: 'Agua', swatch: '#1d759e' },
-  { id: 'lava', label: 'Lava', swatch: '#dc4b13' },
+const TERRAINS: {
+  id: TerrainKind;
+  label: string;
+  swatch: string;
+  desc: string;
+  previewBg: string;
+}[] = [
+  {
+    id: 'stone',
+    label: 'Pedra',
+    swatch: '#525866',
+    desc: 'Lajes de masmorra talhadas com rachaduras e relevo',
+    previewBg: 'linear-gradient(135deg, #5d6474 0%, #3d4350 55%, #2a2f3a 100%)',
+  },
+  {
+    id: 'cobble',
+    label: 'Paralelepípedo',
+    swatch: '#7b756d',
+    desc: 'Blocos rústicos de pedra medieval com rejunte e musgo',
+    previewBg: 'linear-gradient(135deg, #8b8276 0%, #6d6b68 50%, #4b4742 100%)',
+  },
+  {
+    id: 'wood',
+    label: 'Madeira',
+    swatch: '#7c5334',
+    desc: 'Tábuas envelhecidas de carvalho com veios, nós e pregos',
+    previewBg: 'linear-gradient(180deg, #8b5d3a 0%, #6c4427 48%, #472a16 100%)',
+  },
+  {
+    id: 'grass',
+    label: 'Grama',
+    swatch: '#5d7b32',
+    desc: 'Relva natural de campo com trechos secos e folhas densas',
+    previewBg: 'linear-gradient(135deg, #74913b 0%, #5b722f 52%, #8e7e44 100%)',
+  },
+  {
+    id: 'water',
+    label: 'Água',
+    swatch: '#166596',
+    desc: 'Ondas profundas animadas com brilho e transparência',
+    previewBg: 'linear-gradient(135deg, #1d7db3 0%, #104e78 55%, #0a3352 100%)',
+  },
+  {
+    id: 'lava',
+    label: 'Lava',
+    swatch: '#ea580c',
+    desc: 'Crosta vulcânica negra cortada por veios incandescentes',
+    previewBg: 'radial-gradient(circle at 35% 45%, #fde047 0%, #f97316 32%, #9a3412 62%, #1c1210 100%)',
+  },
+  {
+    id: 'snow',
+    label: 'Neve',
+    swatch: '#dbeafe',
+    desc: 'Neve fofa de inverno com ondas de vento e brilho gelado',
+    previewBg: 'linear-gradient(135deg, #f8fafc 0%, #dbeafe 55%, #93c5fd 100%)',
+  },
+  {
+    id: 'sand',
+    label: 'Areia / Terra',
+    swatch: '#c29b67',
+    desc: 'Areia de deserto ou estrada de terra batida com ondulações',
+    previewBg: 'linear-gradient(135deg, #d8b27c 0%, #b58d58 55%, #8c6a3e 100%)',
+  },
 ];
 
 const SCENE_ENVIRONMENTS: { id: SceneEnvironment; label: string; title: string; description: string }[] = [
@@ -427,6 +483,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [showAddMapModal, setShowAddMapModal] = useState(false);
   const [showMapSelectorModal, setShowMapSelectorModal] = useState(false);
   const [showEnvironmentModal, setShowEnvironmentModal] = useState(false);
+  const [showTerrainModal, setShowTerrainModal] = useState(false);
   const [showCatalogModal, setShowCatalogModal] = useState(false);
   const [newMapName, setNewMapName] = useState('');
   const [newMapTemplate, setNewMapTemplate] = useState<string>('tavern');
@@ -2736,35 +2793,35 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
                   <div className="flex flex-wrap items-center justify-between gap-2.5">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {TERRAINS.map((t) => (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => {
-                            onSetToolMode('sculpt');
-                            onSetSculptBrush({ ...sculptBrush, terrain: t.id, erase: false });
-                          }}
-                          className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${
-                            !sculptBrush.erase && sculptBrush.terrain === t.id
-                              ? 'border-emerald-500 bg-emerald-950/50 text-emerald-200'
-                              : 'border-stone-700/70 bg-[#181d27] text-stone-300 hover:border-stone-500'
-                          }`}
-                        >
-                          <span
-                            className="w-2.5 h-2.5 rounded-sm shrink-0"
-                            style={{ backgroundColor: t.swatch }}
-                          />
-                          <span>{t.label}</span>
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => onFillBoard(sculptBrush.terrain)}
-                        title={`Preencher todo o tabuleiro com ${TERRAINS.find((t) => t.id === sculptBrush.terrain)?.label || sculptBrush.terrain}`}
-                        className="flex items-center gap-1.5 rounded-lg border border-amber-500/60 bg-amber-600/20 px-2.5 py-1.5 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-600/35 cursor-pointer"
-                      >
-                        <span>Preencher todo o chão</span>
-                      </button>
+                      {(() => {
+                        const activeTerrain =
+                          TERRAINS.find((t) => t.id === sculptBrush.terrain) || TERRAINS[0];
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setShowTerrainModal(true)}
+                              title="Abrir seletor de terrenos e preenchimento do chão"
+                              className="flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-lg border border-emerald-500/60 bg-emerald-950/50 text-emerald-200 hover:bg-emerald-900/60 transition-colors cursor-pointer"
+                            >
+                              <span
+                                className="w-3 h-3 rounded-sm shrink-0 border border-white/30"
+                                style={{ background: activeTerrain.previewBg }}
+                              />
+                              <span>Terreno: {activeTerrain.label}</span>
+                              <ChevronDown className="w-3.5 h-3.5 text-emerald-300" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setShowTerrainModal(true)}
+                              title="Escolher textura e preencher todo o chão do mapa"
+                              className="flex items-center gap-1.5 rounded-lg border border-amber-500/60 bg-amber-600/20 px-2.5 py-1.5 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-600/35 cursor-pointer"
+                            >
+                              <span>Preencher chão...</span>
+                            </button>
+                          </>
+                        );
+                      })()}
                       <button
                         type="button"
                         onClick={() => {
@@ -5930,6 +5987,115 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 className="rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-bold text-stone-950 hover:bg-amber-400 cursor-pointer"
               >
                 Entendi
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showTerrainModal && (
+        <div
+          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={() => setShowTerrainModal(false)}
+        >
+          <div
+            className="w-[95vw] max-w-4xl max-h-[88vh] overflow-hidden rounded-2xl border border-emerald-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="shrink-0 flex items-center justify-between border-b border-stone-800 px-5 py-3.5">
+              <div>
+                <h2 className="text-sm font-bold text-emerald-200">
+                  Terrenos & Preenchimento do Chão
+                </h2>
+                <p className="text-[11px] text-stone-400 mt-0.5">
+                  Escolha um terreno para pintar casa a casa com o pincel ou preencha todo o tabuleiro de uma vez.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTerrainModal(false)}
+                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                aria-label="Fechar modal de terrenos"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="flex-1 min-h-0 overflow-y-auto p-5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {TERRAINS.map((t) => {
+                  const isSelected = !sculptBrush.erase && sculptBrush.terrain === t.id;
+                  return (
+                    <div
+                      key={t.id}
+                      className={`rounded-xl border overflow-hidden flex flex-col transition-colors ${
+                        isSelected
+                          ? 'bg-emerald-950/35 border-emerald-400 shadow-sm'
+                          : 'bg-[#161b24] border-stone-800 hover:border-stone-600'
+                      }`}
+                    >
+                      <div
+                        className="h-16 w-full relative border-b border-black/30"
+                        style={{ background: t.previewBg }}
+                      >
+                        {isSelected && (
+                          <span className="absolute top-1.5 right-1.5 px-2 py-0.5 text-[10px] font-bold rounded-full bg-black/70 text-emerald-300 border border-emerald-400/50">
+                            ✓ Pincel ativo
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
+                        <div>
+                          <p className="text-xs font-bold text-stone-100">{t.label}</p>
+                          <p className="text-[10px] text-stone-400 mt-0.5 leading-snug">
+                            {t.desc}
+                          </p>
+                        </div>
+                        <div className="flex flex-col gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSetToolMode('sculpt');
+                              onSetSculptBrush({ ...sculptBrush, terrain: t.id, erase: false });
+                              setShowTerrainModal(false);
+                            }}
+                            className={`w-full py-1.5 text-[11px] font-semibold rounded-lg cursor-pointer transition-colors ${
+                              isSelected
+                                ? 'bg-emerald-500 text-stone-950'
+                                : 'bg-[#222938] hover:bg-emerald-600 text-stone-100 hover:text-stone-950'
+                            }`}
+                          >
+                            Usar no Pincel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSetSculptBrush({ ...sculptBrush, terrain: t.id, erase: false });
+                              onFillBoard(t.id);
+                              setShowTerrainModal(false);
+                            }}
+                            className="w-full py-1.5 text-[11px] font-medium rounded-lg border border-amber-500/50 bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 cursor-pointer transition-colors"
+                          >
+                            Preencher todo o chão
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="shrink-0 flex justify-end border-t border-stone-800 px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+              <button
+                type="button"
+                onClick={() => setShowTerrainModal(false)}
+                className="px-4 py-1.5 text-xs font-semibold bg-stone-800 hover:bg-stone-700 text-stone-200 rounded-lg cursor-pointer"
+              >
+                Fechar
               </button>
             </div>
           </div>

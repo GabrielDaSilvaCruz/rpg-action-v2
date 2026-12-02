@@ -67,6 +67,8 @@ export const VALID_TERRAINS: TerrainKind[] = [
   'cobble',
   'water',
   'lava',
+  'snow',
+  'sand',
 ];
 export const VALID_PROPS: PropKind[] = [
   'none',

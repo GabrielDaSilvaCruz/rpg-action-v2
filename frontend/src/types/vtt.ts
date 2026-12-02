@@ -9,7 +9,9 @@ export type TerrainKind =
   | 'wood'
   | 'cobble'
   | 'water'
-  | 'lava';
+  | 'lava'
+  | 'snow'
+  | 'sand';
 
 export type PropKind =
   | 'none'

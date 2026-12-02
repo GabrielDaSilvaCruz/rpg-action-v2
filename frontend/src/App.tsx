@@ -1533,9 +1533,11 @@ export default function App() {
         stone: 'pedra',
         grass: 'grama',
         wood: 'madeira',
-        cobble: 'lajota',
+        cobble: 'paralelepípedo',
         water: 'água',
         lava: 'lava',
+        snow: 'neve',
+        sand: 'areia / terra',
       };
       if (
         !window.confirm(
