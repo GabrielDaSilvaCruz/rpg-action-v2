@@ -222,6 +222,48 @@ const SKY_PALETTES: Record<
     mountainHeight: 0.27,
     seed: 193,
   },
+  volcano: {
+    // Erupting stratovolcano on the horizon with incandescent plume and ember sky
+    zenith: [16, 28, 56],
+    mid: [58, 42, 74],
+    horizon: [232, 92, 34],
+    ground: [18, 11, 11],
+    cloudDark: [36, 22, 26],
+    cloudLight: [168, 76, 46],
+    cloudRim: [255, 186, 86],
+    sunU: 0.855,
+    sunV: 0.375,
+    sunColor: [255, 210, 96],
+    sunRadius: 0.05,
+    sunGlow: 1.35,
+    cloudCoverage: 0.56,
+    cloudSharpness: 1.5,
+    cloudOpacity: 0.38,
+    mountainColor: [24, 18, 20],
+    mountainHeight: 0.065,
+    seed: 227,
+  },
+  hurricane: {
+    // Calm dark storm eye overhead surrounded by bright silver-slate eyewall & cyclone bands
+    zenith: [10, 18, 30],
+    mid: [56, 68, 82],
+    horizon: [118, 130, 144],
+    ground: [16, 22, 30],
+    cloudDark: [34, 42, 54],
+    cloudLight: [188, 198, 208],
+    cloudRim: [232, 240, 246],
+    sunU: 0.5,
+    sunV: 0.0,
+    sunColor: [180, 205, 228],
+    sunRadius: 0.02,
+    sunGlow: 0.25,
+    cloudCoverage: 0.3,
+    cloudSharpness: 1.8,
+    cloudOpacity: 0.96,
+    mountainColor: [24, 30, 38],
+    mountainHeight: 0.0,
+    seed: 263,
+  },
 };
 
 function lerp(a: number, b: number, t: number): number {
@@ -232,18 +274,32 @@ function clamp01(x: number): number {
   return x < 0 ? 0 : x > 1 ? 1 : x;
 }
 
-const skyTextureCache = new Map<string, THREE.CanvasTexture>();
+const skyTextureCache = new Map<string, THREE.Texture>();
 const cloudTextureCache = new Map<string, THREE.CanvasTexture>();
+let volcanoPlumeTexCache: THREE.CanvasTexture | null = null;
+let hurricaneVortexWallTexCache: THREE.CanvasTexture | null = null;
 
 export function getOutdoorSkyTexture(
   env: Exclude<SceneEnvironment, 'interior-wood' | 'interior-mansion' | 'interior-castle'>
-): THREE.CanvasTexture {
+): THREE.Texture {
   const cached = skyTextureCache.get(env);
   if (cached) return cached;
 
+  if (env === 'volcano') {
+    const loader = new THREE.TextureLoader();
+    const tex = loader.load('/environments/volcano-sky.jpg');
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.anisotropy = 4;
+    skyTextureCache.set(env, tex);
+    return tex;
+  }
+
   const p = SKY_PALETTES[env];
-  const W = 512;
-  const H = 256;
+  const isHurricane = env === 'hurricane';
+  const W = isHurricane ? 768 : 512;
+  const H = isHurricane ? 384 : 256;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
@@ -256,25 +312,30 @@ export function getOutdoorSkyTexture(
 
   const img = ctx.createImageData(W, H);
   const data = img.data;
+  const horizonV = 0.51;
 
   // Precompute distant mountain silhouette height per column
   const mountainTop = new Float32Array(W);
   for (let x = 0; x < W; x++) {
     const u = x / W;
+    if (p.mountainHeight <= 0) {
+      mountainTop[x] = 1.0;
+      continue;
+    }
     const ridge1 = fbmPeriodic(u, 0.25, 8, 4, p.seed + 301, 3);
     const ridge2 = fbmPeriodic(u, 0.75, 16, 4, p.seed + 503, 2);
-    mountainTop[x] = 0.51 - p.mountainHeight * (ridge1 * 0.75 + ridge2 * 0.25);
+    mountainTop[x] = horizonV - p.mountainHeight * (ridge1 * 0.75 + ridge2 * 0.25);
   }
 
   for (let y = 0; y < H; y++) {
     const v = y / H; // 0 = zenith, 0.5 = horizon, 1 = nadir
-    const skyT = clamp01(v / 0.51);
+    const skyT = clamp01(v / horizonV);
 
     // Base sky vertical gradient
     let baseR: number;
     let baseG: number;
     let baseB: number;
-    if (v <= 0.51) {
+    if (v <= horizonV) {
       if (skyT < 0.58) {
         const k = skyT / 0.58;
         baseR = lerp(p.zenith[0], p.mid[0], k);
@@ -288,7 +349,7 @@ export function getOutdoorSkyTexture(
         baseB = lerp(p.mid[2], p.horizon[2], smoothK);
       }
     } else {
-      const gt = clamp01((v - 0.51) / 0.14);
+      const gt = clamp01((v - horizonV) / 0.14);
       baseR = lerp(p.horizon[0] * 0.72, p.ground[0], gt);
       baseG = lerp(p.horizon[1] * 0.72, p.ground[1], gt);
       baseB = lerp(p.horizon[2] * 0.72, p.ground[2], gt);
@@ -312,9 +373,54 @@ export function getOutdoorSkyTexture(
       // Equirectangular aspect correction (W = 2*H)
       const distSun = Math.hypot(du * 2.0, dv);
 
-      if (v <= 0.52) {
-        // The visible Sun/Moon and its halo are rendered only once in the
-        // viewport. The background must not contain a second light source.
+      if (v <= horizonV + 0.01) {
+        if (isHurricane) {
+          // Dramatic overhead cyclone eye + spiraling storm cloud bands
+          const rNorm = clamp01(v / 0.51);
+          const theta = u * Math.PI * 2;
+          const spiralTurn = Math.log(Math.max(0.06, rNorm)) * 5.2;
+          const swirlNoise = fbmPeriodic(
+            ((u + spiralTurn / (Math.PI * 2)) % 1 + 1) % 1,
+            rNorm * 1.4,
+            6,
+            4,
+            p.seed + 11,
+            4
+          );
+          const fineBand = fbmPeriodic(
+            ((u + spiralTurn * 1.15 / (Math.PI * 2)) % 1 + 1) % 1,
+            rNorm * 2.5,
+            12,
+            6,
+            p.seed + 47,
+            3
+          );
+          const bandWave = 0.5 + 0.5 * Math.sin(theta * 3.0 + spiralTurn + (swirlNoise - 0.5) * 3.2);
+          const cloudShade = clamp01(bandWave * 0.45 + swirlNoise * 0.4 + fineBand * 0.15);
+
+          if (rNorm < 0.22) {
+            const eyeT = clamp01(rNorm / 0.22);
+            const wallBlend = Math.pow(eyeT, 2.2);
+            r = lerp(p.zenith[0], 178, wallBlend * 0.85);
+            g = lerp(p.zenith[1], 192, wallBlend * 0.85);
+            b = lerp(p.zenith[2], 208, wallBlend * 0.85);
+          } else if (rNorm < 0.48) {
+            const wallT = clamp01((rNorm - 0.22) / 0.26);
+            const brightWall = lerp(218, 128, wallT) * (0.78 + cloudShade * 0.28);
+            r = lerp(brightWall * 0.88, p.cloudDark[0], wallT * 0.35);
+            g = lerp(brightWall * 0.94, p.cloudDark[1], wallT * 0.35);
+            b = lerp(brightWall, p.cloudDark[2], wallT * 0.35);
+          } else {
+            const outerT = clamp01((rNorm - 0.48) / 0.52);
+            r = lerp(p.cloudDark[0], p.cloudLight[0], cloudShade * (1 - outerT * 0.45));
+            g = lerp(p.cloudDark[1], p.cloudLight[1], cloudShade * (1 - outerT * 0.45));
+            b = lerp(p.cloudDark[2], p.cloudLight[2], cloudShade * (1 - outerT * 0.45));
+            const horizMist = Math.pow(outerT, 1.8) * 0.55;
+            r = lerp(r, p.horizon[0], horizMist);
+            g = lerp(g, p.horizon[1], horizMist);
+            b = lerp(b, p.horizon[2], horizMist);
+          }
+        }
 
         // Layered volumetric-look clouds with directional backlit rim
         if (cloudFade > 0.005) {
@@ -323,15 +429,12 @@ export function getOutdoorSkyTexture(
           const n2 = fbmPeriodic(u + 0.13, v * 2.7, 12, 8, p.seed + 19, 4);
           const n3 = fbmPeriodic(u - 0.08, v * 4.2, 24, 12, p.seed + 53, 2);
           const rawDensity = n1 * 0.64 + n2 * 0.26 + n3 * 0.1;
-          // Normalize above the coverage threshold. The previous multiplication
-          // rarely reached full opacity, making clouds look like grey smudges.
           const density = clamp01(
             ((rawDensity - p.cloudCoverage) / Math.max(0.18, 1 - p.cloudCoverage)) *
               p.cloudSharpness * 1.65
           );
 
           if (density > 0.005) {
-            // Sample slightly toward sun/moon for directional rim lighting
             const stepLen = 0.014;
             const invDist = 1 / Math.max(0.02, distSun);
             const towardU = u - (du * invDist) * stepLen * 0.5;
@@ -341,7 +444,6 @@ export function getOutdoorSkyTexture(
               fbmPeriodic(towardU + 0.13, towardV * 2.8, 12, 8, p.seed + 19, 2) * 0.28;
             const sunDensity = clamp01((nSun - p.cloudCoverage) * p.cloudSharpness);
 
-            // Bright rim where cloud thins toward the sun/moon
             const rim = clamp01((density - sunDensity) * 2.4 + Math.exp(-distSun * 5.2) * 0.85);
             const lit = clamp01(0.32 + (1 - density) * 0.45 + rim * 0.55);
 
@@ -349,7 +451,6 @@ export function getOutdoorSkyTexture(
             let cg = lerp(p.cloudDark[1], p.cloudLight[1], lit);
             let cb = lerp(p.cloudDark[2], p.cloudLight[2], lit);
 
-            // Silver/gold/crimson lining along edges near light source
             const rimBoost = clamp01(rim * (0.45 + Math.exp(-distSun * 3.8) * 0.9));
             cr = lerp(cr, p.cloudRim[0], rimBoost * 0.85);
             cg = lerp(cg, p.cloudRim[1], rimBoost * 0.85);
@@ -362,18 +463,26 @@ export function getOutdoorSkyTexture(
             b = lerp(b, cb, alpha);
           }
         }
+      } else if (isHurricane) {
+        // Churning dark stormy mist below the horizon
+        const chop = fbmPeriodic(u, v * 3.5, 16, 8, p.seed + 211, 3);
+        const crest = clamp01((chop - 0.54) * 3.5) * clamp01(1 - (v - 0.52) / 0.25);
+        r = lerp(r, 152, crest * 0.35);
+        g = lerp(g, 168, crest * 0.38);
+        b = lerp(b, 184, crest * 0.42);
       }
 
       // Distant mountain horizon silhouette
-      if (v >= mountainTop[x] && v <= 0.525) {
-        const mh = clamp01((v - mountainTop[x]) / 0.012);
+      if (p.mountainHeight > 0 && v >= mountainTop[x] && v <= horizonV + 0.015) {
+        const mh = clamp01((v - mountainTop[x]) / 0.008);
         const haze = clamp01((v - mountainTop[x]) / Math.max(0.01, p.mountainHeight));
         const mr = lerp(p.mountainColor[0], p.horizon[0] * 0.55, (1 - haze) * 0.35);
         const mg = lerp(p.mountainColor[1], p.horizon[1] * 0.55, (1 - haze) * 0.35);
         const mb = lerp(p.mountainColor[2], p.horizon[2] * 0.55, (1 - haze) * 0.35);
-        r = lerp(r, mr, mh * 0.92);
-        g = lerp(g, mg, mh * 0.92);
-        b = lerp(b, mb, mh * 0.92);
+
+        r = lerp(r, mr, mh * 0.96);
+        g = lerp(g, mg, mh * 0.96);
+        b = lerp(b, mb, mh * 0.96);
       }
 
       const idx = (y * W + x) * 4;
@@ -419,15 +528,37 @@ export function getOutdoorCloudTexture(
 
   const img = ctx.createImageData(W, H);
   const data = img.data;
+  const isHurricane = env === 'hurricane';
+  const isVolcano = env === 'volcano';
+
   for (let y = 0; y < H; y++) {
     const v = y / H;
-    // Keep a broad clean cap around the sphere pole. This removes the radial
-    // pinwheel artifact produced when cloud shapes converge at the zenith.
-    const topT = clamp01((v - 0.1) / 0.15);
-    const topFade = topT * topT * (3 - 2 * topT);
-    const horizonT = clamp01((v - 0.37) / 0.13);
-    const horizonFade = 1 - horizonT * horizonT * (3 - 2 * horizonT);
-    const verticalFade = topFade * horizonFade;
+    let verticalFade: number;
+    if (isHurricane) {
+      // Open circular Eye right at the pole (v < 0.125), dense cyclone wall (0.18..0.46)
+      const eyeT = clamp01((v - 0.125) / 0.055);
+      const eyeFade = eyeT * eyeT * (3 - 2 * eyeT);
+      const horizT = clamp01((v - 0.45) / 0.07);
+      const horizFade = 1 - horizT * horizT * (3 - 2 * horizT);
+      verticalFade = eyeFade * horizFade;
+    } else if (isVolcano) {
+      // Keep the volcano mountain and lower eruption column 100% clear; faint ash wisps high overhead
+      const topT = clamp01((v - 0.08) / 0.12);
+      const topFade = topT * topT * (3 - 2 * topT);
+      const horizonT = clamp01((v - 0.22) / 0.1);
+      const horizonFade = 1 - horizonT * horizonT * (3 - 2 * horizonT);
+      verticalFade = topFade * horizonFade;
+    } else {
+      // Keep a broad clean cap around the sphere pole. This removes the radial
+      // pinwheel artifact produced when cloud shapes converge at the zenith.
+      const topT = clamp01((v - 0.1) / 0.15);
+      const topFade = topT * topT * (3 - 2 * topT);
+      const horizonT = clamp01((v - 0.37) / 0.13);
+      const horizonFade = 1 - horizonT * horizonT * (3 - 2 * horizonT);
+      verticalFade = topFade * horizonFade;
+    }
+
+    const spiralShift = isHurricane ? Math.log(Math.max(0.08, v * 2.0)) * 0.28 : 0;
 
     for (let x = 0; x < W; x++) {
       const idx = (y * W + x) * 4;
@@ -437,10 +568,17 @@ export function getOutdoorCloudTexture(
       }
 
       const u = x / W;
-      const n1 = fbmPeriodic(u, v * 1.55, 6, 4, p.seed, 5);
-      const n2 = fbmPeriodic(u + 0.13, v * 2.7, 12, 8, p.seed + 19, 4);
-      const n3 = fbmPeriodic(u - 0.08, v * 4.2, 24, 12, p.seed + 53, 2);
-      const rawDensity = n1 * 0.64 + n2 * 0.26 + n3 * 0.1;
+      const sampleU = isHurricane ? ((u + spiralShift) % 1 + 1) % 1 : u;
+      const n1 = fbmPeriodic(sampleU, v * 1.55, 6, 4, p.seed, 5);
+      const n2 = fbmPeriodic((sampleU + 0.13) % 1, v * 2.7, 12, 8, p.seed + 19, 4);
+      const n3 = fbmPeriodic(((sampleU - 0.08) % 1 + 1) % 1, v * 4.2, 24, 12, p.seed + 53, 2);
+      let rawDensity = n1 * 0.64 + n2 * 0.26 + n3 * 0.1;
+
+      if (isHurricane) {
+        const armWave = 0.5 + 0.5 * Math.sin(sampleU * Math.PI * 6.0);
+        rawDensity = rawDensity * 0.78 + armWave * 0.22;
+      }
+
       const density = clamp01(
         ((rawDensity - p.cloudCoverage) / Math.max(0.18, 1 - p.cloudCoverage)) *
           p.cloudSharpness * 1.65
@@ -451,11 +589,12 @@ export function getOutdoorCloudTexture(
       }
 
       const body = density * density * (3 - 2 * density);
-      const lit = clamp01(0.32 + (1 - density) * 0.5);
+      const eyeRimBoost = isHurricane ? clamp01(1 - (v - 0.13) / 0.12) * 0.28 : 0;
+      const lit = clamp01(0.32 + (1 - density) * 0.5 + eyeRimBoost);
 
-      let r = lerp(p.cloudDark[0], p.cloudLight[0], lit);
-      let g = lerp(p.cloudDark[1], p.cloudLight[1], lit);
-      let b = lerp(p.cloudDark[2], p.cloudLight[2], lit);
+      const r = lerp(p.cloudDark[0], p.cloudLight[0], lit);
+      const g = lerp(p.cloudDark[1], p.cloudLight[1], lit);
+      const b = lerp(p.cloudDark[2], p.cloudLight[2], lit);
 
       data[idx] = r;
       data[idx + 1] = g;
@@ -471,6 +610,93 @@ export function getOutdoorCloudTexture(
   tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.needsUpdate = true;
   cloudTextureCache.set(env, tex);
+  return tex;
+}
+
+export function getVolcanoPlumeTexture(): THREE.CanvasTexture {
+  if (volcanoPlumeTexCache) return volcanoPlumeTexCache;
+  const S = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(S, S);
+  const data = img.data;
+
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const nx = (x / S - 0.5) * 2;
+      const ny = (y / S - 0.5) * 2;
+      const r = Math.hypot(nx, ny);
+      const idx = (y * S + x) * 4;
+      if (r >= 1) {
+        data[idx + 3] = 0;
+        continue;
+      }
+      const n = fbmPeriodic((x / S) * 0.9, (y / S) * 0.9, 5, 5, 317, 4);
+      const radial = Math.pow(clamp01(1 - r), 1.45);
+      const lobe = clamp01(radial * (0.55 + n * 0.85));
+      const shade = Math.round(210 + n * 45);
+      data[idx] = shade;
+      data[idx + 1] = shade;
+      data[idx + 2] = shade;
+      data[idx + 3] = Math.round(lobe * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  volcanoPlumeTexCache = tex;
+  return tex;
+}
+
+export function getHurricaneVortexWallTexture(): THREE.CanvasTexture {
+  if (hurricaneVortexWallTexCache) return hurricaneVortexWallTexCache;
+  const W = 512;
+  const H = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(W, H);
+  const data = img.data;
+
+  for (let y = 0; y < H; y++) {
+    const v = y / H;
+    // Fade smoothly to 0 at top and bottom cylinder edges so seams never show
+    const edgeFade = Math.sin(v * Math.PI);
+    const vFade = Math.pow(clamp01(edgeFade), 1.35);
+
+    for (let x = 0; x < W; x++) {
+      const idx = (y * W + x) * 4;
+      if (vFade <= 0.002) {
+        data[idx + 3] = 0;
+        continue;
+      }
+      const u = x / W;
+      // Helical shear: shift u diagonally with v while preserving exact periodic wrap in X
+      const su = ((u + v * 0.45) % 1 + 1) % 1;
+      const streak = fbmPeriodic(su, v * 2.2, 6, 8, 419, 4);
+      const fine = fbmPeriodic((su + 0.25) % 1, v * 5.0, 14, 14, 521, 3);
+      const density = clamp01((streak * 0.65 + fine * 0.35 - 0.34) * 2.2);
+      const tone = Math.round(165 + density * 85);
+
+      data[idx] = Math.round(tone * 0.92);
+      data[idx + 1] = Math.round(tone * 0.96);
+      data[idx + 2] = tone;
+      data[idx + 3] = Math.round(density * vFade * 225);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  hurricaneVortexWallTexCache = tex;
   return tex;
 }
 

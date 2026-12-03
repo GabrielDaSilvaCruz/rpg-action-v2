@@ -44,6 +44,7 @@ import {
 } from '../engine/modelNormalizer';
 import { createTazoTokenGroup } from '../engine/tazoTokenBuilder';
 import {
+  getHurricaneVortexWallTexture,
   getInteriorRoomMaterials,
   getOutdoorCloudTexture,
   getOutdoorSkyTexture,
@@ -634,8 +635,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const atmosphereGroup = new THREE.Group();
     scene.add(atmosphereGroup);
 
-    // 0. Lightweight procedural outdoor sky dome (clouds + sun/moon + horizon)
-    const skyDomeGeo = new THREE.SphereGeometry(92, 32, 20);
+    // 0. Lightweight procedural / panoramic outdoor sky dome
+    const skyDomeGeo = new THREE.SphereGeometry(92, 48, 28);
     const skyDomeMat = new THREE.MeshBasicMaterial({
       side: THREE.BackSide,
       fog: false,
@@ -916,6 +917,306 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       (weatherGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     };
 
+    // 4. Volcano Landmark (aligned crater glow + ballistic lava fountain/bombs + flowing lava streams)
+    const skyUvToOffset = (u: number, v: number, radius: number, out: [number, number, number]) => {
+      const phi = u * Math.PI * 2;
+      const theta = v * Math.PI;
+      const sinT = Math.sin(theta);
+      out[0] = -radius * Math.cos(phi) * sinT;
+      out[1] = radius * Math.cos(theta);
+      out[2] = radius * Math.sin(phi) * sinT;
+    };
+
+    const CRATER_U = 0.8549;
+    const CRATER_V = 0.3464;
+    const craterPos: [number, number, number] = [0, 0, 0];
+    skyUvToOffset(CRATER_U, CRATER_V, 84, craterPos);
+
+    const volcanoGroup = new THREE.Group();
+    volcanoGroup.visible = false;
+    atmosphereGroup.add(volcanoGroup);
+
+    const volcanoGlowMat = new THREE.SpriteMaterial({
+      map: haloTex,
+      color: 0xff9a28,
+      transparent: true,
+      opacity: 0.32,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    });
+    const volcanoGlowSprite = new THREE.Sprite(volcanoGlowMat);
+    volcanoGlowSprite.position.set(craterPos[0], craterPos[1], craterPos[2]);
+    volcanoGlowSprite.scale.set(18, 18, 1);
+    volcanoGlowSprite.renderOrder = 1;
+    volcanoGroup.add(volcanoGlowSprite);
+
+    // Ballistic erupting lava fountain & arcing molten lava bombs
+    const ejectaCount = 150;
+    const ejectaPositions = new Float32Array(ejectaCount * 3);
+    const ejectaHeats = new Float32Array(ejectaCount);
+    const ejectaSizes = new Float32Array(ejectaCount);
+    const ejectaState: {
+      age: number;
+      life: number;
+      vx: number;
+      vy: number;
+      vz: number;
+    }[] = [];
+    for (let i = 0; i < ejectaCount; i++) {
+      const life = 1.35 + Math.random() * 1.45;
+      const spreadAng = Math.random() * Math.PI * 2;
+      const spreadSpd = 1.2 + Math.random() * 7.8;
+      ejectaState.push({
+        age: Math.random() * life,
+        life,
+        vx: Math.cos(spreadAng) * spreadSpd,
+        vy: 10.5 + Math.random() * 13.5,
+        vz: Math.sin(spreadAng) * spreadSpd,
+      });
+      ejectaSizes[i] = 3.2 + Math.random() * 5.8;
+      ejectaHeats[i] = 1.0;
+    }
+    const lavaEjectaGeo = new THREE.BufferGeometry();
+    lavaEjectaGeo.setAttribute('position', new THREE.BufferAttribute(ejectaPositions, 3));
+    lavaEjectaGeo.setAttribute('aHeat', new THREE.BufferAttribute(ejectaHeats, 1));
+    lavaEjectaGeo.setAttribute('aSize', new THREE.BufferAttribute(ejectaSizes, 1));
+    const lavaEjectaMat = new THREE.ShaderMaterial({
+      vertexShader: `
+        attribute float aHeat;
+        attribute float aSize;
+        varying float vHeat;
+        void main() {
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          float distScale = clamp(145.0 / max(24.0, -mvPosition.z), 0.75, 1.55);
+          gl_PointSize = aSize * distScale;
+          gl_Position = projectionMatrix * mvPosition;
+          vHeat = aHeat;
+        }
+      `,
+      fragmentShader: `
+        varying float vHeat;
+        void main() {
+          float d = length(gl_PointCoord - vec2(0.5));
+          float core = 1.0 - smoothstep(0.06, 0.5, d);
+          if (core < 0.02) discard;
+          vec3 cool = vec3(0.85, 0.14, 0.03);
+          vec3 mid = vec3(1.0, 0.45, 0.07);
+          vec3 hot = vec3(1.0, 0.94, 0.62);
+          vec3 col = vHeat < 0.55
+            ? mix(cool, mid, vHeat / 0.55)
+            : mix(mid, hot, (vHeat - 0.55) / 0.45);
+          gl_FragColor = vec4(col, core * (0.45 + vHeat * 0.55));
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      toneMapped: false,
+    });
+    const lavaEjectaPoints = new THREE.Points(lavaEjectaGeo, lavaEjectaMat);
+    lavaEjectaPoints.renderOrder = 2;
+    lavaEjectaPoints.frustumCulled = false;
+    volcanoGroup.add(lavaEjectaPoints);
+
+    // Animated downward-flowing molten lava streams aligned to volcano-sky.jpg channels
+    const lavaStreamPaths: [number, number][][] = [
+      [[0.8286, 0.4512], [0.8125, 0.5215], [0.8013, 0.5576], [0.7598, 0.623]],
+      [[0.8555, 0.4648], [0.8062, 0.5312], [0.7993, 0.6016], [0.7935, 0.6436]],
+      [[0.8638, 0.3887], [0.8467, 0.4775], [0.8428, 0.5312]],
+      [[0.8706, 0.3613], [0.8882, 0.4609], [0.9087, 0.541], [0.9214, 0.5977]],
+    ];
+    const flowCount = 120;
+    const flowPositions = new Float32Array(flowCount * 3);
+    const flowHeats = new Float32Array(flowCount);
+    const flowSizes = new Float32Array(flowCount);
+    const flowState: {
+      pathIdx: number;
+      t: number;
+      speed: number;
+      phase: number;
+    }[] = [];
+    for (let i = 0; i < flowCount; i++) {
+      flowState.push({
+        pathIdx: i % lavaStreamPaths.length,
+        t: (i / flowCount + Math.random() * 0.08) % 1,
+        speed: 0.14 + Math.random() * 0.12,
+        phase: Math.random() * Math.PI * 2,
+      });
+      flowSizes[i] = 4.2 + Math.random() * 4.8;
+      flowHeats[i] = 0.8;
+    }
+    const lavaFlowGeo = new THREE.BufferGeometry();
+    lavaFlowGeo.setAttribute('position', new THREE.BufferAttribute(flowPositions, 3));
+    lavaFlowGeo.setAttribute('aHeat', new THREE.BufferAttribute(flowHeats, 1));
+    lavaFlowGeo.setAttribute('aSize', new THREE.BufferAttribute(flowSizes, 1));
+    const lavaFlowMat = new THREE.ShaderMaterial({
+      vertexShader: `
+        attribute float aHeat;
+        attribute float aSize;
+        varying float vHeat;
+        void main() {
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          float distScale = clamp(145.0 / max(24.0, -mvPosition.z), 0.75, 1.45);
+          gl_PointSize = aSize * distScale;
+          gl_Position = projectionMatrix * mvPosition;
+          vHeat = aHeat;
+        }
+      `,
+      fragmentShader: `
+        varying float vHeat;
+        void main() {
+          float d = length(gl_PointCoord - vec2(0.5));
+          float glow = 1.0 - smoothstep(0.05, 0.5, d);
+          if (glow < 0.02) discard;
+          vec3 orange = vec3(1.0, 0.34, 0.04);
+          vec3 gold = vec3(1.0, 0.84, 0.36);
+          vec3 col = mix(orange, gold, vHeat);
+          gl_FragColor = vec4(col, glow * (0.28 + vHeat * 0.38));
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      toneMapped: false,
+    });
+    const lavaFlowPoints = new THREE.Points(lavaFlowGeo, lavaFlowMat);
+    lavaFlowPoints.renderOrder = 2;
+    lavaFlowPoints.frustumCulled = false;
+    volcanoGroup.add(lavaFlowPoints);
+    const scratchFlowCoord: [number, number, number] = [0, 0, 0];
+
+    // Camera-local glowing volcanic embers
+    const emberMat = new THREE.ShaderMaterial({
+      vertexShader: `
+        attribute float flakeScale;
+        varying float vScale;
+        void main() {
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          float distanceScale = clamp(75.0 / max(18.0, -mvPosition.z), 0.65, 1.35);
+          gl_PointSize = (2.4 + flakeScale * 4.2) * distanceScale;
+          gl_Position = projectionMatrix * mvPosition;
+          vScale = flakeScale;
+        }
+      `,
+      fragmentShader: `
+        varying float vScale;
+        void main() {
+          float d = length(gl_PointCoord - vec2(0.5));
+          float core = 1.0 - smoothstep(0.05, 0.5, d);
+          if (core < 0.02) discard;
+          vec3 hot = mix(vec3(1.0, 0.32, 0.06), vec3(1.0, 0.82, 0.28), vScale);
+          gl_FragColor = vec4(hot, core * (0.65 + vScale * 0.35));
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      toneMapped: false,
+    });
+    const emberPoints = new THREE.Points(weatherGeo, emberMat);
+    emberPoints.visible = false;
+    weatherAnchor.add(emberPoints);
+
+    const seedEmbersAroundCamera = () => {
+      const positions = weatherGeo.attributes.position.array as Float32Array;
+      for (let i = 0; i < weatherCount; i++) {
+        const offset = i * 3;
+        positions[offset] = (Math.random() - 0.5) * 44;
+        positions[offset + 1] = -6 + Math.random() * 22;
+        positions[offset + 2] = (Math.random() - 0.5) * 44;
+      }
+      (weatherGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    };
+
+    // 5. Hurricane Eyewall Cylinders & High-Speed Swirling Wind Streaks
+    const hurricaneGroup = new THREE.Group();
+    hurricaneGroup.visible = false;
+    atmosphereGroup.add(hurricaneGroup);
+
+    const hurricaneWallGeo = new THREE.CylinderGeometry(1, 1, 1, 48, 1, true);
+    const hurricaneVortexWallTex = getHurricaneVortexWallTexture();
+    const hurricaneInnerWallMat = new THREE.MeshBasicMaterial({
+      map: hurricaneVortexWallTex,
+      color: 0xcbd5e1,
+      side: THREE.BackSide,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+      fog: false,
+    });
+    const hurricaneOuterWallMat = new THREE.MeshBasicMaterial({
+      map: hurricaneVortexWallTex,
+      color: 0x94a3b8,
+      side: THREE.BackSide,
+      transparent: true,
+      opacity: 0.56,
+      depthWrite: false,
+      fog: false,
+    });
+    const hurricaneInnerWall = new THREE.Mesh(hurricaneWallGeo, hurricaneInnerWallMat);
+    hurricaneInnerWall.renderOrder = 2;
+    const hurricaneOuterWall = new THREE.Mesh(hurricaneWallGeo, hurricaneOuterWallMat);
+    hurricaneOuterWall.renderOrder = 2;
+    hurricaneGroup.add(hurricaneInnerWall);
+    hurricaneGroup.add(hurricaneOuterWall);
+
+    const windStreakCount = 160;
+    const windLinePositions = new Float32Array(windStreakCount * 6);
+    const windStreaks: {
+      radiusFactor: number;
+      baseY: number;
+      arcLen: number;
+      angle: number;
+      angularSpeed: number;
+      yPhase: number;
+      tilt: number;
+    }[] = [];
+    for (let i = 0; i < windStreakCount; i++) {
+      windStreaks.push({
+        radiusFactor: 0.56 + Math.random() * 0.52,
+        baseY: -0.5 + Math.random() * 17,
+        arcLen: 0.22 + Math.random() * 0.34,
+        angle: Math.random() * Math.PI * 2,
+        angularSpeed: 2.4 + Math.random() * 2.8,
+        yPhase: Math.random() * Math.PI * 2,
+        tilt: (Math.random() - 0.5) * 1.1,
+      });
+    }
+    const windLineGeo = new THREE.BufferGeometry();
+    windLineGeo.setAttribute('position', new THREE.BufferAttribute(windLinePositions, 3));
+    const windLineMat = new THREE.LineBasicMaterial({
+      color: 0xe2eefc,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+      fog: false,
+    });
+    const hurricaneWindLines = new THREE.LineSegments(windLineGeo, windLineMat);
+    hurricaneWindLines.renderOrder = 2;
+    hurricaneGroup.add(hurricaneWindLines);
+
+    let hurricaneRadiusBase = 24;
+
+    const seedHurricaneWeatherAroundCamera = () => {
+      const positions = weatherGeo.attributes.position.array as Float32Array;
+      for (let i = 0; i < weatherCount; i++) {
+        const offset = i * 3;
+        const ang = Math.random() * Math.PI * 2;
+        const rad = 5 + Math.random() * 17;
+        positions[offset] = Math.cos(ang) * rad;
+        positions[offset + 1] = Math.random() * 16;
+        positions[offset + 2] = Math.sin(ang) * rad;
+      }
+      (weatherGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    };
+
     let activeEnvironment: SceneEnvironment = 'starry';
     let weatherFrame = 0;
     const syncEnvironment = (envInput?: SceneEnvironment) => {
@@ -929,6 +1230,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const cz = (curRows - 1) / 2;
       weatherPoints.visible = false;
       snowPoints.visible = false;
+      emberPoints.visible = false;
+      volcanoGroup.visible = false;
+      hurricaneGroup.visible = false;
 
       if (isInteriorEnvironment(env)) {
         skyDomeMesh.visible = false;
@@ -936,6 +1240,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         starsPoints.visible = false;
         celestialGroup.visible = false;
         weatherPoints.visible = false;
+        emberPoints.visible = false;
+        volcanoGroup.visible = false;
+        hurricaneGroup.visible = false;
         interiorRoomMesh.visible = true;
         interiorRoomMesh.material = getInteriorRoomMaterials(env);
         const roomW = Math.max(curCols, 14) + 8;
@@ -1099,6 +1406,54 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         weatherGeo.setDrawRange(0, weatherCount);
         if (previousEnvironment !== 'snow') seedSnowAroundCamera();
         celestialGroup.visible = false;
+      } else if (env === 'volcano') {
+        scene.background = new THREE.Color(0x160d14);
+        scene.fog = new THREE.FogExp2(0x281310, 0.013);
+        cloudDomeMesh.visible = false;
+        hemiLight.color.setHex(0xfb923c);
+        hemiLight.groundColor.setHex(0x2a100c);
+        hemiLight.intensity = 0.92;
+        keyLight.color.setHex(0xff9e54);
+        keyLight.intensity = 2.15;
+        keyLight.position.set(cx - 24, 18, cz - 28);
+        rimLight.color.setHex(0xef4444);
+        rimLight.intensity = 0.95;
+        starsPoints.visible = false;
+        celestialGroup.visible = false;
+        volcanoGroup.visible = true;
+        volcanoGroup.position.set(cx, 0, cz);
+        emberPoints.visible = true;
+        weatherGeo.setDrawRange(0, 420);
+        if (previousEnvironment !== 'volcano') seedEmbersAroundCamera();
+      } else if (env === 'hurricane') {
+        scene.background = new THREE.Color(0x182230);
+        scene.fog = new THREE.FogExp2(0x2b394a, 0.022);
+        hemiLight.color.setHex(0x94a3b8);
+        hemiLight.groundColor.setHex(0x1e293b);
+        hemiLight.intensity = 0.88;
+        keyLight.color.setHex(0xdbeafe);
+        keyLight.intensity = 1.35;
+        keyLight.position.set(cx + 8, 26, cz + 8);
+        rimLight.color.setHex(0x60a5fa);
+        rimLight.intensity = 0.8;
+        starsPoints.visible = false;
+        celestialGroup.visible = false;
+        hurricaneGroup.visible = true;
+        hurricaneGroup.position.set(cx, 0, cz);
+        const boardSpan = Math.max(curCols, curRows, 14);
+        const innerR = Math.min(34, boardSpan * 0.82 + 9);
+        const outerR = Math.min(44, innerR + 9);
+        hurricaneRadiusBase = innerR * 0.92;
+        hurricaneInnerWall.scale.set(innerR, 34, innerR);
+        hurricaneInnerWall.position.y = 10;
+        hurricaneOuterWall.scale.set(outerR, 44, outerR);
+        hurricaneOuterWall.position.y = 13;
+        weatherPoints.visible = true;
+        weatherGeo.setDrawRange(0, 560);
+        weatherMat.color.setHex(0xd8e4f0);
+        weatherMat.size = 0.28;
+        weatherMat.opacity = 0.45;
+        if (previousEnvironment !== 'hurricane') seedHurricaneWeatherAroundCamera();
       } else {
         // starry (default: noite estrelada com lua cheia e nuvens dramáticas)
         scene.background = new THREE.Color(0x090d16);
@@ -3991,26 +4346,123 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       // Only the transparent cloud layer moves; stars, horizon and celestial
       // background remain fixed, avoiding a rotating-sky illusion.
       if (cloudDomeMesh.visible) {
-        cloudDomeMesh.rotation.y += dt * 0.018;
+        const cloudSpeed =
+          activeEnvironment === 'hurricane'
+            ? 0.42
+            : activeEnvironment === 'volcano'
+            ? 0.022
+            : 0.018;
+        cloudDomeMesh.rotation.y += dt * cloudSpeed;
       }
       if (starsPoints.visible) {
         starsMat.uniforms.uTime.value = elapsed;
       }
       if (activeEnvironment === 'sinister') {
         keyLight.intensity = 1.1 + Math.sin(elapsed * 3.1) * 0.12 + Math.sin(elapsed * 7.3) * 0.05;
+      } else if (activeEnvironment === 'volcano') {
+        keyLight.intensity = 2.0 + Math.sin(elapsed * 3.4) * 0.22 + Math.sin(elapsed * 7.9) * 0.1;
+        const glowScale = 18 + Math.sin(elapsed * 3.8) * 2.4;
+        volcanoGlowSprite.scale.set(glowScale, glowScale, 1);
+        volcanoGlowMat.opacity = 0.3 + Math.sin(elapsed * 5.2) * 0.1;
+
+        // Ballistic erupting lava fountain & arcing molten bombs from the crater
+        const ejPosAttr = lavaEjectaGeo.attributes.position as THREE.BufferAttribute;
+        const ejPosArr = ejPosAttr.array as Float32Array;
+        const ejHeatAttr = lavaEjectaGeo.attributes.aHeat as THREE.BufferAttribute;
+        const ejHeatArr = ejHeatAttr.array as Float32Array;
+        for (let i = 0; i < ejectaCount; i++) {
+          const st = ejectaState[i];
+          st.age += dt;
+          if (st.age >= st.life) {
+            st.age %= st.life;
+            const spreadAng = Math.random() * Math.PI * 2;
+            const spreadSpd = 1.2 + Math.random() * 7.8;
+            st.vx = Math.cos(spreadAng) * spreadSpd;
+            st.vy = 10.5 + Math.random() * 13.5;
+            st.vz = Math.sin(spreadAng) * spreadSpd;
+          }
+          const t = st.age;
+          const off = i * 3;
+          ejPosArr[off] = craterPos[0] + st.vx * t;
+          ejPosArr[off + 1] = craterPos[1] + st.vy * t - 7.0 * t * t;
+          ejPosArr[off + 2] = craterPos[2] + st.vz * t;
+          ejHeatArr[i] = Math.max(0, Math.min(1, 1 - (t / st.life) * 0.88));
+        }
+        ejPosAttr.needsUpdate = true;
+        ejHeatAttr.needsUpdate = true;
+
+        // Animated downward-flowing lava streams along the volcano flanks
+        const flPosAttr = lavaFlowGeo.attributes.position as THREE.BufferAttribute;
+        const flPosArr = flPosAttr.array as Float32Array;
+        const flHeatAttr = lavaFlowGeo.attributes.aHeat as THREE.BufferAttribute;
+        const flHeatArr = flHeatAttr.array as Float32Array;
+        for (let i = 0; i < flowCount; i++) {
+          const fl = flowState[i];
+          fl.t = (fl.t + dt * fl.speed) % 1;
+          const path = lavaStreamPaths[fl.pathIdx];
+          const segFloat = fl.t * (path.length - 1);
+          const segIdx = Math.min(path.length - 2, Math.floor(segFloat));
+          const segT = segFloat - segIdx;
+          const p0 = path[segIdx];
+          const p1 = path[segIdx + 1];
+          const uPos = p0[0] + (p1[0] - p0[0]) * segT + Math.sin(elapsed * 2.2 + fl.phase) * 0.0016;
+          const vPos = p0[1] + (p1[1] - p0[1]) * segT;
+          skyUvToOffset(uPos, vPos, 84, scratchFlowCoord);
+          const off = i * 3;
+          flPosArr[off] = scratchFlowCoord[0];
+          flPosArr[off + 1] = scratchFlowCoord[1];
+          flPosArr[off + 2] = scratchFlowCoord[2];
+          flHeatArr[i] = 0.35 + (1 - fl.t) * 0.65 * (0.75 + 0.25 * Math.sin(elapsed * 4.0 + fl.phase));
+        }
+        flPosAttr.needsUpdate = true;
+        flHeatAttr.needsUpdate = true;
+      } else if (activeEnvironment === 'hurricane') {
+        hurricaneInnerWall.rotation.y += dt * 1.25;
+        hurricaneOuterWall.rotation.y += dt * 0.78;
+        const windPosAttr = windLineGeo.attributes.position as THREE.BufferAttribute;
+        const windArr = windPosAttr.array as Float32Array;
+        for (let i = 0; i < windStreakCount; i++) {
+          const st = windStreaks[i];
+          st.angle += dt * st.angularSpeed;
+          const r = hurricaneRadiusBase * st.radiusFactor;
+          const yBase = st.baseY + Math.sin(elapsed * 1.8 + st.yPhase) * 0.7;
+          const a0 = st.angle;
+          const a1 = st.angle + st.arcLen;
+          const off = i * 6;
+          windArr[off] = Math.cos(a0) * r;
+          windArr[off + 1] = yBase;
+          windArr[off + 2] = Math.sin(a0) * r;
+          windArr[off + 3] = Math.cos(a1) * r;
+          windArr[off + 4] = yBase + st.tilt;
+          windArr[off + 5] = Math.sin(a1) * r;
+        }
+        windPosAttr.needsUpdate = true;
+        const flash = Math.pow(
+          Math.max(0, Math.sin(elapsed * 0.75) * Math.sin(elapsed * 2.1) * Math.sin(elapsed * 4.7)),
+          14
+        );
+        rimLight.intensity = 0.8 + flash * 3.4;
+        hemiLight.intensity = 0.88 + flash * 0.9;
       }
-      if (weatherPoints.visible || snowPoints.visible) {
+      if (weatherPoints.visible || snowPoints.visible || emberPoints.visible) {
         // Camera-local weather volume: climate follows the player's view instead
         // of filling and updating the entire board.
         weatherAnchor.position.x = camera.position.x;
         weatherAnchor.position.z = camera.position.z;
-        weatherAnchor.position.y = snowPoints.visible ? camera.position.y : 0;
+        weatherAnchor.position.y = snowPoints.visible || emberPoints.visible ? camera.position.y : 0;
       }
-      if ((weatherPoints.visible || snowPoints.visible) && ++weatherFrame % 2 === 0) {
+      if ((weatherPoints.visible || snowPoints.visible || emberPoints.visible) && ++weatherFrame % 2 === 0) {
         const wPos = weatherGeo.attributes.position as THREE.BufferAttribute;
         const wArray = wPos.array as Float32Array;
         const weatherDt = Math.min(0.05, dt * 2);
-        const activeWeatherCount = activeEnvironment === 'fog' ? 380 : weatherCount;
+        const activeWeatherCount =
+          activeEnvironment === 'fog'
+            ? 380
+            : activeEnvironment === 'volcano'
+            ? 420
+            : activeEnvironment === 'hurricane'
+            ? 560
+            : weatherCount;
         for (let i = 0; i < activeWeatherCount; i++) {
           const offset = i * 3;
           let wx = wArray[offset];
@@ -4031,6 +4483,28 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             wx += weatherDt * (0.45 + (seed % 0.35));
             wy = 0.7 + ((seed * 3.7) % 4.5) + Math.sin(elapsed * 0.5 + seed) * 0.25;
             if (wx > 22) wx = -22;
+          } else if (activeEnvironment === 'volcano') {
+            wy += weatherDt * (1.1 + (seed % 1.4));
+            wx += Math.sin(elapsed * 1.4 + seed) * weatherDt * 0.85 + weatherDt * 0.35;
+            wz += Math.cos(elapsed * 1.1 + seed) * weatherDt * 0.65;
+            if (wy > 16) {
+              wy = -6;
+              wx = (Math.random() - 0.5) * 44;
+              wz = (Math.random() - 0.5) * 44;
+            }
+          } else if (activeEnvironment === 'hurricane') {
+            const r = Math.max(4, Math.hypot(wx, wz));
+            const ang = Math.atan2(wz, wx) + weatherDt * (2.6 + (seed % 1.8));
+            wx = Math.cos(ang) * r;
+            wz = Math.sin(ang) * r;
+            wy -= weatherDt * (2.8 + (seed % 2.0));
+            if (wy < -2) {
+              wy = 12 + Math.random() * 8;
+              const newAng = Math.random() * Math.PI * 2;
+              const newRad = 5 + Math.random() * 17;
+              wx = Math.cos(newAng) * newRad;
+              wz = Math.sin(newAng) * newRad;
+            }
           } else if (activeEnvironment === 'sinister') {
             wy += weatherDt * (0.55 + (seed % 0.5));
             wx += Math.sin(elapsed * 0.8 + seed) * weatherDt * 0.45;
@@ -4229,6 +4703,17 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       weatherGeo.dispose();
       weatherMat.dispose();
       snowMat.dispose();
+      emberMat.dispose();
+      volcanoGlowMat.dispose();
+      lavaEjectaGeo.dispose();
+      lavaEjectaMat.dispose();
+      lavaFlowGeo.dispose();
+      lavaFlowMat.dispose();
+      hurricaneWallGeo.dispose();
+      hurricaneInnerWallMat.dispose();
+      hurricaneOuterWallMat.dispose();
+      windLineGeo.dispose();
+      windLineMat.dispose();
       weatherTexture.dispose();
       unitBoxGeo.dispose();
       topCapGeo.dispose();

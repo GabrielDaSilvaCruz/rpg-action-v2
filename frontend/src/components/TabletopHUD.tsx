@@ -305,6 +305,8 @@ const SCENE_ENVIRONMENTS: { id: SceneEnvironment; label: string; title: string; 
   { id: 'sinister', label: '🕯️ Sinistro', title: 'Sinistro', description: 'Céu rubro e iluminação ameaçadora.' },
   { id: 'fog', label: '🌫️ Névoa', title: 'Névoa Densa', description: 'Visibilidade curta e clima no estilo Silent Hill.' },
   { id: 'snow', label: '❄️ Neve', title: 'Nevasca', description: 'Inverno encoberto, frio e neve forte.' },
+  { id: 'volcano', label: '🌋 Vulcão', title: 'Vulcão em Erupção', description: 'Vulcão ativo no horizonte com pluma de fogo, cinzas e brasas incandescentes.' },
+  { id: 'hurricane', label: '🌀 Furacão', title: 'Olho do Furacão', description: 'Muralha giratória de tempestade com ventos fortíssimos passando em volta.' },
   { id: 'interior-wood', label: '🏠 Casa / Taverna', title: 'Casa / Taverna', description: 'Interior modular com blocos de madeira.' },
   { id: 'interior-mansion', label: '🖼️ Mansão', title: 'Mansão', description: 'Interior escuro com materiais nobres.' },
   { id: 'interior-castle', label: '🏰 Castelo', title: 'Castelo', description: 'Interior medieval construído em pedra.' },
@@ -2768,6 +2770,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             sinister: '🕯️ Sinistro',
                             fog: '🌫️ Névoa',
                             snow: '❄️ Neve',
+                            volcano: '🌋 Vulcão',
+                            hurricane: '🌀 Furacão',
                             'interior-wood': '🏠 Casa / Taverna',
                             'interior-mansion': '🖼️ Mansão',
                             'interior-castle': '🏰 Castelo',
@@ -2787,7 +2791,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         })()}
                       </div>
                       <span className="text-[10px] text-stone-500 hidden sm:inline">
-                        6 céus com nuvens · 3 interiores (Casa, Mansão, Castelo)
+                        8 céus & climas · 3 interiores (Casa, Mansão, Castelo)
                       </span>
                     </div>
 
@@ -6174,6 +6178,18 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         icon: '❄️',
                         name: 'Neve',
                         desc: 'Céu invernal nublado com flocos caindo no tabuleiro',
+                      },
+                      {
+                        id: 'volcano',
+                        icon: '🌋',
+                        name: 'Vulcão em Erupção',
+                        desc: 'Vulcão ativo no horizonte com pluma de fogo, cinzas e brasas incandescentes',
+                      },
+                      {
+                        id: 'hurricane',
+                        icon: '🌀',
+                        name: 'Olho do Furacão',
+                        desc: 'Muralha giratória de tempestade com ventos fortíssimos passando em volta',
                       },
                     ] as { id: SceneEnvironment; icon: string; name: string; desc: string }[]
                   ).map((env) => {

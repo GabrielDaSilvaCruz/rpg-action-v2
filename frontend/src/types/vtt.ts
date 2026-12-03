@@ -301,6 +301,8 @@ export type SceneEnvironment =
   | 'sinister'
   | 'fog'
   | 'snow'
+  | 'volcano'
+  | 'hurricane'
   | 'interior-wood'
   | 'interior-mansion'
   | 'interior-castle';
