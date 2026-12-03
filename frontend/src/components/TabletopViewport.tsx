@@ -2850,6 +2850,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     let pointerDownPos = { x: 0, y: 0 };
     let rightDownPos = { x: 0, y: 0 };
     let isPainting = false;
+    let hasPaintDragged = false;
     let isMeasuring = false;
     let isBoxSelecting = false;
     let boxStartCell: { x: number; z: number } | null = null;
@@ -2869,15 +2870,17 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       _mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
     };
 
-    const raycastGridCell = (): { x: number; z: number; y: number } | null => {
+    const raycastGridCell = (floorOnly = false): { x: number; z: number; y: number } | null => {
       _raycaster.setFromCamera(_mouse, camera);
-      const hits = _raycaster.intersectObjects(tileRaycastTargets, true);
+      const targets = floorOnly ? [raycastFloorPlane] : tileRaycastTargets;
+      const hits = _raycaster.intersectObjects(targets, true);
       if (hits.length === 0) return null;
 
-      for (const hit of hits) {
-        if (typeof hit.object.userData?.gridX === 'number') {
-          const gx = hit.object.userData.gridX;
-          const gz = hit.object.userData.gridZ;
+      if (!floorOnly) {
+        const firstHit = hits[0];
+        if (typeof firstHit.object.userData?.gridX === 'number') {
+          const gx = firstHit.object.userData.gridX;
+          const gz = firstHit.object.userData.gridZ;
           return {
             x: gx,
             z: gz,
@@ -2885,11 +2888,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           };
         }
       }
-      // Fallback to floor plane
+      // Floor plane intersection (clamped to current board dimensions)
       const floorHit = hits.find((h) => h.object === raycastFloorPlane);
       if (floorHit) {
-        const gx = Math.max(0, Math.min(15, Math.round(floorHit.point.x)));
-        const gz = Math.max(0, Math.min(15, Math.round(floorHit.point.z)));
+        const gx = Math.max(0, Math.min(boardCols - 1, Math.round(floorHit.point.x)));
+        const gz = Math.max(0, Math.min(boardRows - 1, Math.round(floorHit.point.z)));
         return {
           x: gx,
           z: gz,
@@ -2913,8 +2916,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       // Exact/quarter-cell sub-grid precision
       const pt = hits[0].point;
-      const sx = Math.max(0, Math.min(15.5, Math.round(pt.x * 4) / 4));
-      const sz = Math.max(0, Math.min(15.5, Math.round(pt.z * 4) / 4));
+      const sx = Math.max(0, Math.min(boardCols - 0.5, Math.round(pt.x * 4) / 4));
+      const sz = Math.max(0, Math.min(boardRows - 0.5, Math.round(pt.z * 4) / 4));
       return {
         x: sx,
         z: sz,
@@ -3031,7 +3034,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const cell =
         propsRef.current.toolMode === 'measure'
           ? raycastMeasurePoint(propsRef.current.measureSnap && !e.shiftKey)
-          : raycastGridCell();
+          : raycastGridCell(propsRef.current.toolMode === 'sculpt');
       if (!cell) {
         hoverCursor.visible = false;
         pathLine.visible = false;
@@ -3054,10 +3057,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       if (isPainting && propsRef.current.toolMode === 'sculpt' && propsRef.current.role === 'gm') {
-        const k = tileKey(cell.x, cell.z);
-        if (k !== lastPaintedKey) {
-          lastPaintedKey = k;
-          paintCellAt(cell.x, cell.z);
+        if (!hasPaintDragged && Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y) > 5) {
+          hasPaintDragged = true;
+        }
+        if (hasPaintDragged) {
+          const k = tileKey(cell.x, cell.z);
+          if (k !== lastPaintedKey) {
+            lastPaintedKey = k;
+            paintCellAt(cell.x, cell.z);
+          }
         }
       }
 
@@ -3180,9 +3188,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       ) {
         controls.enabled = false;
         isPainting = true;
+        hasPaintDragged = false;
         propsRef.current.onSculptStrokeStart?.();
         updateMouseFromEvent(e);
-        const cell = raycastGridCell();
+        const cell = raycastGridCell(true);
         if (cell) {
           lastPaintedKey = tileKey(cell.x, cell.z);
           paintCellAt(cell.x, cell.z);
@@ -3314,6 +3323,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       if (isPainting) {
         isPainting = false;
+        hasPaintDragged = false;
         lastPaintedKey = '';
         controls.enabled = true;
         propsRef.current.onSculptStrokeEnd?.();

@@ -1413,9 +1413,19 @@ export default function App() {
     setRole(nextRole);
     if (nextRole === 'player') {
       setContextMenu(null);
-      if (toolMode === 'sculpt' || toolMode === 'annotate') {
+      if (toolMode === 'sculpt' || toolMode === 'annotate' || toolMode === 'select') {
         setToolMode('interact');
         setSelectedAnnotationId(null);
+      }
+      const myMini =
+        findPlayerControlledMini(sceneFilteredRoomState.miniatures) ||
+        findPlayerControlledMini(roomState.miniatures);
+      if (myMini) {
+        setSelectedMiniId(myMini.id);
+        setSelectedMiniIds([myMini.id]);
+      } else {
+        setSelectedMiniId(null);
+        setSelectedMiniIds([]);
       }
     }
     sendWs({
@@ -1813,40 +1823,82 @@ export default function App() {
     [role, recordHistory, sendWs]
   );
 
-  // Auto-foco e seleção imediata no personagem do jogador ao entrar na mesa
-  const autoAssignedRef = useRef(false);
-  useEffect(() => {
-    if (inLobby || autoAssignedRef.current) return;
-    const minis = Object.values(roomState.miniatures || {});
-    if (minis.length === 0) return;
-
-    // 1. Procura miniatura que já tenha o nome deste jogador como dona
-    let myMini = minis.find(
-      (m) =>
-        !m.isPropOnly &&
-        m.ownerName &&
-        m.ownerName.trim().toLowerCase() === userName.trim().toLowerCase()
-    );
-
-    // 2. Se for jogador e ainda não tiver miniatura vinculada, associa ao primeiro herói desocupado
-    if (!myMini && role === 'player') {
-      myMini = minis.find(
+  const findPlayerControlledMini = useCallback(
+    (minisMap: Record<string, MiniatureData>): MiniatureData | undefined => {
+      const minis = Object.values(minisMap || {});
+      const normalizedUser = userName.trim().toLowerCase();
+      // 1. Miniatura cujo ownerName é este jogador
+      const owned = minis.find(
+        (m) =>
+          !m.isPropOnly &&
+          !m.sheet?.isMonster &&
+          m.ownerName &&
+          m.ownerName.trim().toLowerCase() === normalizedUser
+      );
+      if (owned) return owned;
+      // 2. Miniatura com o mesmo nome do jogador (sem dono __GM__)
+      const byName = minis.find(
+        (m) =>
+          !m.isPropOnly &&
+          !m.sheet?.isMonster &&
+          m.ownerName !== '__GM__' &&
+          m.name.trim().toLowerCase() === normalizedUser
+      );
+      if (byName) return byName;
+      // 3. Primeiro herói desocupado
+      return minis.find(
         (m) =>
           !m.isPropOnly &&
           !m.sheet?.isMonster &&
           m.ownerName !== '__GM__' &&
           (!m.ownerName || m.ownerName.trim() === '')
       );
-      if (myMini) {
-        handleUpdateMini(myMini.id, { ownerName: userName });
-      }
-    }
+    },
+    [userName]
+  );
+
+  // Mantém o personagem do jogador sempre selecionado por padrão quando estiver no modo Jogador
+  const autoClaimedMiniIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (inLobby || role !== 'player') return;
+    const normalizedUser = userName.trim().toLowerCase();
+    const sceneMinis = sceneFilteredRoomState.miniatures || {};
+    const currentSel = selectedMiniId ? sceneMinis[selectedMiniId] : undefined;
+    const isCurrentValidPlayerChar =
+      Boolean(currentSel) &&
+      !currentSel!.isPropOnly &&
+      !currentSel!.sheet?.isMonster &&
+      currentSel!.ownerName !== '__GM__' &&
+      (!currentSel!.ownerName ||
+        currentSel!.ownerName.trim().toLowerCase() === normalizedUser);
+
+    if (isCurrentValidPlayerChar) return;
+
+    const myMini =
+      findPlayerControlledMini(sceneMinis) ||
+      findPlayerControlledMini(roomState.miniatures || {});
 
     if (myMini) {
-      autoAssignedRef.current = true;
+      if (
+        (!myMini.ownerName || myMini.ownerName.trim() === '') &&
+        !autoClaimedMiniIdsRef.current.has(myMini.id)
+      ) {
+        autoClaimedMiniIdsRef.current.add(myMini.id);
+        handleUpdateMini(myMini.id, { ownerName: userName });
+      }
       setSelectedMiniId(myMini.id);
+      setSelectedMiniIds([myMini.id]);
     }
-  }, [inLobby, roomState.miniatures, userName, role, handleUpdateMini]);
+  }, [
+    inLobby,
+    role,
+    userName,
+    selectedMiniId,
+    sceneFilteredRoomState.miniatures,
+    roomState.miniatures,
+    findPlayerControlledMini,
+    handleUpdateMini,
+  ]);
 
   const handleSaveSheet = useCallback(
     (
@@ -3411,6 +3463,14 @@ export default function App() {
         onTriggerAttack={handleTriggerAttack}
         cameraCommand={cameraCommand}
         onSelectMini={(id) => {
+          if (role === 'player' && !id) {
+            const fallback =
+              findPlayerControlledMini(sceneFilteredRoomState.miniatures) ||
+              findPlayerControlledMini(roomState.miniatures);
+            setSelectedMiniId(fallback?.id || null);
+            setSelectedMiniIds(fallback ? [fallback.id] : []);
+            return;
+          }
           setSelectedMiniId(id);
           setSelectedMiniIds(id ? [id] : []);
         }}

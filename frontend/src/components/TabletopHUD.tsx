@@ -5203,7 +5203,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           >
                             {CURATED_3D_CATALOG.filter((c) => c.category === 'character').map((c) => (
                               <option key={c.id} value={c.id}>
-                                Xadrez .STL: {c.name}
+                                {c.title || c.name}
                               </option>
                             ))}
                           </select>
