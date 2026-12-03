@@ -3756,7 +3756,19 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               movedAny = true;
             }
           }
-          if (movedAny) audioSynth.playCursorMove();
+          if (movedAny) {
+            const movedChars = multiIds
+              .map((id) => rs.miniatures[id])
+              .filter((m): m is MiniatureData => Boolean(m && !m.isPropOnly));
+            if (movedChars.length > 0) {
+              const largest = movedChars.reduce((best, cur) =>
+                cur.footprint * cur.scaleMultiplier > best.footprint * best.scaleMultiplier ? cur : best
+              );
+              audioSynth.playFootstep(largest.footprint, largest.scaleMultiplier);
+            } else {
+              audioSynth.playCursorMove();
+            }
+          }
           return;
         }
 
@@ -3778,7 +3790,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             if (targetX !== mini.x || targetZ !== mini.z) {
               // Mantém a rotação e move 1 casa exata (snap perfeito Yu-Gi-Oh)
               propsRef.current.onMoveMini(mini.id, targetX, targetZ, mini.rotationY);
-              audioSynth.playCursorMove();
+              if (!mini.isPropOnly) {
+                audioSynth.playFootstep(mini.footprint, mini.scaleMultiplier);
+              } else {
+                audioSynth.playCursorMove();
+              }
               lastActiveCell = { x: Math.floor(targetX), z: Math.floor(targetZ) };
 
               const surfY = getSurfaceYForCoord(rs, lastActiveCell.x, lastActiveCell.z);

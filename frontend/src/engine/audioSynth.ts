@@ -1,6 +1,99 @@
+type FootstepSize = 'small' | 'medium' | 'large';
+
+const FOOTSTEP_URLS: Record<FootstepSize, string> = {
+  small: '/sfx/footstep-small.mp3?v=2',
+  medium: '/sfx/footstep-medium.mp3?v=2',
+  large: '/sfx/footstep-large.mp3?v=3',
+};
+
+const FOOTSTEP_GAIN: Record<FootstepSize, number> = {
+  small: 0.48,
+  medium: 0.58,
+  large: 0.72,
+};
+
+const FOOTSTEP_MIN_INTERVAL_MS: Record<FootstepSize, number> = {
+  small: 180,
+  medium: 260,
+  large: 420,
+};
+
 class AudioSynth {
   private ctx: AudioContext | null = null;
+  private footstepBuffers: Partial<Record<FootstepSize, AudioBuffer>> = {};
+  private footstepLoading: Partial<Record<FootstepSize, Promise<AudioBuffer | null>>> = {};
+  private lastFootstepTime = 0;
   public muted = false;
+
+  private loadFootstepBuffer(size: FootstepSize): Promise<AudioBuffer | null> {
+    if (this.footstepBuffers[size]) {
+      return Promise.resolve(this.footstepBuffers[size]!);
+    }
+    if (this.footstepLoading[size]) {
+      return this.footstepLoading[size]!;
+    }
+    const ctx = this.ensureContext();
+    if (!ctx) return Promise.resolve(null);
+
+    const task = fetch(FOOTSTEP_URLS[size])
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.arrayBuffer();
+      })
+      .then((arr) => ctx.decodeAudioData(arr))
+      .then((decoded) => {
+        this.footstepBuffers[size] = decoded;
+        return decoded;
+      })
+      .catch(() => null);
+
+    this.footstepLoading[size] = task;
+    return task;
+  }
+
+  /**
+   * Reproduz 1 passo real conforme a escala efetiva do personagem (footprint * scaleMultiplier):
+   * pequeno (< 0.85), médio (0.85..1.65) ou grande (> 1.65).
+   */
+  public playFootstep(footprint = 1, scaleMultiplier = 1) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+
+    const effectiveSize = Math.max(0.25, (footprint || 1) * (scaleMultiplier || 1));
+    const size: FootstepSize =
+      effectiveSize < 0.85 ? 'small' : effectiveSize <= 1.65 ? 'medium' : 'large';
+
+    const nowMs = performance.now();
+    if (nowMs - this.lastFootstepTime < FOOTSTEP_MIN_INTERVAL_MS[size]) return;
+    this.lastFootstepTime = nowMs;
+
+    const playBuf = (buf: AudioBuffer) => {
+      if (this.muted) return;
+      const source = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      source.buffer = buf;
+      // Leve variação orgânica de pitch para passos repetidos soarem naturais
+      source.playbackRate.value = 0.94 + Math.random() * 0.12;
+      gain.gain.value = FOOTSTEP_GAIN[size];
+      source.connect(gain);
+      gain.connect(ctx.destination);
+      source.start(ctx.currentTime);
+    };
+
+    const cached = this.footstepBuffers[size];
+    if (cached) {
+      playBuf(cached);
+    } else {
+      // Pré-carrega os 3 tamanhos na primeira interação para zero latência nos próximos passos
+      (['small', 'medium', 'large'] as FootstepSize[]).forEach((s) => {
+        void this.loadFootstepBuffer(s);
+      });
+      void this.loadFootstepBuffer(size).then((buf) => {
+        if (buf) playBuf(buf);
+        else this.playMiniDrop();
+      });
+    }
+  }
 
   private ensureContext(): AudioContext | null {
     if (this.muted || typeof window === 'undefined') return null;
