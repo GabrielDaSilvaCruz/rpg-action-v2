@@ -531,9 +531,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.25));
     renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
     renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     renderer.domElement.style.touchAction = 'none';
 
@@ -583,6 +585,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const _cullFrustum = new THREE.Frustum();
     const _cullProjScreenMatrix = new THREE.Matrix4();
     const _cullSphere = new THREE.Sphere();
+    const _unitVec3 = new THREE.Vector3(1, 1, 1);
+    const _lastCamPos = new THREE.Vector3(Infinity, Infinity, Infinity);
+    const _lastCamQuat = new THREE.Quaternion();
+    let tilesCullDirty = true;
+    let shadowsDirty = true;
+    let shadowRefreshAccum = 0;
+    const markShadowsDirty = () => {
+      shadowsDirty = true;
+    };
 
     // First-person camera freelook & hidden-self state
     let fpYawOffset = 0;
@@ -2028,6 +2039,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       rebuildTileRaycastTargets();
+      tilesCullDirty = true;
+      markShadowsDirty();
     };
 
     const syncCollisionOverlays = (state: RoomState | null, visible: boolean) => {
@@ -2269,6 +2282,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             stoneBump: textures.chessStoneBump,
           });
           containerGroup.add(normalizedRoot);
+          markShadowsDirty();
           const modelEntry = miniEntries.get(mini.id);
           if (modelEntry) {
             modelEntry.animVisual = normalizedRoot;
@@ -2366,6 +2380,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           group.add(selectionRing);
 
           minisRoot.add(group);
+          markShadowsDirty();
           const entry: MiniVisualEntry = {
             group,
             targetX: mini.x,
@@ -2396,6 +2411,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           entry.animControl?.mixer.stopAllAction();
           minisRoot.remove(entry.group);
           miniEntries.delete(id);
+          markShadowsDirty();
         }
       }
     };
@@ -3995,6 +4011,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     function tick() {
       if (disposed) return;
+      if (typeof document !== 'undefined' && document.hidden) {
+        frameId = requestAnimationFrame(tick);
+        return;
+      }
       const rawDt = clock.getDelta();
       const dt = Math.min(rawDt, 0.05);
       const elapsed = clock.elapsedTime;
@@ -4169,10 +4189,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       // Smooth damped miniature movement + skeletal/procedural walking animation
       const propMoveFactor = 1 - Math.exp(-12 * dt);
       const charMoveFactor = 1 - Math.exp(-9.5 * dt);
+      let anyMiniMoved = false;
       miniEntries.forEach((entry, miniId) => {
         const dx = entry.targetX - entry.group.position.x;
         const dz = entry.targetZ - entry.group.position.z;
         const dist = Math.hypot(dx, dz);
+        if (dist > 0.015) anyMiniMoved = true;
 
         const factor = entry.isCharacter ? charMoveFactor : propMoveFactor;
         entry.group.position.x += dx * factor;
@@ -4261,21 +4283,48 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         entry.group.rotation.y += diffRot * (1 - Math.exp(-14 * dt));
       });
 
-      // Subtle brazier flame flicker & tile frustum/distance culling
+      // Atualiza o mapa de sombras apenas quando houver mudança na cena ou movimento (limitado a ~15fps durante movimento)
+      if (!isSoftwareGl && renderer.shadowMap.enabled) {
+        if (anyMiniMoved) {
+          shadowRefreshAccum += dt;
+          if (shadowRefreshAccum >= 0.066) {
+            shadowRefreshAccum = 0;
+            shadowsDirty = true;
+          }
+        }
+        if (shadowsDirty) {
+          renderer.shadowMap.needsUpdate = true;
+          shadowsDirty = false;
+        }
+      }
+
+      const camMovedForCull =
+        tilesCullDirty ||
+        _lastCamPos.distanceToSquared(camera.position) > 0.0004 ||
+        1 - Math.abs(_lastCamQuat.dot(camera.quaternion)) > 0.00005;
+      if (camMovedForCull) {
+        _lastCamPos.copy(camera.position);
+        _lastCamQuat.copy(camera.quaternion);
+        tilesCullDirty = false;
+      }
+
+      // Subtle brazier flame flicker & tile frustum/distance culling (só recalcula visibilidade quando a câmera/mapa muda)
       let idx = 0;
       tileEntries.forEach((t) => {
         idx++;
-        _cullSphere.center.set(t.group.position.x, t.group.position.y + 0.6, t.group.position.z);
-        _cullSphere.radius = 1.65;
-        const distToCam = camera.position.distanceTo(_cullSphere.center);
-        const tileVisible =
-          distToCam <= tileCullDist && _cullFrustum.intersectsSphere(_cullSphere);
-        t.group.visible = tileVisible;
+        if (camMovedForCull) {
+          _cullSphere.center.set(t.group.position.x, t.group.position.y + 0.6, t.group.position.z);
+          _cullSphere.radius = 1.65;
+          const distToCam = camera.position.distanceTo(_cullSphere.center);
+          const tileVisible =
+            distToCam <= tileCullDist && _cullFrustum.intersectsSphere(_cullSphere);
+          t.group.visible = tileVisible;
 
-        if (t.pointLight) {
-          t.pointLight.visible = tileVisible && distToCam <= 18;
+          if (t.pointLight) {
+            t.pointLight.visible = tileVisible && distToCam <= 18;
+          }
         }
-        if (tileVisible && t.flameMesh && t.pointLight) {
+        if (t.group.visible && t.flameMesh && t.pointLight) {
           const wave = Math.sin(elapsed * 9.5 + idx * 1.7) * 0.12 + Math.cos(elapsed * 14 + idx) * 0.08;
           t.flameMesh.scale.set(1 + wave * 0.4, 1 + wave, 1 + wave * 0.4);
           t.pointLight.intensity = 3.1 + wave * 1.8;
@@ -4714,7 +4763,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       // Animação de bounce suave do cursor de seleção Yu-Gi-Oh
-      hoverCursor.scale.lerp(new THREE.Vector3(1, 1, 1), Math.min(1, dt * 14));
+      hoverCursor.scale.lerp(_unitVec3, Math.min(1, dt * 14));
 
       renderer.render(scene, camera);
 

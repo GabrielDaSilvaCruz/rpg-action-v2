@@ -21,7 +21,8 @@ const inFlightAssetFetches = new Map<string, Promise<ArrayBuffer>>();
 const parsedModelCache = new Map<string, THREE.Object3D>();
 const inFlightModelParses = new Map<string, Promise<THREE.Object3D>>();
 const inFlightModelLoads = new Map<string, Promise<THREE.Object3D>>();
-const MAX_MODEL_TEXTURE_DIM = 1024;
+const MAX_MODEL_TEXTURE_DIM = 512;
+const MAX_PARSED_MODEL_CACHE = 36;
 const stlLoader = new STLLoader();
 
 const MATERIAL_TEXTURE_KEYS = [
@@ -393,7 +394,27 @@ export async function parseRawModel(
     }
 
     if (cacheKey) {
+      if (parsedModelCache.has(cacheKey)) {
+        parsedModelCache.delete(cacheKey);
+      }
       parsedModelCache.set(cacheKey, parsed);
+      // Limita o cache de modelos parseados (LRU) para evitar estourar RAM/VRAM ao navegar no catálogo
+      while (parsedModelCache.size > MAX_PARSED_MODEL_CACHE) {
+        const oldestKey = parsedModelCache.keys().next().value;
+        if (!oldestKey || oldestKey === cacheKey) break;
+        const oldestObj = parsedModelCache.get(oldestKey);
+        if (oldestObj) {
+          oldestObj.traverse((child) => {
+            const mesh = child as THREE.Mesh;
+            if (mesh.isMesh) {
+              mesh.geometry?.dispose();
+              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+              mats.forEach((m) => m && disposeMaterialWithTextures(m));
+            }
+          });
+        }
+        parsedModelCache.delete(oldestKey);
+      }
       // Libera o ArrayBuffer bruto da RAM assim que o modelo 3D já está em cache
       rawAssetCache.delete(cacheKey);
     }

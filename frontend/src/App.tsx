@@ -42,8 +42,14 @@ import {
   exportActorAsJson,
   importActorFromJson,
 } from './utils/actorStorage';
-import { getEffectiveCatalogItem } from './utils/assetCatalog';
-import { AiScenarioPlan, AiSheetPatch, VALID_PROPS, VALID_TERRAINS } from './utils/aiScenario';
+import { getEffectiveCatalog, getEffectiveCatalogItem } from './utils/assetCatalog';
+import {
+  AiScenarioPlan,
+  AiSheetPatch,
+  LEGACY_PROP_TO_CATALOG_ID,
+  normalizeAiTerrain,
+  VALID_ENVIRONMENTS,
+} from './utils/aiScenario';
 import { canUserEditSheet, parseDiceFormula, resolveMiniSheet } from './utils/sheetTemplates';
 import { BOARD_COLS, BOARD_ROWS, buildMapPreset } from './utils/mapPresets';
 import {
@@ -347,8 +353,8 @@ export default function App() {
 
     return {
       ...roomState,
-      cols: activeScene.cols || roomState.cols || 20,
-      rows: activeScene.rows || roomState.rows || 20,
+      cols: Math.max(4, Math.min(32, activeScene.cols || roomState.cols || 20)),
+      rows: Math.max(4, Math.min(32, activeScene.rows || roomState.rows || 20)),
       tiles: activeScene.tiles || {},
       annotations: activeScene.annotations || {},
       miniatures: filteredMiniatures,
@@ -2300,8 +2306,8 @@ export default function App() {
   const handleResizeBoard = useCallback(
     (cols: number, rows: number) => {
       if (role !== 'gm') return;
-      if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 4 || rows < 4 || cols > 64 || rows > 64) {
-        showError('Escolha de 4 a 64 colunas e linhas para o tabuleiro.');
+      if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 4 || rows < 4 || cols > 32 || rows > 32) {
+        showError('Escolha de 4 a 32 colunas e linhas para o tabuleiro.');
         return;
       }
 
@@ -2582,7 +2588,7 @@ export default function App() {
       const baseCols = currScene?.cols || roomStateRef.current.cols || BOARD_COLS;
       const baseRows = currScene?.rows || roomStateRef.current.rows || BOARD_ROWS;
       const validDim = (v: unknown) =>
-        typeof v === 'number' && Number.isInteger(v) && v >= 4 && v <= 64 ? v : null;
+        typeof v === 'number' && Number.isInteger(v) && v >= 4 && v <= 32 ? v : null;
       const requestedCols = validDim(plan.cols);
       const requestedRows = validDim(plan.rows);
       const cols = (mode === 'new' || plan.clear !== false) && requestedCols ? requestedCols : baseCols;
@@ -2630,7 +2636,8 @@ export default function App() {
       };
 
       for (const fill of plan.fills || []) {
-        if (!VALID_TERRAINS.includes(fill.terrain as TileCell['terrain'])) continue;
+        const terrain = normalizeAiTerrain(fill.terrain);
+        if (!terrain) continue;
         const x1 = clampInt(Math.min(fill.x1, fill.x2), cols);
         const x2 = clampInt(Math.max(fill.x1, fill.x2), cols);
         const z1 = clampInt(Math.min(fill.z1, fill.z2), rows);
@@ -2638,17 +2645,23 @@ export default function App() {
         for (let x = x1; x <= x2; x += 1) {
           for (let z = z1; z <= z2; z += 1) {
             const cell = getCell(x, z);
-            cell.terrain = fill.terrain as TileCell['terrain'];
+            cell.terrain = terrain;
             cell.elevation = clampElev(fill.elevation);
           }
         }
       }
+      // Converte eventuais props legados da IA em objetos 3D reais do catálogo homologado
+      const translatedLegacyObjects: NonNullable<AiScenarioPlan['objects']> = [];
       for (const item of plan.props || []) {
-        if (!VALID_PROPS.includes(item.prop as TileCell['prop'])) continue;
-        const cell = getCell(clampInt(item.x, cols), clampInt(item.z, rows));
-        cell.prop = item.prop as TileCell['prop'];
-        cell.propRotation = ((Math.round(Number(item.rotation) || 0) % 4) + 4) % 4;
-        if (item.elevation !== undefined) cell.elevation = clampElev(item.elevation);
+        const mappedId = LEGACY_PROP_TO_CATALOG_ID[String(item.prop || '').trim().toLowerCase()];
+        if (mappedId) {
+          translatedLegacyObjects.push({
+            asset: mappedId,
+            x: item.x,
+            z: item.z,
+            rotation: item.rotation,
+          });
+        }
       }
       for (const block of plan.blocks || []) {
         const x1 = clampInt(Math.min(block.x1, block.x2 ?? block.x1), cols);
@@ -2683,10 +2696,31 @@ export default function App() {
       const buildObjects = () => {
         const created: MiniatureData[] = [];
         const existingMinis = Object.values(roomStateRef.current.miniatures || {});
-        for (const item of plan.objects || []) {
+        const catalogList = getEffectiveCatalog();
+        const normalizeKey = (s: string) =>
+          s
+            .trim()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '');
+        const resolveCatalogAsset = (rawId: string) => {
+          const cleanId = rawId.replace(/^cat:/, '').trim();
+          const direct = getEffectiveCatalogItem(cleanId);
+          if (direct) return direct;
+          const kebab = normalizeKey(cleanId);
+          const byKebab = getEffectiveCatalogItem(kebab);
+          if (byKebab) return byKebab;
+          return catalogList.find(
+            (c) => normalizeKey(c.title) === kebab || normalizeKey(c.name) === kebab
+          );
+        };
+        const allPlannedObjects = [...(plan.objects || []), ...translatedLegacyObjects];
+        for (const item of allPlannedObjects) {
           const rawAsset = String(item.asset || '').trim();
           const cleanId = rawAsset.replace(/^cat:/, '');
-          const asset = getEffectiveCatalogItem(cleanId);
+          const asset = resolveCatalogAsset(rawAsset);
           if (asset) {
             const offset = asset.footprint % 2 === 0 ? 0.5 : 0;
             const isMonster = !asset.isPropOnly && asset.category === 'monster';
@@ -2715,9 +2749,9 @@ export default function App() {
               ownerName: asset.isPropOnly || isMonster ? '__GM__' : '',
               isPropOnly: asset.isPropOnly,
               aiDescription: asset.description,
-              collision: asset.collision ? true : null,
-              collisionWidth: asset.collision ? asset.collisionWidth : null,
-              collisionDepth: asset.collision ? asset.collisionDepth : null,
+              collision: asset.collision,
+              collisionWidth: asset.collisionWidth,
+              collisionDepth: asset.collisionDepth,
               sceneId: targetSceneId,
             });
             continue;
@@ -2773,9 +2807,14 @@ export default function App() {
           handlePaintTile(blank(existing.x, existing.z));
         }
       }
+      const requestedEnv =
+        plan.environment && VALID_ENVIRONMENTS.includes(plan.environment)
+          ? plan.environment
+          : undefined;
       if (mode === 'replace') {
         planned.forEach((cell) => handlePaintTile(cell));
         handleSculptStrokeEnd();
+        if (requestedEnv) handleChangeEnvironment(requestedEnv);
         if (plan.clear !== false) removeObjectsIn('all');
         else if (plan.removeObjects?.length) removeObjectsIn(plan.removeObjects);
         spawnObjects();
@@ -2827,6 +2866,7 @@ export default function App() {
           id: newSceneId,
           name: String(plan.name || 'Cenário da IA').slice(0, 60),
           presetName: 'blank',
+          environment: requestedEnv,
           cols,
           rows,
           tiles,
@@ -2862,7 +2902,7 @@ export default function App() {
         sendWs({ type: 'annotation:create', payload: { annotation, sceneId: viewSceneIdRef.current } });
       }
     },
-    [handleCreateScene, handleCreateMini, handleDeleteMini, handlePaintTile, handleSculptStrokeStart, handleSculptStrokeEnd, recordHistory, sendWs, userName]
+    [handleChangeEnvironment, handleCreateScene, handleCreateMini, handleDeleteMini, handlePaintTile, handleSculptStrokeStart, handleSculptStrokeEnd, recordHistory, sendWs, userName]
   );
 
   const handleDeleteScene = useCallback(

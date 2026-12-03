@@ -178,7 +178,7 @@ function buildRoomContext(
     }));
 
   const letters: Record<string, string> = {
-    void: '.', stone: 's', grass: 'g', wood: 'w', cobble: 'c', water: '~', lava: 'L',
+    void: '.', stone: 's', grass: 'g', wood: 'w', cobble: 'c', water: '~', lava: 'L', snow: 'N', sand: 'a',
   };
   const terrainGrid: string[] = [];
   const elevationGrid: string[] = [];
@@ -235,44 +235,52 @@ function buildRoomContext(
     monster: ['monstro', 'inimigo', 'chefe', 'dragao', 'morto', 'demonio'],
   };
   const normalizedRequest = normalizeSearch(requestText);
-  const catalogLimit = task === 'scenario' ? 60 : 45;
-  const objectCatalog = getEffectiveCatalog()
-    .map((item, index) => {
-      const searchable = normalizeSearch(
-        `${item.id} ${item.title} ${item.description} ${item.category}`
-      );
-      let score = requestTokens.reduce(
-        (total, token) => total + (searchable.includes(token) ? 12 : 0),
-        0
-      );
-      if (categoryHints[item.category]?.some((hint) => normalizedRequest.includes(hint))) {
-        score += 30;
-      }
-      if (task === 'scenario' && item.isPropOnly) score += 5;
-      if (task === 'character-sheet' && !item.isPropOnly) score += 5;
-      return { item, index, score };
-    })
-    .sort((a, b) => b.score - a.score || a.index - b.index)
-    .slice(0, catalogLimit)
-    .map(({ item }) => ({
-      id: item.id,
-      title: item.title,
-      description: item.description.slice(0, 220),
-      category: item.category,
-      prop: item.isPropOnly,
-      size: item.footprint,
-      collision: item.collision,
-      collisionWidth: item.collisionWidth,
-      collisionDepth: item.collisionDepth,
-    }));
+  const fullCatalog = getEffectiveCatalog();
+  const scoreItem = (item: (typeof fullCatalog)[number]) => {
+    const searchable = normalizeSearch(
+      `${item.id} ${item.title} ${item.description} ${item.category}`
+    );
+    let score = requestTokens.reduce(
+      (total, token) => total + (searchable.includes(token) ? 12 : 0),
+      0
+    );
+    if (categoryHints[item.category]?.some((hint) => normalizedRequest.includes(hint))) {
+      score += 30;
+    }
+    return score;
+  };
+  const compactCatalogEntry = (item: (typeof fullCatalog)[number]) => ({
+    id: item.id,
+    title: item.title,
+    cat: item.category,
+    size: item.footprint,
+    col: item.collision ? `${item.collisionWidth}x${item.collisionDepth}` : false,
+    desc: item.description.slice(0, 95),
+  });
+  // Sempre inclui TODOS os modelos de cenário (home, nature, tavern, dungeon) para a IA nunca perder casas, árvores ou móveis,
+  // mais os melhores personagens (NPCs/heróis) e monstros relevantes ao pedido.
+  const sceneryItems = fullCatalog
+    .filter((item) => item.isPropOnly)
+    .sort((a, b) => {
+      if (a.category === 'home' && b.category !== 'home') return -1;
+      if (b.category === 'home' && a.category !== 'home') return 1;
+      return scoreItem(b) - scoreItem(a);
+    });
+  const actorLimit = task === 'character-sheet' ? 56 : 30;
+  const actorItems = fullCatalog
+    .filter((item) => !item.isPropOnly)
+    .sort((a, b) => scoreItem(b) - scoreItem(a))
+    .slice(0, actorLimit);
+  const objectCatalog = [...sceneryItems, ...actorItems].map(compactCatalogEntry);
 
   const context: Record<string, any> = {
-    boardSummary: `Tabuleiro atual: ${roomState.cols} colunas (x de 0 a ${roomState.cols - 1}) x ${roomState.rows} linhas (z de 0 a ${roomState.rows - 1}). Use toda a área quando pedido.`,
+    boardSummary: `Tabuleiro atual: ${roomState.cols} colunas (x de 0 a ${roomState.cols - 1}) x ${roomState.rows} linhas (z de 0 a ${roomState.rows - 1}), ambiente atual: ${roomState.environment || 'starry'}. Ao criar cenário novo, preencha 100% do chão (0..${roomState.cols - 1}, 0..${roomState.rows - 1}) e use SOMENTE objetos do objectCatalog.`,
     board: {
       cols: roomState.cols,
       rows: roomState.rows,
       maxX: roomState.cols - 1,
       maxZ: roomState.rows - 1,
+      environment: roomState.environment || 'starry',
       presetName: roomState.presetName,
     },
     sceneName: roomState.activeSceneId
@@ -281,37 +289,35 @@ function buildRoomContext(
     existingScenes: Object.values(roomState.scenes || {})
       .slice(0, 30)
       .map((scene) => scene.name),
-    terrainLegend: '. vazio, s pedra, g grama, w madeira, c ladrilho/calçamento, ~ água, L lava; linhas = z, colunas = x',
+    terrainLegend: '. vazio, s pedra, g grama, w madeira, c calçamento/estrada, ~ água, L lava, N neve, a areia; linhas = z, colunas = x',
     terrainGrid,
     elevationGrid,
-    tileProps,
     collisionBlocks,
     sceneObjects,
-    objectCatalogInfo: `Seleção de ${objectCatalog.length} dos 150 modelos, priorizada para este pedido. Use somente IDs desta seleção.`,
+    objectCatalogInfo: `Catálogo homologado completo de cenário (${sceneryItems.length} modelos: casas, natureza, taverna, masmorra) + ${actorItems.length} personagens/monstros. Use SOMENTE estes IDs no campo "objects".`,
     objectCatalog,
     roomId: roomState.roomId,
     portals: annotations.filter((annotation) => annotation.kind === 'portal'),
     terrainCounts,
-    propCounts,
     miniatures,
     annotations,
     requestingUser: role === 'gm' ? 'Mestre' : userName,
   };
 
-  // O backend aceita no máximo 40 mil caracteres. Mantemos uma margem para evitar
-  // falhas quando a sala tem muitos objetos, colisões e fichas detalhadas.
-  if (JSON.stringify(context).length > 34000) {
-    context.objectCatalog = context.objectCatalog.slice(0, 35);
+  // O backend aceita até 90 mil caracteres. Se o mapa for enorme (ex.: 64x64), compactamos apenas dados secundários preservando o catálogo de cenário.
+  if (JSON.stringify(context).length > 76000) {
     context.sceneObjects = context.sceneObjects.slice(0, 60);
     context.miniatures = context.miniatures.slice(0, 30);
     context.annotations = context.annotations.slice(0, 40);
-    context.tileProps = context.tileProps.slice(0, 140);
     context.collisionBlocks = context.collisionBlocks.slice(0, 180);
   }
-  if (JSON.stringify(context).length > 37000) {
-    context.objectCatalog = context.objectCatalog.slice(0, 20).map((item: any) => ({
-      ...item,
-      description: item.description.slice(0, 100),
+  if (JSON.stringify(context).length > 84000) {
+    context.objectCatalog = context.objectCatalog.map((item: any) => ({
+      id: item.id,
+      title: item.title,
+      cat: item.cat,
+      size: item.size,
+      col: item.col,
     }));
     context.miniatures = context.miniatures.map((mini: any) => ({
       id: mini.id,

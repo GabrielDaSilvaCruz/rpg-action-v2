@@ -1,4 +1,4 @@
-import type { CharacterSheet, PropKind, TerrainKind } from '../types/vtt';
+import type { CharacterSheet, PropKind, SceneEnvironment, TerrainKind } from '../types/vtt';
 
 export interface AiSheetPatch {
   type?: 'character-sheet';
@@ -25,6 +25,7 @@ export interface AiScenarioPlan {
   clear?: boolean;
   cols?: number;
   rows?: number;
+  environment?: SceneEnvironment;
   fills?: Array<{
     terrain: string;
     x1: number;
@@ -58,6 +59,88 @@ export interface AiScenarioPlan {
   removeObjects?: Array<{ x1: number; z1: number; x2: number; z2: number }>;
   markers?: Array<{ x: number; z: number; label?: string; radius?: number; gmOnly?: boolean }>;
 }
+
+export const VALID_ENVIRONMENTS: SceneEnvironment[] = [
+  'starry',
+  'sunny',
+  'sunset',
+  'sinister',
+  'fog',
+  'snow',
+  'volcano',
+  'hurricane',
+  'interior-wood',
+  'interior-mansion',
+  'interior-castle',
+];
+
+const TERRAIN_ALIASES: Record<string, TerrainKind> = {
+  void: 'void',
+  vazio: 'void',
+  stone: 'stone',
+  pedra: 'stone',
+  rocha: 'stone',
+  grass: 'grass',
+  grama: 'grass',
+  relva: 'grass',
+  campo: 'grass',
+  floresta: 'grass',
+  wood: 'wood',
+  madeira: 'wood',
+  tabua: 'wood',
+  cobble: 'cobble',
+  cobblestone: 'cobble',
+  calcamento: 'cobble',
+  ladrilho: 'cobble',
+  estrada: 'cobble',
+  caminho: 'cobble',
+  rua: 'cobble',
+  water: 'water',
+  agua: 'water',
+  rio: 'water',
+  lago: 'water',
+  lava: 'lava',
+  magma: 'lava',
+  snow: 'snow',
+  neve: 'snow',
+  gelo: 'snow',
+  sand: 'sand',
+  areia: 'sand',
+  deserto: 'sand',
+  terra: 'sand',
+};
+
+export function normalizeAiTerrain(raw: unknown): TerrainKind | null {
+  const key = String(raw || '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return TERRAIN_ALIASES[key] || null;
+}
+
+/** Converte eventuais props legados emitidos pela IA em IDs reais do catálogo 3D homologado. */
+export const LEGACY_PROP_TO_CATALOG_ID: Record<string, string> = {
+  wall: 'kk-wall-stone',
+  wall_torch: 'kk-torch-wall',
+  pillar: 'kk-pillar-decorated',
+  brazier: 'medieval-fire-brazier',
+  chest: 'kk-chest-wood',
+  tree: 'nature-tree8',
+  stairs: 'kk-stairs',
+  arch: 'medieval-stone-archway',
+  table: 'kk-table-banquet',
+  bookshelf: 'alchemist-shelf',
+  barrel: 'kk-barrel',
+  altar: 'kk-table-alchemy',
+  throne: 'kk-pillar-decorated',
+  bed: 'kk-bed-decorated',
+  fireplace: 'lowpoly-bonfire',
+  crystal: 'pm-crystals',
+  grave: 'kk-rubble',
+  bridge: 'medieval-wooden-bridge',
+  fountain: 'mossy-stone-temple-gate',
+};
 
 export const VALID_TERRAINS: TerrainKind[] = [
   'void',

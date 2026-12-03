@@ -78,7 +78,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#dc2626",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 2,
     "collisionDepth": 2,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -103,7 +103,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#f59e0b",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 2,
     "collisionDepth": 2,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -128,7 +128,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#b91c1c",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -153,7 +153,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#dc2626",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 2,
     "collisionDepth": 2,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -178,7 +178,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#dc2626",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 2,
     "collisionDepth": 2,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -203,7 +203,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#b91c1c",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -228,7 +228,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#dc2626",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 2,
     "collisionDepth": 2,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -253,7 +253,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#b91c1c",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 3,
     "collisionDepth": 3,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -278,7 +278,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#b91c1c",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 3,
     "collisionDepth": 3,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -303,7 +303,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -328,7 +328,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -353,7 +353,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -378,7 +378,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -403,7 +403,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -428,7 +428,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -453,7 +453,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -478,7 +478,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#dc2626",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -503,7 +503,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#15803d",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -528,7 +528,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -553,7 +553,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -578,7 +578,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -603,7 +603,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#15803d",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -628,7 +628,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -653,7 +653,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -678,7 +678,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -703,7 +703,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -728,7 +728,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -753,7 +753,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -778,7 +778,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -803,7 +803,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -828,7 +828,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -853,7 +853,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -878,7 +878,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#dc2626",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -903,7 +903,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -928,7 +928,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#dc2626",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -953,7 +953,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#7c3aed",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -978,7 +978,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#dc2626",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1003,7 +1003,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#dc2626",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 2,
     "collisionDepth": 2,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1028,7 +1028,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#b91c1c",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 2,
     "collisionDepth": 2,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1053,7 +1053,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#dc2626",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1078,7 +1078,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#dc2626",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 2,
     "collisionDepth": 2,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1103,7 +1103,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#dc2626",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 2,
     "collisionDepth": 2,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1128,7 +1128,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#dc2626",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 2,
     "collisionDepth": 2,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1153,7 +1153,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#dc2626",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1178,7 +1178,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#dc2626",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 2,
     "collisionDepth": 2,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1203,7 +1203,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1228,7 +1228,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1253,7 +1253,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1278,7 +1278,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1303,7 +1303,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#3b82f6",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1328,7 +1328,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#15803d",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1353,7 +1353,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#15803d",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1378,7 +1378,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#7c3aed",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1403,7 +1403,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#7c3aed",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1428,7 +1428,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#7c3aed",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"
@@ -1453,7 +1453,7 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
     "color": "#7c3aed",
     "finish": "original",
     "isPropOnly": false,
-    "collision": false,
+    "collision": true,
     "collisionWidth": 1,
     "collisionDepth": 1,
     "sourceLabel": "RPG Objetos 3D (Homologado)"

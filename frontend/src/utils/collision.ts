@@ -56,7 +56,8 @@ export function miniCoversCell(mini: MiniatureData, x: number, z: number): boole
   return x >= bounds.minX && x <= bounds.maxX && z >= bounds.minZ && z <= bounds.maxZ;
 }
 
-// Objetos e cenários só bloqueiam quando a colisão estiver explicitamente ativada (além dos blocos invisíveis).
+// Todos os personagens, monstros e objetos possuem colisão por padrão,
+// exceto passagens/armadilhas ou itens com colisão explicitamente desativada (collision === false).
 export function hasMiniCollision(mini: MiniatureData): boolean {
-  return mini.collision === true;
+  return mini.collision !== false;
 }

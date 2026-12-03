@@ -9,14 +9,14 @@ export class CreateRoomDto {
 
   @IsOptional()
   @IsInt()
-  @Min(10)
-  @Max(50)
+  @Min(4)
+  @Max(32)
   cols?: number;
 
   @IsOptional()
   @IsInt()
-  @Min(10)
-  @Max(50)
+  @Min(4)
+  @Max(32)
   rows?: number;
 
   @IsOptional()

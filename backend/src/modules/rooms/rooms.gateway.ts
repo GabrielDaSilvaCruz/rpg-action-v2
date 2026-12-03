@@ -528,14 +528,22 @@ export class RoomsGateway implements OnGatewayConnection, OnGatewayDisconnect {
               }
               if (msg.payload.tiles) room.scenes[targetSceneId].tiles = msg.payload.tiles;
               if (msg.payload.annotations) room.scenes[targetSceneId].annotations = msg.payload.annotations;
-              if (msg.payload.cols) room.scenes[targetSceneId].cols = msg.payload.cols;
-              if (msg.payload.rows) room.scenes[targetSceneId].rows = msg.payload.rows;
+              if (msg.payload.cols) {
+                room.scenes[targetSceneId].cols = Math.max(4, Math.min(32, Math.round(Number(msg.payload.cols) || 20)));
+              }
+              if (msg.payload.rows) {
+                room.scenes[targetSceneId].rows = Math.max(4, Math.min(32, Math.round(Number(msg.payload.rows) || 20)));
+              }
             }
             if (msg.payload.tiles && (!msg.payload.sceneId || msg.payload.sceneId === room.activeSceneId)) room.tiles = msg.payload.tiles;
             if (msg.payload.miniatures) room.miniatures = msg.payload.miniatures;
             if (msg.payload.annotations && (!msg.payload.sceneId || msg.payload.sceneId === room.activeSceneId)) room.annotations = msg.payload.annotations;
-            if (msg.payload.cols) room.cols = msg.payload.cols;
-            if (msg.payload.rows) room.rows = msg.payload.rows;
+            if (msg.payload.cols) {
+              room.cols = Math.max(4, Math.min(32, Math.round(Number(msg.payload.cols) || 20)));
+            }
+            if (msg.payload.rows) {
+              room.rows = Math.max(4, Math.min(32, Math.round(Number(msg.payload.rows) || 20)));
+            }
 
             this.broadcast(room.roomId, {
               type: 'map:restored',

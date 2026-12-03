@@ -492,6 +492,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [showEnvironmentModal, setShowEnvironmentModal] = useState(false);
   const [showTerrainModal, setShowTerrainModal] = useState(false);
   const [showCatalogModal, setShowCatalogModal] = useState(false);
+  const [showAdjustSizeModal, setShowAdjustSizeModal] = useState(false);
+  const [showAdjustAppearanceModal, setShowAdjustAppearanceModal] = useState(false);
+  const [showAnnotationPickerModal, setShowAnnotationPickerModal] = useState(false);
+  const [showAnnotationListModal, setShowAnnotationListModal] = useState(false);
   const [catalogMode, setCatalogMode] = useState<'table' | 'player-character'>('table');
   const [newMapName, setNewMapName] = useState('');
   const [newMapTemplate, setNewMapTemplate] = useState<string>('tavern');
@@ -716,7 +720,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           color: '#d97706',
           ownerName: '',
           isPropOnly: false,
-          collision: false,
+          collision: true,
           collisionWidth: 1,
           collisionDepth: 1,
           dimInfo: null,
@@ -778,7 +782,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         color: '#d97706',
         ownerName: '',
         isPropOnly: false,
-        collision: false,
+        collision: true,
         collisionWidth: 1,
         collisionDepth: 1,
         dimInfo: info,
@@ -1024,7 +1028,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           baseStyle: importDraft.baseStyle,
           finish: importDraft.finish,
           isPropOnly: importDraft.isPropOnly,
-          collision: importDraft.collision ? true : null,
+          collision: importDraft.collision,
           collisionWidth: importDraft.collision ? importDraft.collisionWidth : null,
           collisionDepth: importDraft.collision ? importDraft.collisionDepth : null,
         });
@@ -1059,7 +1063,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         maxHp: 35,
         ownerName: importDraft.isPropOnly ? '__GM__' : importDraft.ownerName,
         isPropOnly: importDraft.isPropOnly,
-        collision: importDraft.collision ? true : null,
+        collision: importDraft.collision,
         collisionWidth: importDraft.collision ? importDraft.collisionWidth : null,
         collisionDepth: importDraft.collision ? importDraft.collisionDepth : null,
         sheet: importDraft.isPropOnly
@@ -1118,9 +1122,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       ownerName: item.isPropOnly || isMonster ? '__GM__' : '',
       isPropOnly: item.isPropOnly,
       aiDescription: item.description,
-      collision: item.collision ? true : null,
-      collisionWidth: item.collision ? item.collisionWidth : null,
-      collisionDepth: item.collision ? item.collisionDepth : null,
+      collision: item.collision,
+      collisionWidth: item.collisionWidth,
+      collisionDepth: item.collisionDepth,
       sheet: defaultSheet,
     };
     onCreateMini(newMini);
@@ -1149,9 +1153,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       finish: overrideFinish || item.finish,
       isPropOnly: item.isPropOnly,
       aiDescription: item.description,
-      collision: item.collision ? true : null,
-      collisionWidth: item.collision ? item.collisionWidth : null,
-      collisionDepth: item.collision ? item.collisionDepth : null,
+      collision: item.collision,
+      collisionWidth: item.collisionWidth,
+      collisionDepth: item.collisionDepth,
     });
     setGmTab('scale');
   };
@@ -2904,7 +2908,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           <input
                             type="number"
                             min={4}
-                            max={64}
+                            max={32}
                             value={boardCols}
                             onChange={(e) => setBoardCols(e.target.value)}
                             className="w-14 rounded border border-stone-700 bg-[#0b0e14] px-1.5 py-1 text-center text-stone-100"
@@ -2916,7 +2920,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           <input
                             type="number"
                             min={4}
-                            max={64}
+                            max={32}
                             value={boardRows}
                             onChange={(e) => setBoardRows(e.target.value)}
                             className="w-14 rounded border border-stone-700 bg-[#0b0e14] px-1.5 py-1 text-center text-stone-100"
@@ -3383,43 +3387,17 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             className="px-2.5 py-1 text-xs font-semibold bg-[#0c0f15] border border-stone-700 rounded-lg text-stone-100 w-32"
                           />
 
-                          <div className="flex items-center gap-1">
-                            {FOOTPRINTS.map((fp) => (
-                              <button
-                                key={fp.value}
-                                type="button"
-                                onClick={() =>
-                                  onUpdateMini(selectedMini.id, { footprint: fp.value })
-                                }
-                                className={`px-2 py-1 text-xs font-mono-tabular rounded border cursor-pointer ${
-                                  selectedMini.footprint === fp.value
-                                    ? 'bg-amber-600 text-stone-950 border-amber-500 font-semibold'
-                                    : 'bg-[#181d27] text-stone-300 border-stone-700'
-                                }`}
-                              >
-                                {fp.label}
-                              </button>
-                            ))}
-                          </div>
-
-                          <label className="flex items-center gap-1.5 text-xs text-stone-300">
-                            <span className="font-mono-tabular">
-                              {selectedMini.scaleMultiplier.toFixed(2)}x
+                          <button
+                            type="button"
+                            onClick={() => setShowAdjustSizeModal(true)}
+                            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs bg-[#181d27] hover:bg-[#232b3b] border border-amber-500/40 rounded-lg text-amber-200 font-medium cursor-pointer"
+                            title="Abrir modal de tamanho, escala, rotação 3D e área de colisão"
+                          >
+                            <span>
+                              📐 {FOOTPRINTS.find((fp) => fp.value === selectedMini.footprint)?.label || `${selectedMini.footprint}x`} · {selectedMini.scaleMultiplier.toFixed(2)}x · {selectedMini.collision === false ? 'Sem colisão' : `Colisão ${selectedMini.collisionWidth ?? selectedMini.footprint}×${selectedMini.collisionDepth ?? selectedMini.footprint}`}
                             </span>
-                            <input
-                              type="range"
-                              min="0.25"
-                              max="2.5"
-                              step="0.05"
-                              value={selectedMini.scaleMultiplier}
-                              onChange={(e) =>
-                                onUpdateMini(selectedMini.id, {
-                                  scaleMultiplier: parseFloat(e.target.value),
-                                })
-                              }
-                              className="w-20 accent-amber-500"
-                            />
-                          </label>
+                            <ChevronDown className="w-3.5 h-3.5 text-amber-400" />
+                          </button>
 
                           {selectedMini.format === 'image' && (
                             <span className="px-2 py-1 text-[11px] font-medium bg-sky-950/60 border border-sky-500/40 rounded text-sky-200">
@@ -3427,178 +3405,21 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             </span>
                           )}
 
-                          {selectedMini.isPropOnly && (
-                            <>
-                              <label className="flex items-center gap-1.5 text-xs text-stone-300">
-                                Colisão 3D
-                                <select
-                                  value={
-                                    selectedMini.collision === undefined ||
-                                    selectedMini.collision === null
-                                      ? 'auto'
-                                      : selectedMini.collision
-                                        ? 'blocked'
-                                        : 'free'
-                                  }
-                                  onChange={(e) => {
-                                    const mode = e.target.value;
-                                    if (mode === 'auto') {
-                                      onUpdateMini(selectedMini.id, { collision: null });
-                                    } else if (mode === 'blocked') {
-                                      onUpdateMini(selectedMini.id, { collision: true });
-                                    } else if (mode === 'free') {
-                                      onUpdateMini(selectedMini.id, { collision: false });
-                                    }
-                                  }}
-                                  title="Paredes bloqueiam no automático; a área abaixo ajusta largura e profundidade do colisor."
-                                  className="px-2 py-1 text-xs bg-[#181d27] border border-stone-700 rounded-lg text-stone-200"
-                                >
-                                  <option value="auto">Automática (muros bloqueiam)</option>
-                                  <option value="blocked">Bloquear passagem</option>
-                                  <option value="free">Permitir passagem</option>
-                                </select>
-                              </label>
-                              <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-stone-700/70 bg-[#181d27] px-2 py-1 text-xs text-stone-300">
-                                <span>Área de colisão:</span>
-                                <label className="flex items-center gap-1">
-                                  X
-                                  <select
-                                    value={selectedMini.collisionWidth ?? selectedMini.footprint}
-                                    onChange={(e) =>
-                                      onUpdateMini(selectedMini.id, {
-                                        collisionWidth: Number(e.target.value),
-                                      })
-                                    }
-                                    aria-label="Largura da colisão do objeto em casas"
-                                    className="rounded border border-stone-700 bg-[#0b0e14] px-1.5 py-1 text-stone-100"
-                                  >
-                                    {COLLISION_SIZES.map((size) => (
-                                      <option key={size} value={size}>
-                                        {size} {size === 1 ? 'casa' : 'casas'}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </label>
-                                <label className="flex items-center gap-1">
-                                  Z
-                                  <select
-                                    value={selectedMini.collisionDepth ?? selectedMini.footprint}
-                                    onChange={(e) =>
-                                      onUpdateMini(selectedMini.id, {
-                                        collisionDepth: Number(e.target.value),
-                                      })
-                                    }
-                                    aria-label="Profundidade da colisão do objeto em casas"
-                                    className="rounded border border-stone-700 bg-[#0b0e14] px-1.5 py-1 text-stone-100"
-                                  >
-                                    {COLLISION_SIZES.map((size) => (
-                                      <option key={size} value={size}>
-                                        {size} {size === 1 ? 'casa' : 'casas'}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </label>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onUpdateMini(selectedMini.id, {
-                                      collisionWidth: null,
-                                      collisionDepth: null,
-                                    })
-                                  }
-                                  title="Usar a mesma largura e profundidade do tamanho visual do objeto."
-                                  className="rounded border border-stone-700 px-2 py-1 text-[11px] text-stone-300 hover:bg-stone-700"
-                                >
-                                  Igualar à peça
-                                </button>
-                              </div>
-                            </>
-                          )}
-
-                          {!selectedMini.isPropOnly && selectedMini.format !== 'image' && (
-                            <select
-                              value={selectedMini.baseStyle || 'rune'}
-                              onChange={(e) =>
-                                onUpdateMini(selectedMini.id, {
-                                  baseStyle: e.target.value as BaseStyle,
-                                  showBase: true,
-                                })
-                              }
-                              className="px-2 py-1 text-xs bg-[#181d27] border border-stone-700 rounded-lg text-stone-200"
-                            >
-                              {BASE_STYLES.map((b) => (
-                                <option key={b.id} value={b.id}>
-                                  {b.label}
-                                </option>
-                              ))}
-                            </select>
-                          )}
-
-                          {selectedMini.format !== 'builtin' && selectedMini.format !== 'image' && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateMini(selectedMini.id, { fixZUp: !selectedMini.fixZUp })
-                                }
-                                className={`px-2 py-1 text-xs rounded border cursor-pointer ${
-                                  selectedMini.fixZUp
-                                    ? 'bg-sky-900/60 border-sky-500 text-sky-200'
-                                    : 'bg-[#181d27] border-stone-700 text-stone-400'
-                                }`}
-                              >
-                                {selectedMini.fixZUp ? 'Z-Up' : 'Y-Up'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateMini(selectedMini.id, {
-                                    modelRotX: ((selectedMini.modelRotX || 0) + 90) % 360,
-                                  })
-                                }
-                                title="Girar modelo 90° no eixo X (levantar objeto deitado)"
-                                className={`px-2 py-1 text-xs rounded border cursor-pointer ${
-                                  (selectedMini.modelRotX || 0) !== 0
-                                    ? 'bg-amber-900/50 border-amber-500 text-amber-200'
-                                    : 'bg-[#181d27] border-stone-700 text-stone-300'
-                                }`}
-                              >
-                                ↻ X {selectedMini.modelRotX || 0}°
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateMini(selectedMini.id, {
-                                    modelRotY: ((selectedMini.modelRotY || 0) + 90) % 360,
-                                  })
-                                }
-                                title="Girar modelo 90° no eixo Y / horizontal (corrigir personagem andando de lado)"
-                                className={`px-2 py-1 text-xs rounded border cursor-pointer ${
-                                  (selectedMini.modelRotY || 0) !== 0
-                                    ? 'bg-amber-900/50 border-amber-500 text-amber-200'
-                                    : 'bg-[#181d27] border-stone-700 text-stone-300'
-                                }`}
-                              >
-                                ↻ Y {selectedMini.modelRotY || 0}°
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateMini(selectedMini.id, {
-                                    modelRotZ: ((selectedMini.modelRotZ || 0) + 90) % 360,
-                                  })
-                                }
-                                title="Girar modelo 90° no eixo Z (levantar objeto deitado de lado)"
-                                className={`px-2 py-1 text-xs rounded border cursor-pointer ${
-                                  (selectedMini.modelRotZ || 0) !== 0
-                                    ? 'bg-amber-900/50 border-amber-500 text-amber-200'
-                                    : 'bg-[#181d27] border-stone-700 text-stone-300'
-                                }`}
-                              >
-                                ↻ Z {selectedMini.modelRotZ || 0}°
-                              </button>
-                            </>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => setShowAdjustAppearanceModal(true)}
+                            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs bg-[#181d27] hover:bg-[#232b3b] border border-stone-700 rounded-lg text-stone-200 cursor-pointer"
+                            title="Abrir modal de cor, acabamento e estilo da base"
+                          >
+                            <span
+                              className="w-3 h-3 rounded-full border border-white/60 shrink-0"
+                              style={{ backgroundColor: selectedMini.color }}
+                            />
+                            <span>
+                              {FINISHES.find((f) => f.id === selectedMini.finish)?.label || selectedMini.finish}
+                            </span>
+                            <ChevronDown className="w-3.5 h-3.5 text-stone-400" />
+                          </button>
 
                           <button
                             type="button"
@@ -3645,54 +3466,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               </select>
                             </div>
                           )}
-
-                          {!selectedMini.isPropOnly && selectedMini.format !== 'image' && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateMini(selectedMini.id, { showBase: !selectedMini.showBase })
-                              }
-                              className={`px-2 py-1 text-xs rounded border cursor-pointer ${
-                                selectedMini.showBase
-                                  ? 'bg-stone-700 border-stone-500 text-white'
-                                  : 'bg-[#181d27] border-stone-700 text-stone-400'
-                              }`}
-                            >
-                              Base
-                            </button>
-                          )}
-
-                          <select
-                            value={selectedMini.finish}
-                            onChange={(e) =>
-                              onUpdateMini(selectedMini.id, {
-                                finish: e.target.value as MiniFinish,
-                              })
-                            }
-                            className="px-2 py-1 text-xs bg-[#181d27] border border-stone-700 rounded-lg text-stone-200"
-                          >
-                            {FINISHES.map((f) => (
-                              <option key={f.id} value={f.id}>
-                                {f.label}
-                              </option>
-                            ))}
-                          </select>
-
-                          <div className="flex items-center gap-1">
-                            {MINI_COLORS.map((c) => (
-                              <button
-                                key={c}
-                                type="button"
-                                onClick={() => onUpdateMini(selectedMini.id, { color: c })}
-                                className={`w-4 h-4 rounded-full border cursor-pointer ${
-                                  selectedMini.color === c
-                                    ? 'border-white scale-110'
-                                    : 'border-transparent opacity-70'
-                                }`}
-                                style={{ backgroundColor: c }}
-                              />
-                            ))}
-                          </div>
                         </div>
 
                         <div className="flex items-center gap-2">
@@ -4357,21 +4130,35 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   return (
                     <div className="space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {ANNOTATION_KINDS.map((k) => (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setShowAnnotationPickerModal(true)}
+                            className="flex items-center gap-2 px-3 py-1.5 text-xs rounded-lg border border-purple-400/50 bg-purple-950/50 hover:bg-purple-900/50 text-purple-100 font-medium cursor-pointer"
+                            title="Abrir seletor de tipo, etiquetas rápidas e cor do marcador"
+                          >
+                            <span
+                              className="w-3 h-3 rounded-full border border-white/60 shrink-0"
+                              style={{ backgroundColor: activeTarget.color }}
+                            />
+                            <span>
+                              Tipo: {ANNOTATION_KINDS.find((k) => k.id === activeTarget.kind)?.label || activeTarget.kind}
+                            </span>
+                            <ChevronDown className="w-3.5 h-3.5 text-purple-300" />
+                          </button>
+
+                          {annotationsList.length > 0 && (
                             <button
-                              key={k.id}
                               type="button"
-                              onClick={() => patchActive({ kind: k.id })}
-                              className={`px-2.5 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${
-                                activeTarget.kind === k.id
-                                  ? 'border-purple-400 bg-purple-950/60 text-purple-200 font-medium'
-                                  : 'border-stone-700/70 bg-[#181d27] text-stone-300 hover:border-stone-500'
-                              }`}
+                              onClick={() => setShowAnnotationListModal(true)}
+                              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg border border-stone-700 bg-[#181d27] hover:bg-[#232b3b] text-stone-200 cursor-pointer"
+                              title="Ver e gerenciar todos os marcadores deste cenário"
                             >
-                              {k.label}
+                              <MapPin className="w-3.5 h-3.5 text-purple-400" />
+                              <span>Marcadores no mapa ({annotationsList.length})</span>
+                              <ChevronDown className="w-3.5 h-3.5 text-stone-400" />
                             </button>
-                          ))}
+                          )}
                         </div>
 
                         <div className="flex items-center gap-2">
@@ -4426,40 +4213,18 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           className="px-2.5 py-1.5 text-xs bg-[#0c0f15] border border-stone-700 rounded-lg text-stone-100 placeholder:text-stone-500 w-56 focus:outline-none focus:border-purple-400"
                         />
 
-                        <div className="flex items-center gap-1">
-                          {QUICK_ANNOTATION_TAGS.map((tag) => (
-                            <button
-                              key={tag}
-                              type="button"
-                              onClick={() => {
-                                const isSecret = tag === 'Tesouro' || tag === 'Armadilha' || tag === 'Segredo';
-                                patchActive({
-                                  label: tag,
-                                  ...(isSecret ? { gmOnly: true } : {}),
-                                });
-                              }}
-                              className="px-2 py-1 text-[11px] bg-[#181d27] hover:bg-[#242c3c] border border-stone-700/80 rounded text-stone-300 cursor-pointer"
-                            >
-                              {tag}
-                            </button>
-                          ))}
-                        </div>
-
-                        <div className="flex items-center gap-1">
-                          {ANNOTATION_COLORS.map((c) => (
-                            <button
-                              key={c}
-                              type="button"
-                              onClick={() => patchActive({ color: c })}
-                              className={`w-4 h-4 rounded-full border cursor-pointer ${
-                                activeTarget.color === c
-                                  ? 'border-white scale-110'
-                                  : 'border-transparent opacity-75'
-                              }`}
-                              style={{ backgroundColor: c }}
-                            />
-                          ))}
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowAnnotationPickerModal(true)}
+                          className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs bg-[#181d27] hover:bg-[#242c3c] border border-stone-700 rounded-lg text-stone-200 cursor-pointer"
+                        >
+                          <span
+                            className="w-3 h-3 rounded-full border border-white/60 shrink-0"
+                            style={{ backgroundColor: activeTarget.color }}
+                          />
+                          <span>Etiquetas & Cor</span>
+                          <ChevronDown className="w-3.5 h-3.5 text-stone-400" />
+                        </button>
 
                         <label className="flex items-center gap-1.5 text-xs text-stone-300">
                           <span className="font-mono-tabular">
@@ -4585,55 +4350,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           <span className="text-[11px] text-cyan-300/80">
                             Sempre pede confirmação ao jogador antes de trocar de mapa.
                           </span>
-                        </div>
-                      )}
-
-                      {annotationsList.length > 0 && (
-                        <div className="flex items-center gap-1.5 overflow-x-auto pt-1 border-t border-stone-800/80">
-                          <span className="text-[11px] text-stone-400 shrink-0 mr-1">
-                            Neste cenário ({annotationsList.length}):
-                          </span>
-                          {annotationsList.map((ann) => (
-                            <div
-                              key={ann.id}
-                              className={`flex items-center gap-1.5 px-2 py-1 text-xs rounded-lg border shrink-0 ${
-                                selectedAnnotationId === ann.id
-                                  ? 'bg-purple-950/60 border-purple-400 text-purple-100'
-                                  : 'bg-[#181d27] border-stone-700/70 text-stone-300'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onSelectAnnotation(selectedAnnotationId === ann.id ? null : ann.id)
-                                }
-                                title={`ID: ${ann.id} · (${ann.x}, ${ann.z})`}
-                                className="flex items-center gap-1.5 cursor-pointer"
-                              >
-                                <span
-                                  className="w-2 h-2 rounded-full shrink-0"
-                                  style={{ backgroundColor: ann.color }}
-                                />
-                                <span className="font-mono text-[10px] text-purple-300/90">
-                                  {formatShortId(ann.id)}
-                                </span>
-                                <span className="max-w-[120px] truncate">
-                                  {ann.label || ann.kind}
-                                </span>
-                                {ann.gmOnly && (
-                                  <EyeOff className="w-3 h-3 text-amber-400 shrink-0" />
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onDeleteAnnotation(ann.id)}
-                                aria-label={`Excluir ${ann.label || ann.kind}`}
-                                className="text-stone-500 hover:text-rose-400 ml-0.5 cursor-pointer"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            </div>
-                          ))}
                         </div>
                       )}
                     </div>
@@ -6187,6 +5903,573 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           </div>
         </div>
       )}
+
+      {showAdjustSizeModal && selectedMini && (
+        <div
+          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={() => setShowAdjustSizeModal(false)}
+        >
+          <div
+            className="w-[95vw] max-w-2xl max-h-[88vh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 flex items-center justify-between border-b border-stone-800 px-5 py-3.5">
+              <div>
+                <h2 className="text-sm font-bold text-amber-200">
+                  Tamanho, Orientação & Colisão — {selectedMini.name}
+                </h2>
+                <p className="text-[11px] text-stone-400 mt-0.5">
+                  Configure o espaço no grid, escala fina, rotação 3D e área de bloqueio.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAdjustSizeModal(false)}
+                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5">
+              <div>
+                <div className="text-xs font-semibold text-stone-300 mb-2">Tamanho no Grid (Footprint)</div>
+                <div className="grid grid-cols-5 gap-2">
+                  {FOOTPRINTS.map((fp) => (
+                    <button
+                      key={fp.value}
+                      type="button"
+                      onClick={() => onUpdateMini(selectedMini.id, { footprint: fp.value })}
+                      className={`px-3 py-2 text-xs font-mono-tabular rounded-xl border cursor-pointer transition-colors ${
+                        selectedMini.footprint === fp.value
+                          ? 'bg-amber-600 text-stone-950 border-amber-400 font-bold'
+                          : 'bg-[#181d27] text-stone-200 border-stone-700 hover:border-stone-500'
+                      }`}
+                    >
+                      {fp.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-xs text-stone-300 mb-1.5">
+                  <span className="font-semibold">Escala Visual</span>
+                  <span className="font-mono-tabular text-amber-300 font-bold">
+                    {selectedMini.scaleMultiplier.toFixed(2)}x
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0.25"
+                  max="2.5"
+                  step="0.05"
+                  value={selectedMini.scaleMultiplier}
+                  onChange={(e) =>
+                    onUpdateMini(selectedMini.id, {
+                      scaleMultiplier: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-amber-500"
+                />
+              </div>
+
+              {selectedMini.format !== 'builtin' && selectedMini.format !== 'image' && (
+                <div>
+                  <div className="text-xs font-semibold text-stone-300 mb-2">Orientação do Modelo 3D</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateMini(selectedMini.id, { fixZUp: !selectedMini.fixZUp })
+                      }
+                      className={`px-3 py-2 text-xs rounded-xl border cursor-pointer ${
+                        selectedMini.fixZUp
+                          ? 'bg-sky-900/60 border-sky-500 text-sky-200 font-semibold'
+                          : 'bg-[#181d27] border-stone-700 text-stone-300'
+                      }`}
+                    >
+                      Eixo: {selectedMini.fixZUp ? 'Z-Up' : 'Y-Up'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateMini(selectedMini.id, {
+                          modelRotX: ((selectedMini.modelRotX || 0) + 90) % 360,
+                        })
+                      }
+                      className={`px-3 py-2 text-xs rounded-xl border cursor-pointer ${
+                        (selectedMini.modelRotX || 0) !== 0
+                          ? 'bg-amber-900/50 border-amber-500 text-amber-200 font-semibold'
+                          : 'bg-[#181d27] border-stone-700 text-stone-300'
+                      }`}
+                    >
+                      ↻ X {selectedMini.modelRotX || 0}°
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateMini(selectedMini.id, {
+                          modelRotY: ((selectedMini.modelRotY || 0) + 90) % 360,
+                        })
+                      }
+                      className={`px-3 py-2 text-xs rounded-xl border cursor-pointer ${
+                        (selectedMini.modelRotY || 0) !== 0
+                          ? 'bg-amber-900/50 border-amber-500 text-amber-200 font-semibold'
+                          : 'bg-[#181d27] border-stone-700 text-stone-300'
+                      }`}
+                    >
+                      ↻ Y {selectedMini.modelRotY || 0}°
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateMini(selectedMini.id, {
+                          modelRotZ: ((selectedMini.modelRotZ || 0) + 90) % 360,
+                        })
+                      }
+                      className={`px-3 py-2 text-xs rounded-xl border cursor-pointer ${
+                        (selectedMini.modelRotZ || 0) !== 0
+                          ? 'bg-amber-900/50 border-amber-500 text-amber-200 font-semibold'
+                          : 'bg-[#181d27] border-stone-700 text-stone-300'
+                      }`}
+                    >
+                      ↻ Z {selectedMini.modelRotZ || 0}°
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="rounded-xl border border-stone-700/80 bg-[#151a24] p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-stone-200">Colisão 3D no Tabuleiro</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateMini(selectedMini.id, { collision: true })}
+                      className={`px-3 py-1 text-xs rounded-lg border cursor-pointer ${
+                        selectedMini.collision !== false
+                          ? 'bg-rose-600/80 border-rose-400 text-white font-semibold'
+                          : 'bg-[#181d27] border-stone-700 text-stone-300'
+                      }`}
+                    >
+                      Bloquear passagem
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateMini(selectedMini.id, { collision: false })}
+                      className={`px-3 py-1 text-xs rounded-lg border cursor-pointer ${
+                        selectedMini.collision === false
+                          ? 'bg-emerald-600/80 border-emerald-400 text-white font-semibold'
+                          : 'bg-[#181d27] border-stone-700 text-stone-300'
+                      }`}
+                    >
+                      Permitir passagem
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 text-xs text-stone-300">
+                  <label className="flex items-center gap-1.5">
+                    <span>Largura X:</span>
+                    <select
+                      value={selectedMini.collisionWidth ?? selectedMini.footprint}
+                      onChange={(e) =>
+                        onUpdateMini(selectedMini.id, {
+                          collisionWidth: Number(e.target.value),
+                        })
+                      }
+                      className="rounded-lg border border-stone-700 bg-[#0b0e14] px-2 py-1 text-stone-100"
+                    >
+                      {COLLISION_SIZES.map((size) => (
+                        <option key={size} value={size}>
+                          {size} {size === 1 ? 'casa' : 'casas'}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <span>Profundidade Z:</span>
+                    <select
+                      value={selectedMini.collisionDepth ?? selectedMini.footprint}
+                      onChange={(e) =>
+                        onUpdateMini(selectedMini.id, {
+                          collisionDepth: Number(e.target.value),
+                        })
+                      }
+                      className="rounded-lg border border-stone-700 bg-[#0b0e14] px-2 py-1 text-stone-100"
+                    >
+                      {COLLISION_SIZES.map((size) => (
+                        <option key={size} value={size}>
+                          {size} {size === 1 ? 'casa' : 'casas'}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateMini(selectedMini.id, {
+                        collisionWidth: null,
+                        collisionDepth: null,
+                      })
+                    }
+                    className="rounded-lg border border-stone-700 px-2.5 py-1 text-[11px] text-stone-300 hover:bg-stone-700 cursor-pointer"
+                  >
+                    Igualar ao tamanho
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="shrink-0 flex justify-end border-t border-stone-800 px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+              <button
+                type="button"
+                onClick={() => setShowAdjustSizeModal(false)}
+                className="px-4 py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-stone-950 rounded-lg cursor-pointer"
+              >
+                Concluir
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showAdjustAppearanceModal && selectedMini && (
+        <div
+          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={() => setShowAdjustAppearanceModal(false)}
+        >
+          <div
+            className="w-[95vw] max-w-xl max-h-[88vh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 flex items-center justify-between border-b border-stone-800 px-5 py-3.5">
+              <div>
+                <h2 className="text-sm font-bold text-amber-200">
+                  Aparência — {selectedMini.name}
+                </h2>
+                <p className="text-[11px] text-stone-400 mt-0.5">
+                  Escolha cor de destaque, material/acabamento e pedestal da miniatura.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAdjustAppearanceModal(false)}
+                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5">
+              <div>
+                <div className="text-xs font-semibold text-stone-300 mb-2">Cor da Peça / Anel</div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {MINI_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => onUpdateMini(selectedMini.id, { color: c })}
+                      className={`w-8 h-8 rounded-full border-2 cursor-pointer transition-transform ${
+                        selectedMini.color === c
+                          ? 'border-white scale-110 ring-2 ring-amber-400/60'
+                          : 'border-stone-700 opacity-80 hover:opacity-100'
+                      }`}
+                      style={{ backgroundColor: c }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs font-semibold text-stone-300 mb-2">Acabamento / Material</div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {FINISHES.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => onUpdateMini(selectedMini.id, { finish: f.id as MiniFinish })}
+                      className={`px-3 py-2 text-xs rounded-xl border text-left cursor-pointer transition-colors ${
+                        selectedMini.finish === f.id
+                          ? 'bg-amber-600/90 border-amber-400 text-stone-950 font-bold'
+                          : 'bg-[#181d27] border-stone-700 text-stone-200 hover:border-stone-500'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {!selectedMini.isPropOnly && selectedMini.format !== 'image' && (
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs font-semibold text-stone-300">Pedestal / Base</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateMini(selectedMini.id, { showBase: !selectedMini.showBase })
+                      }
+                      className={`px-2.5 py-1 text-xs rounded-lg border cursor-pointer ${
+                        selectedMini.showBase
+                          ? 'bg-emerald-700/70 border-emerald-400 text-white font-semibold'
+                          : 'bg-[#181d27] border-stone-700 text-stone-400'
+                      }`}
+                    >
+                      {selectedMini.showBase ? 'Base Visível' : 'Base Oculta'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {BASE_STYLES.map((b) => (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() =>
+                          onUpdateMini(selectedMini.id, {
+                            baseStyle: b.id as BaseStyle,
+                            showBase: true,
+                          })
+                        }
+                        className={`px-3 py-2 text-xs rounded-xl border text-left cursor-pointer transition-colors ${
+                          (selectedMini.baseStyle || 'rune') === b.id && selectedMini.showBase
+                            ? 'bg-sky-600/80 border-sky-400 text-white font-semibold'
+                            : 'bg-[#181d27] border-stone-700 text-stone-200 hover:border-stone-500'
+                        }`}
+                      >
+                        {b.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="shrink-0 flex justify-end border-t border-stone-800 px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+              <button
+                type="button"
+                onClick={() => setShowAdjustAppearanceModal(false)}
+                className="px-4 py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-stone-950 rounded-lg cursor-pointer"
+              >
+                Concluir
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showAnnotationPickerModal && (() => {
+        const activeTarget = selectedAnnotation || annotationBrush;
+        const patchActive = (patch: Partial<AnnotationBrush>) => {
+          if (selectedAnnotation) {
+            onUpdateAnnotation(selectedAnnotation.id, patch);
+          } else {
+            onSetAnnotationBrush({ ...annotationBrush, ...patch });
+            if (toolMode !== 'annotate') onSetToolMode('annotate');
+          }
+        };
+        return (
+          <div
+            className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+            onClick={() => setShowAnnotationPickerModal(false)}
+          >
+            <div
+              className="w-[95vw] max-w-2xl max-h-[88vh] overflow-hidden rounded-2xl border border-purple-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="shrink-0 flex items-center justify-between border-b border-stone-800 px-5 py-3.5">
+                <div>
+                  <h2 className="text-sm font-bold text-purple-200">
+                    Tipo, Etiquetas Rápidas & Cor do Marcador
+                  </h2>
+                  <p className="text-[11px] text-stone-400 mt-0.5">
+                    Escolha a forma, uma etiqueta pronta ou a cor do marcador/portal.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAnnotationPickerModal(false)}
+                  className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5">
+                <div>
+                  <div className="text-xs font-semibold text-stone-300 mb-2">Tipo de Marcador</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {ANNOTATION_KINDS.map((k) => (
+                      <button
+                        key={k.id}
+                        type="button"
+                        onClick={() => patchActive({ kind: k.id })}
+                        className={`px-3 py-2.5 text-xs rounded-xl border text-left transition-colors cursor-pointer ${
+                          activeTarget.kind === k.id
+                            ? 'border-purple-400 bg-purple-950/70 text-purple-100 font-semibold'
+                            : 'border-stone-700/70 bg-[#181d27] text-stone-300 hover:border-stone-500'
+                        }`}
+                      >
+                        {k.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-xs font-semibold text-stone-300 mb-2">Etiquetas Rápidas</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {QUICK_ANNOTATION_TAGS.map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => {
+                          const isSecret = tag === 'Tesouro' || tag === 'Armadilha' || tag === 'Segredo';
+                          patchActive({
+                            label: tag,
+                            ...(isSecret ? { gmOnly: true } : {}),
+                          });
+                        }}
+                        className={`px-3 py-2 text-xs rounded-xl border transition-colors cursor-pointer ${
+                          activeTarget.label === tag
+                            ? 'border-purple-400 bg-purple-950/60 text-purple-100 font-semibold'
+                            : 'border-stone-700/80 bg-[#181d27] hover:bg-[#242c3c] text-stone-200'
+                        }`}
+                      >
+                        {tag}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-xs font-semibold text-stone-300 mb-2">Cor do Marcador</div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {ANNOTATION_COLORS.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => patchActive({ color: c })}
+                        className={`w-8 h-8 rounded-full border-2 cursor-pointer transition-transform ${
+                          activeTarget.color === c
+                            ? 'border-white scale-110 ring-2 ring-purple-400/60'
+                            : 'border-stone-700 opacity-80 hover:opacity-100'
+                        }`}
+                        style={{ backgroundColor: c }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="shrink-0 flex justify-end border-t border-stone-800 px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+                <button
+                  type="button"
+                  onClick={() => setShowAnnotationPickerModal(false)}
+                  className="px-4 py-1.5 text-xs font-semibold bg-purple-600 hover:bg-purple-500 text-stone-950 rounded-lg cursor-pointer"
+                >
+                  Concluir
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {showAnnotationListModal && (() => {
+        const annotationsList = Object.values(roomState?.annotations || {});
+        return (
+          <div
+            className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+            onClick={() => setShowAnnotationListModal(false)}
+          >
+            <div
+              className="w-[95vw] max-w-2xl max-h-[85vh] overflow-hidden rounded-2xl border border-purple-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="shrink-0 flex items-center justify-between border-b border-stone-800 px-5 py-3.5">
+                <div>
+                  <h2 className="text-sm font-bold text-purple-200">
+                    Marcadores & Portais no Cenário ({annotationsList.length})
+                  </h2>
+                  <p className="text-[11px] text-stone-400 mt-0.5">
+                    Clique em um marcador para selecionar e editar ou remova direto da lista.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAnnotationListModal(false)}
+                  className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto p-5">
+                {annotationsList.length === 0 ? (
+                  <p className="text-xs text-stone-400 text-center py-8">
+                    Nenhum marcador neste cenário ainda.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {annotationsList.map((ann) => (
+                      <div
+                        key={ann.id}
+                        className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border ${
+                          selectedAnnotationId === ann.id
+                            ? 'bg-purple-950/60 border-purple-400 text-purple-100'
+                            : 'bg-[#181d27] border-stone-700/80 text-stone-200 hover:border-stone-500'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectAnnotation(selectedAnnotationId === ann.id ? null : ann.id);
+                            setShowAnnotationListModal(false);
+                          }}
+                          className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <span
+                            className="w-3 h-3 rounded-full shrink-0"
+                            style={{ backgroundColor: ann.color }}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-semibold truncate flex items-center gap-1.5">
+                              <span className="truncate">{ann.label || ann.kind}</span>
+                              {ann.gmOnly && <EyeOff className="w-3 h-3 text-amber-400 shrink-0" />}
+                            </div>
+                            <div className="text-[10px] text-stone-400 font-mono">
+                              {formatShortId(ann.id)} · ({ann.x}, {ann.z}) · {ANNOTATION_KINDS.find((k) => k.id === ann.kind)?.label || ann.kind}
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteAnnotation(ann.id)}
+                          aria-label={`Excluir ${ann.label || ann.kind}`}
+                          className="p-1.5 rounded-lg text-stone-400 hover:text-rose-400 hover:bg-rose-950/40 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="shrink-0 flex justify-end border-t border-stone-800 px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+                <button
+                  type="button"
+                  onClick={() => setShowAnnotationListModal(false)}
+                  className="px-4 py-1.5 text-xs font-semibold bg-stone-800 hover:bg-stone-700 text-stone-200 rounded-lg cursor-pointer"
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {showEnvironmentModal && (
         <div
