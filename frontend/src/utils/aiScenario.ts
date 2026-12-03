@@ -105,11 +105,46 @@ function safeParseAiJson<T>(raw: string): T | null {
   }
 }
 
+/** Aceita blocos Markdown e também JSON puro misturado com texto/raciocínio do provedor. */
+function findAiJsonCandidates(text: string): string[] {
+  const candidates = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)].map(
+    (match) => match[1]
+  );
+  let start = -1;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      continue;
+    }
+    if (char === '{') {
+      if (depth === 0) start = index;
+      depth += 1;
+    } else if (char === '}' && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        candidates.push(text.slice(start, index + 1));
+        start = -1;
+      }
+    }
+  }
+  return candidates;
+}
+
 /** Extrai o último bloco ```json ... ``` com formato de ficha de personagem da resposta da IA. */
 export function extractSheetPlan(text: string): AiSheetPatch | null {
-  const matches = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
-  for (let i = matches.length - 1; i >= 0; i -= 1) {
-    const parsed = safeParseAiJson<AiSheetPatch>(matches[i][1]);
+  const candidates = findAiJsonCandidates(text);
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const parsed = safeParseAiJson<AiSheetPatch>(candidates[i]);
     if (
       parsed &&
       typeof parsed === 'object' &&
@@ -130,9 +165,9 @@ export function extractSheetPlan(text: string): AiSheetPatch | null {
 
 /** Extrai o último bloco ```json ... ``` com formato de cenário da resposta da IA. */
 export function extractScenarioPlan(text: string): AiScenarioPlan | null {
-  const matches = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
-  for (let i = matches.length - 1; i >= 0; i -= 1) {
-    const parsed = safeParseAiJson<AiScenarioPlan>(matches[i][1]);
+  const candidates = findAiJsonCandidates(text);
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const parsed = safeParseAiJson<AiScenarioPlan>(candidates[i]);
     if (
       parsed &&
       typeof parsed === 'object' &&

@@ -1,7 +1,7 @@
 import type { MiniatureData } from '../types/vtt';
 
 const MIN_COLLISION_DIMENSION = 0.5;
-const MAX_COLLISION_DIMENSION = 4;
+const MAX_COLLISION_DIMENSION = 8;
 
 function normalizeDimension(value: number | null | undefined, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;

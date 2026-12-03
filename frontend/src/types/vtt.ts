@@ -401,7 +401,9 @@ export type ClientMessage =
   | {
       type: 'map:restore';
       payload: {
-        presetName: MapPresetId;
+        presetName?: MapPresetId;
+        cols?: number;
+        rows?: number;
         tiles: Record<string, TileCell>;
         miniatures: Record<string, MiniatureData>;
         annotations: Record<string, MapAnnotation>;

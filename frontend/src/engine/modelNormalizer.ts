@@ -220,6 +220,33 @@ export function createFinishMaterial(
   }
 }
 
+function resolveAssetEndpoint(assetId?: string, remoteUrl?: string): string {
+  if (remoteUrl) {
+    if (
+      remoteUrl.startsWith('/uploads/') ||
+      remoteUrl.startsWith('/api/') ||
+      remoteUrl.startsWith('/catalog-assets/')
+    ) {
+      return apiUrl(remoteUrl);
+    }
+    if (/^https?:\/\//i.test(remoteUrl)) {
+      return apiUrl(`/api/assets/proxy?url=${encodeURIComponent(remoteUrl)}`);
+    }
+    return apiUrl(`/api/assets/${encodeURIComponent(remoteUrl)}`);
+  }
+  if (assetId) {
+    if (
+      assetId.startsWith('/uploads/') ||
+      assetId.startsWith('/api/') ||
+      assetId.startsWith('/catalog-assets/')
+    ) {
+      return apiUrl(assetId);
+    }
+    return apiUrl(`/api/assets/${encodeURIComponent(assetId)}`);
+  }
+  throw new Error('Asset sem identificador ou URL.');
+}
+
 export async function fetchAssetBuffer(
   assetId?: string,
   remoteUrl?: string
@@ -238,24 +265,7 @@ export async function fetchAssetBuffer(
     return buf.slice(0);
   }
 
-  let endpoint: string;
-  if (remoteUrl) {
-    if (remoteUrl.startsWith('/uploads/') || remoteUrl.startsWith('/api/')) {
-      endpoint = apiUrl(remoteUrl);
-    } else if (/^https?:\/\//i.test(remoteUrl)) {
-      endpoint = apiUrl(`/api/assets/proxy?url=${encodeURIComponent(remoteUrl)}`);
-    } else {
-      endpoint = apiUrl(`/api/assets/${encodeURIComponent(remoteUrl)}`);
-    }
-  } else if (assetId) {
-    if (assetId.startsWith('/uploads/') || assetId.startsWith('/api/')) {
-      endpoint = apiUrl(assetId);
-    } else {
-      endpoint = apiUrl(`/api/assets/${encodeURIComponent(assetId)}`);
-    }
-  } else {
-    throw new Error('Asset sem identificador ou URL.');
-  }
+  const endpoint = resolveAssetEndpoint(assetId, remoteUrl);
 
   const promise = (async () => {
     let res = await fetch(endpoint).catch(() => null);
@@ -300,7 +310,8 @@ function ensureProjectedUVs(geometry: THREE.BufferGeometry) {
 export async function parseRawModel(
   format: ModelFormat,
   buffer: ArrayBuffer,
-  cacheKey?: string
+  cacheKey?: string,
+  resourcePath?: string
 ): Promise<THREE.Object3D> {
   if (cacheKey && parsedModelCache.has(cacheKey)) {
     return parsedModelCache.get(cacheKey)!;
@@ -366,7 +377,7 @@ export async function parseRawModel(
       parsed = await new Promise<THREE.Object3D>((resolve, reject) => {
         gltfLoader.parse(
           buffer,
-          '',
+          resourcePath || '',
           (gltf) => {
             if (gltf.animations && gltf.animations.length > 0) {
               gltf.scene.userData.animations = gltf.animations;
@@ -424,7 +435,10 @@ export async function loadAndParseAsset(
 
   const task = (async () => {
     const buf = await fetchAssetBuffer(assetId, remoteUrl);
-    return await parseRawModel(format, buf, cacheKey);
+    const endpoint = resolveAssetEndpoint(assetId, remoteUrl);
+    const slashIdx = endpoint.lastIndexOf('/');
+    const resourcePath = slashIdx >= 0 ? endpoint.slice(0, slashIdx + 1) : '';
+    return await parseRawModel(format, buf, cacheKey, resourcePath);
   })();
 
   inFlightModelLoads.set(cacheKey, task);

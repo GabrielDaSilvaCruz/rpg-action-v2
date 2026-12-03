@@ -6,7 +6,7 @@ import {
   TileCell,
   tileKey,
 } from '../types/vtt';
-import { CATALOG_BY_ID } from './assetCatalog';
+import { getEffectiveCatalogItem } from './assetCatalog';
 import { createDefaultSheet } from './sheetTemplates';
 
 export const BOARD_COLS = 16;
@@ -29,7 +29,8 @@ function fromCatalog(
   rotationY = 0,
   overrides: Partial<MiniatureData> = {}
 ): MiniatureData {
-  const item = CATALOG_BY_ID[catalogId];
+  const item = getEffectiveCatalogItem(catalogId);
+  if (!item) throw new Error(`Asset homologado não encontrado: ${catalogId}`);
   const isPropOnly = overrides.isPropOnly ?? item.isPropOnly;
   const ownerName =
     overrides.ownerName !== undefined
@@ -52,6 +53,9 @@ function fromCatalog(
     footprint: overrides.footprint ?? item.footprint,
     scaleMultiplier: overrides.scaleMultiplier ?? item.scaleMultiplier,
     fixZUp: overrides.fixZUp ?? item.fixZUp,
+    modelRotX: overrides.modelRotX ?? item.modelRotX ?? 0,
+    modelRotY: overrides.modelRotY ?? item.modelRotY ?? 0,
+    modelRotZ: overrides.modelRotZ ?? item.modelRotZ ?? 0,
     showBase: isPropOnly ? false : overrides.showBase ?? item.showBase,
     baseStyle: overrides.baseStyle ?? item.baseStyle,
     color: overrides.color ?? item.color,
@@ -60,6 +64,10 @@ function fromCatalog(
     maxHp: overrides.maxHp ?? 35,
     ownerName,
     isPropOnly,
+    aiDescription: overrides.aiDescription ?? item.description,
+    collision: overrides.collision ?? (item.collision ? true : null),
+    collisionWidth: overrides.collisionWidth ?? (item.collision ? item.collisionWidth : null),
+    collisionDepth: overrides.collisionDepth ?? (item.collision ? item.collisionDepth : null),
     sheet: isPropOnly
       ? undefined
       : overrides.sheet ?? createDefaultSheet(isMonster, `${catalogId} ${overrides.name || item.name}`),
@@ -148,13 +156,13 @@ export function buildMapPreset(preset: MapPresetId): {
     place(fromCatalog('prop-torch-4', 'kk-torch-lit', 9, 10, 0));
 
     place(fromCatalog('prop-chest-gold', 'kk-chest-gold', 10, 2, -Math.PI / 4));
-    place(fromCatalog('prop-statue', 'pm-statue', 5, 2, Math.PI / 6));
-    place(fromCatalog('prop-ruins-1', 'pm-ruins', 2, 8, Math.PI / 2));
+    place(fromCatalog('prop-statue', 'kk-pillar-decorated', 5, 2, Math.PI / 6));
+    place(fromCatalog('prop-ruins-1', 'abbey-wall-ruins', 2, 8, Math.PI / 2));
 
-    place(fromCatalog('prop-pine-1', 'pm-big-pine', 1.2, 13.5, 0));
-    place(fromCatalog('prop-pine-2', 'pm-big-pine', 13.8, 13.5, 1.1));
-    place(fromCatalog('prop-pine-3', 'pm-big-pine', 1.2, 3.5, 2.2));
-    place(fromCatalog('prop-pine-4', 'pm-big-pine', 13.8, 4.5, 0.7));
+    place(fromCatalog('prop-pine-1', 'nature-tree8', 1.2, 13.5, 0));
+    place(fromCatalog('prop-pine-2', 'nature-tree8', 13.8, 13.5, 1.1));
+    place(fromCatalog('prop-pine-3', 'nature-tree4', 1.2, 3.5, 2.2));
+    place(fromCatalog('prop-pine-4', 'nature-tree4', 13.8, 4.5, 0.7));
 
     // Cenário limpo: apenas relevo, arquitetura e props 3D (sem personagens pré-definidos)
     annotations['ann-treasure'] = {
@@ -195,12 +203,12 @@ export function buildMapPreset(preset: MapPresetId): {
     place(fromCatalog('tav-table-2', 'kk-table-banquet', 10.5, 7.5, Math.PI / 2));
     place(fromCatalog('tav-keg-1', 'kk-keg', 3.2, 11, Math.PI / 4));
     place(fromCatalog('tav-barrel-1', 'kk-barrel', 4.2, 11, 0));
-    place(fromCatalog('tav-bed-1', 'kk-bed', 12, 4, -Math.PI / 2));
+    place(fromCatalog('tav-bed-1', 'kk-bed-decorated', 12, 4, -Math.PI / 2));
     place(fromCatalog('tav-shelf-1', 'kk-shelves-candles', 10, 2.8, 0));
     place(fromCatalog('tav-torch-1', 'kk-torch-lit', 3, 5, 0));
     place(fromCatalog('tav-torch-2', 'kk-torch-lit', 12, 11, 0));
-    place(fromCatalog('tav-cart', 'pm-cart', 12.5, 14.2, -Math.PI / 3));
-    place(fromCatalog('tav-pine-1', 'pm-big-pine', 1.2, 14, 0));
+    place(fromCatalog('tav-cart', 'wm-wanderers-handcart', 12.5, 14.2, -Math.PI / 3));
+    place(fromCatalog('tav-pine-1', 'nature-tree8', 1.2, 14, 0));
 
     // Cenário limpo: apenas arquitetura da taverna e props 3D (sem personagens pré-definidos)
     return { tiles, miniatures, annotations };
@@ -229,7 +237,7 @@ export function buildMapPreset(preset: MapPresetId): {
   place(fromCatalog('ar-pillar-3', 'kk-pillar-decorated', 4, 11, 0));
   place(fromCatalog('ar-pillar-4', 'kk-pillar-decorated', 11, 11, 0));
   place(fromCatalog('ar-arc-1', 'pm-ruin-arc', 7.5, 1.5, 0));
-  place(fromCatalog('ar-fountain', 'pm-fountain', 7.5, 7.5, 0));
+  place(fromCatalog('ar-fountain', 'pm-crystals', 7.5, 7.5, 0, { name: 'Núcleo Arcano' }));
   place(fromCatalog('ar-spikes-1', 'kk-spikes-trap', 5.5, 7.5, 0));
   place(fromCatalog('ar-spikes-2', 'kk-spikes-trap', 9.5, 7.5, 0));
   place(fromCatalog('ar-crystals-1', 'pm-crystals', 2, 7.5, 0));

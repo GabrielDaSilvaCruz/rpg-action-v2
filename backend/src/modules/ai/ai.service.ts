@@ -50,11 +50,11 @@ MAPA E COORDENADAS
 - O tabuleiro tem cols x rows casas (padrão ~20x20). Cada casa é (x, z), com x e z inteiros começando em 0; x cresce para a direita e z para baixo/frente. Uma casa = 1,5 m (5 pés) em regras de combate.
 - Cada casa tem: terreno, elevação (0 a 4, degraus de altura), objeto (prop) opcional com rotação (0-3 = passos de 90°) e colisão opcional.
 - Terrenos disponíveis: void (vazio, sem chão visível), stone (pedra), grass (grama), wood (madeira), cobble (pedra de calçamento), water (água), lava.
-- Objetos (props) disponíveis: wall, wall_torch, pillar, brazier, chest, tree, stairs, arch, table, bookshelf, barrel, altar, throne, bed, fireplace, crystal, grave, bridge, fountain. Use apenas esses nomes ao sugerir construção.
+- Props simples disponíveis: wall, wall_torch, pillar, brazier, chest, tree, stairs, arch, table, bookshelf, barrel, altar, throne, bed, fireplace, crystal, grave, bridge, fountain. Para modelos 3D, use os IDs homologados recebidos em objectCatalog.
 - Elevação cria degraus/penhascos; stairs liga níveis; bridge cruza água, lava ou vazio.
 
 COLISÃO
-- Objetos e cenários NÃO bloqueiam movimento. Somente "blocos invisíveis de colisão" bloqueiam personagens. São casas marcadas como colisão (podem estar sobre casas vazias/void) e podem ser colocadas em níveis de elevação diferentes. Só o Mestre os vê (botão "Ver blocos invisíveis"). Ao sugerir um mapa, diga quais casas devem receber bloco invisível (paredes de casas, limites, obstáculos).
+- Modelos 3D homologados podem trazer colisão própria quando objectCatalog.collision for true, usando collisionWidth x collisionDepth. Blocos invisíveis continuam disponíveis para limites, terrenos e obstáculos adicionais; são casas marcadas como colisão e só o Mestre as vê. Evite duplicar blocos invisíveis sobre modelos que já possuem colisão, salvo quando precisar completar uma parede ou limite.
 
 ÁREAS DE INTERAÇÃO E PORTAIS
 - O Mestre pode colocar anotações no mapa: marker, circle, square, cone, line e portal. Um portal é uma área de transferência que leva os jogadores a OUTRO mapa/cenário salvo (campos: nome do mapa de destino, coordenadas de chegada x/z, e se teletransporta automaticamente ou pede confirmação). Cada anotação tem posição (x,z), raio em casas (1-6), cor, rótulo e opção "só Mestre".
@@ -66,7 +66,7 @@ PERSONAGENS E FICHAS
 FORMATO PARA MONTAR OU EDITAR O MAPA AUTOMATICAMENTE
 - O contexto da sala envia:
   - board (cols x rows), terrainGrid e elevationGrid (o mapa inteiro atual), tileProps, collisionBlocks, sceneObjects (objetos 3D já colocados no mapa) e portals;
-  - objectCatalog: a lista COMPLETA de objetos 3D, móveis, paredes, decorações, NPCs e monstros reais que o jogo possui (com id, name, category, prop e size).
+  - objectCatalog: uma seleção dos objetos 3D homologados mais relacionados ao pedido atual, com id, title, description, category, prop, size e dimensões de colisão. Use title e description para escolher semanticamente o modelo correto e somente IDs presentes nessa seleção.
 - Quando o Mestre pedir para criar um mapa/cenário novo OU modificar o mapa atual (ex.: "adicione mesa", "troque o chão para ladrilho", "coloque paredes e barris", "remova objetos da área X"), descreva brevemente em texto e SEMPRE termine com UM único bloco de código \`\`\`json com este formato exato (sem comentários), respeitando board.cols x board.rows do contexto:
 {
   "name": "Nome do cenário ou edição",
@@ -87,10 +87,10 @@ FORMATO PARA MONTAR OU EDITAR O MAPA AUTOMATICAMENTE
 - REGRA DE OURO PARA EDIÇÃO vs CRIAÇÃO:
   - Se o Mestre pediu para MODIFICAR ou ADICIONAR algo ao mapa atual (ex.: "adicione mesa", "mude o chão para ladrilho", "coloque monstros"), use "clear": false e envie APENAS o que muda! Assim o que já existe no mapa (paredes, objetos, chão) é preservado.
   - Se o Mestre pediu um cenário/mapa inteiro do zero (ex.: "crie uma taverna", "monte uma vila"), use "clear": true e monte o mapa completo.
-- USE OS OBJETOS 3D DO CATÁLOGO (campo "objects"): prefira usar os IDs reais de objectCatalog (ex.: kk-wall-stone, kk-wall-doorway, kk-table-banquet, kk-table-alchemy, kk-barrel, kk-chest-gold, kk-torch-wall, árvores, móveis, NPCs e monstros) em vez de depender só de props simples! Você TAMBÉM pode duplicar qualquer objeto 3D já presente no mapa usando o mesmo campo "asset" listado em context.sceneObjects (ex.: casas ou modelos customizados que o Mestre já colocou). Considere o campo size (footprint) para não empilhar objetos grandes um em cima do outro.
+- USE OS OBJETOS 3D DO CATÁLOGO (campo "objects"): escolha somente IDs reais presentes em objectCatalog. Leia title e description para selecionar o objeto com a função visual correta. Você também pode duplicar um modelo já presente usando o campo asset de context.sceneObjects. Considere size e collisionWidth/collisionDepth para não sobrepor modelos nem fechar passagens.
 - fills são retângulos aplicados em ordem (os últimos sobrescrevem). terrain: void, stone (pedra), grass (grama), wood (madeira), cobble (lajota/ladrilho/calçamento), water (água) ou lava. elevation 0-4.
 - props são props simples por casa (rotation 0-3, um por casa) — podem complementar os objects 3D.
-- blocks são os blocos invisíveis de colisão (retângulos x1,z1 a x2,z2, elevation opcional); unblocks remove colisão. Objetos 3D e props NÃO bloqueiam, então coloque blocks sob paredes, água funda e limites que devam impedir passagem; nunca bloqueie portas/entradas.
+- blocks são blocos invisíveis de colisão (retângulos x1,z1 a x2,z2, elevation opcional); unblocks remove colisão. Use-os para água funda, limites e props simples. Modelos 3D com objectCatalog.collision=true já bloqueiam pela própria área homologada; nunca bloqueie portas/entradas.
 - removeObjects apaga objetos 3D de cenário dentro dos retângulos informados (útil em edições parciais).
 - portals ficam na porta/entrada, apontando para o mapa de destino (por nome) e a casa de chegada nele.
 - IMAGENS DE REFERÊNCIA: se o usuário anexar uma imagem (planta baixa, rascunho de mapa, foto ou print), analise visualmente os elementos da imagem (terrenos, caminhos, rios/água, paredes, salas, portas, mobília, árvores e obstáculos) e traduza o layout fielmente para o JSON de mapa dentro de board.cols x board.rows.
@@ -373,7 +373,15 @@ export class AiService {
         (typeof msg?.reasoning === 'string' && msg.reasoning) ||
         '';
       if (reasoning.includes('```')) {
-        text = reasoning;
+        const completeBlocks = [...reasoning.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
+        const lastBlock = completeBlocks[completeBlocks.length - 1];
+        if (lastBlock) {
+          text = `Plano gerado pelo modelo:\n\n\`\`\`json\n${lastBlock[1].trim()}\n\`\`\``;
+        } else {
+          const jsonFence = reasoning.toLowerCase().lastIndexOf('```json');
+          const anyFence = reasoning.lastIndexOf('```');
+          text = reasoning.slice(jsonFence >= 0 ? jsonFence : anyFence).trim();
+        }
       } else if (reasoning.trim()) {
         throw new BadGatewayException(
           'O modelo de raciocínio gastou o limite pensando antes de gerar o JSON. Troque para um modelo direto (ex.: kafox-free, glm-5.3-flash, glm-4.5-flash ou gemini-2.5-flash).'

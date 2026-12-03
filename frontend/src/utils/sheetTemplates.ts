@@ -44,7 +44,7 @@ export const HERO_SHEET_TEMPLATES: SheetTemplate[] = [
     label: 'Barbaro Draconato',
     isMonster: false,
     suggestedHp: 52,
-    catalogAssetId: 'stl-hero-barbarian',
+    catalogAssetId: 'eirvana-barbarian',
     sheet: {
       isMonster: false,
       hiddenFromPlayers: false,
@@ -69,7 +69,7 @@ export const HERO_SHEET_TEMPLATES: SheetTemplate[] = [
     label: 'Cavaleiro / Paladino',
     isMonster: false,
     suggestedHp: 46,
-    catalogAssetId: 'stl-hero-knight',
+    catalogAssetId: 'aurencast-ivory-oathkeeper',
     sheet: {
       isMonster: false,
       hiddenFromPlayers: false,
@@ -94,7 +94,7 @@ export const HERO_SHEET_TEMPLATES: SheetTemplate[] = [
     label: 'Arquimago Arcano',
     isMonster: false,
     suggestedHp: 30,
-    catalogAssetId: 'stl-hero-mage',
+    catalogAssetId: 'dark-sorceress',
     sheet: {
       isMonster: false,
       hiddenFromPlayers: false,
@@ -120,7 +120,7 @@ export const HERO_SHEET_TEMPLATES: SheetTemplate[] = [
     label: 'Ladino Tiefling',
     isMonster: false,
     suggestedHp: 34,
-    catalogAssetId: 'stl-hero-rogue',
+    catalogAssetId: 'blade-dancer-rogue',
     sheet: {
       isMonster: false,
       hiddenFromPlayers: false,
@@ -145,7 +145,7 @@ export const HERO_SHEET_TEMPLATES: SheetTemplate[] = [
     label: 'Cleriga Ana',
     isMonster: false,
     suggestedHp: 40,
-    catalogAssetId: 'stl-hero-cleric',
+    catalogAssetId: 'blood-priest-cleric',
     sheet: {
       isMonster: false,
       hiddenFromPlayers: false,
@@ -170,7 +170,7 @@ export const HERO_SHEET_TEMPLATES: SheetTemplate[] = [
     label: 'Druida Elfa',
     isMonster: false,
     suggestedHp: 36,
-    catalogAssetId: 'stl-hero-druid',
+    catalogAssetId: 'dark-forest-witch',
     sheet: {
       isMonster: false,
       hiddenFromPlayers: false,
@@ -195,7 +195,7 @@ export const HERO_SHEET_TEMPLATES: SheetTemplate[] = [
     label: 'Aventureiro Personalizado',
     isMonster: false,
     suggestedHp: 35,
-    catalogAssetId: 'stl-hero-fighter',
+    catalogAssetId: 'korvaden-runebound-axemaster',
     sheet: {
       isMonster: false,
       hiddenFromPlayers: false,
@@ -220,7 +220,7 @@ export const MONSTER_SHEET_TEMPLATES: SheetTemplate[] = [
     label: 'Goblin Guerreiro',
     isMonster: true,
     suggestedHp: 18,
-    catalogAssetId: 'stl-goblin',
+    catalogAssetId: 'goblin-shaman',
     sheet: {
       isMonster: true,
       hiddenFromPlayers: true,
@@ -245,7 +245,7 @@ export const MONSTER_SHEET_TEMPLATES: SheetTemplate[] = [
     label: 'Lich Necromante',
     isMonster: true,
     suggestedHp: 58,
-    catalogAssetId: 'stl-lich',
+    catalogAssetId: 'skeletal-lich-king',
     sheet: {
       isMonster: true,
       hiddenFromPlayers: true,
@@ -270,7 +270,7 @@ export const MONSTER_SHEET_TEMPLATES: SheetTemplate[] = [
     label: 'Dragao Vermelho / Wyrm',
     isMonster: true,
     suggestedHp: 150,
-    catalogAssetId: 'stl-red-dragon',
+    catalogAssetId: 'dragon01',
     sheet: {
       isMonster: true,
       hiddenFromPlayers: true,
@@ -296,7 +296,7 @@ export const MONSTER_SHEET_TEMPLATES: SheetTemplate[] = [
     label: 'Dracolich Durnehviir',
     isMonster: true,
     suggestedHp: 165,
-    catalogAssetId: 'stl-dracolich',
+    catalogAssetId: 'skeleton-dragon',
     sheet: {
       isMonster: true,
       hiddenFromPlayers: true,
@@ -321,7 +321,7 @@ export const MONSTER_SHEET_TEMPLATES: SheetTemplate[] = [
     label: 'Cavaleiro da Morte',
     isMonster: true,
     suggestedHp: 75,
-    catalogAssetId: 'stl-death-knight',
+    catalogAssetId: 'ossuary-knight-horror',
     sheet: {
       isMonster: true,
       hiddenFromPlayers: true,
@@ -346,7 +346,7 @@ export const MONSTER_SHEET_TEMPLATES: SheetTemplate[] = [
     label: 'Orc Orsimer',
     isMonster: true,
     suggestedHp: 32,
-    catalogAssetId: 'stl-orc',
+    catalogAssetId: 'orc-warchief',
     sheet: {
       isMonster: true,
       hiddenFromPlayers: true,
@@ -371,7 +371,7 @@ export const MONSTER_SHEET_TEMPLATES: SheetTemplate[] = [
     label: 'Beholder D&D',
     isMonster: true,
     suggestedHp: 120,
-    catalogAssetId: 'stl-beholder',
+    catalogAssetId: 'elemental-spider',
     sheet: {
       isMonster: true,
       hiddenFromPlayers: true,
@@ -396,7 +396,7 @@ export const MONSTER_SHEET_TEMPLATES: SheetTemplate[] = [
     label: 'Lobo Terrivel',
     isMonster: true,
     suggestedHp: 37,
-    catalogAssetId: 'stl-dire-wolf',
+    catalogAssetId: 'werewolf-awil',
     sheet: {
       isMonster: true,
       hiddenFromPlayers: true,
@@ -418,7 +418,7 @@ export const MONSTER_SHEET_TEMPLATES: SheetTemplate[] = [
     label: 'Monstro Personalizado',
     isMonster: true,
     suggestedHp: 45,
-    catalogAssetId: 'stl-minotaur',
+    catalogAssetId: 'minotaur-berserker',
     sheet: {
       isMonster: true,
       hiddenFromPlayers: true,

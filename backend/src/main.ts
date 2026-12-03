@@ -42,6 +42,15 @@ async function bootstrap() {
     prefix: '/uploads/',
   });
 
+  const catalogDir = path.resolve(process.cwd(), 'catalog-assets');
+  if (fs.existsSync(catalogDir)) {
+    await app.register(fastifyStatic, {
+      root: catalogDir,
+      prefix: '/catalog-assets/',
+      decorateReply: false,
+    });
+  }
+
   app.useWebSocketAdapter(new WsAdapter(app));
 
   const port = process.env.PORT || 3001;

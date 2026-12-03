@@ -42,7 +42,7 @@ import {
   exportActorAsJson,
   importActorFromJson,
 } from './utils/actorStorage';
-import { CATALOG_BY_ID } from './utils/assetCatalog';
+import { getEffectiveCatalogItem } from './utils/assetCatalog';
 import { AiScenarioPlan, AiSheetPatch, VALID_PROPS, VALID_TERRAINS } from './utils/aiScenario';
 import { canUserEditSheet, parseDiceFormula, resolveMiniSheet } from './utils/sheetTemplates';
 import { BOARD_COLS, BOARD_ROWS, buildMapPreset } from './utils/mapPresets';
@@ -2634,7 +2634,7 @@ export default function App() {
         for (const item of plan.objects || []) {
           const rawAsset = String(item.asset || '').trim();
           const cleanId = rawAsset.replace(/^cat:/, '');
-          const asset = CATALOG_BY_ID[cleanId];
+          const asset = getEffectiveCatalogItem(cleanId);
           if (asset) {
             const offset = asset.footprint % 2 === 0 ? 0.5 : 0;
             const isMonster = !asset.isPropOnly && asset.category === 'monster';
@@ -2651,6 +2651,9 @@ export default function App() {
               footprint: asset.footprint,
               scaleMultiplier: asset.scaleMultiplier * (Number(item.scale) > 0 ? Math.min(3, Number(item.scale)) : 1),
               fixZUp: asset.fixZUp,
+              modelRotX: asset.modelRotX || 0,
+              modelRotY: asset.modelRotY || 0,
+              modelRotZ: asset.modelRotZ || 0,
               showBase: asset.isPropOnly ? false : asset.showBase,
               baseStyle: asset.baseStyle,
               color: asset.color,
@@ -2659,6 +2662,10 @@ export default function App() {
               maxHp: asset.isPropOnly ? 0 : isMonster ? 40 : 35,
               ownerName: asset.isPropOnly || isMonster ? '__GM__' : '',
               isPropOnly: asset.isPropOnly,
+              aiDescription: asset.description,
+              collision: asset.collision ? true : null,
+              collisionWidth: asset.collision ? asset.collisionWidth : null,
+              collisionDepth: asset.collision ? asset.collisionDepth : null,
               sceneId: targetSceneId,
             });
             continue;

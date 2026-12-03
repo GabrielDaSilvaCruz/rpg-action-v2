@@ -9,9 +9,8 @@ import {
   TILE_SIZE,
 } from '../types/vtt';
 import {
-  fetchAssetBuffer,
+  loadAndParseAsset,
   normalizeAndDimensionModel,
-  parseRawModel,
 } from '../engine/modelNormalizer';
 import { createMiniBase } from '../engine/proceduralModels';
 import { apiUrl } from '../utils/backendUrl';
@@ -268,10 +267,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
       try {
         let sourceObj = rawObject || null;
         if (!sourceObj) {
-          const cacheKey = remoteUrl || assetId;
-          const buf = await fetchAssetBuffer(assetId, remoteUrl);
-          if (cancelled) return;
-          sourceObj = await parseRawModel(format, buf, cacheKey);
+          sourceObj = await loadAndParseAsset(format, assetId, remoteUrl);
         }
         if (cancelled || !sourceObj) return;
 

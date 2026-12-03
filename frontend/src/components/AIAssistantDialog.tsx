@@ -1,6 +1,6 @@
 import React, { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Bot, Copy, ImagePlus, KeyRound, LogOut, Send, Settings2, ShieldAlert, Trash2, Undo2, X } from 'lucide-react';
-import { CURATED_3D_CATALOG } from '../utils/assetCatalog';
+import { getEffectiveCatalog } from '../utils/assetCatalog';
 import {
   AiScenarioPlan,
   AiSheetPatch,
@@ -121,7 +121,9 @@ const TASKS: { id: AiTaskId; label: string; hint: string; gmOnly?: boolean }[] =
 function buildRoomContext(
   roomState: RoomState | null,
   role: Role,
-  userName: string
+  userName: string,
+  requestText: string,
+  task: AiTaskId
 ): Record<string, unknown> {
   if (!roomState) return {};
 
@@ -212,7 +214,59 @@ function buildRoomContext(
       collision: mini.collision ? true : undefined,
     }));
 
-  return {
+  const normalizeSearch = (value: string) =>
+    value
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+  const ignoredWords = new Set([
+    'para', 'com', 'uma', 'umas', 'uns', 'por', 'favor', 'fazer', 'criar', 'colocar',
+    'mapa', 'cenario', 'tabuleiro', 'quero', 'varias', 'varios', 'mais', 'pode',
+  ]);
+  const requestTokens = normalizeSearch(requestText)
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length >= 3 && !ignoredWords.has(token));
+  const categoryHints: Record<string, string[]> = {
+    home: ['casa', 'casas', 'cabana', 'vila', 'cidade', 'castelo', 'construcao', 'predio'],
+    tavern: ['taverna', 'pousada', 'mesa', 'barril', 'interior', 'quarto', 'mercador'],
+    dungeon: ['masmorra', 'ruina', 'parede', 'muro', 'portal', 'torre', 'ponte', 'templo'],
+    nature: ['floresta', 'arvore', 'pedra', 'rocha', 'natureza', 'montanha', 'campo'],
+    character: ['heroi', 'personagem', 'jogador', 'npc', 'aliado'],
+    monster: ['monstro', 'inimigo', 'chefe', 'dragao', 'morto', 'demonio'],
+  };
+  const normalizedRequest = normalizeSearch(requestText);
+  const catalogLimit = task === 'scenario' ? 60 : 45;
+  const objectCatalog = getEffectiveCatalog()
+    .map((item, index) => {
+      const searchable = normalizeSearch(
+        `${item.id} ${item.title} ${item.description} ${item.category}`
+      );
+      let score = requestTokens.reduce(
+        (total, token) => total + (searchable.includes(token) ? 12 : 0),
+        0
+      );
+      if (categoryHints[item.category]?.some((hint) => normalizedRequest.includes(hint))) {
+        score += 30;
+      }
+      if (task === 'scenario' && item.isPropOnly) score += 5;
+      if (task === 'character-sheet' && !item.isPropOnly) score += 5;
+      return { item, index, score };
+    })
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .slice(0, catalogLimit)
+    .map(({ item }) => ({
+      id: item.id,
+      title: item.title,
+      description: item.description.slice(0, 220),
+      category: item.category,
+      prop: item.isPropOnly,
+      size: item.footprint,
+      collision: item.collision,
+      collisionWidth: item.collisionWidth,
+      collisionDepth: item.collisionDepth,
+    }));
+
+  const context: Record<string, any> = {
     boardSummary: `Tabuleiro atual: ${roomState.cols} colunas (x de 0 a ${roomState.cols - 1}) x ${roomState.rows} linhas (z de 0 a ${roomState.rows - 1}). Use toda a área quando pedido.`,
     board: {
       cols: roomState.cols,
@@ -233,13 +287,8 @@ function buildRoomContext(
     tileProps,
     collisionBlocks,
     sceneObjects,
-    objectCatalog: CURATED_3D_CATALOG.map((item) => ({
-      id: item.id,
-      name: item.name,
-      category: item.category,
-      prop: item.isPropOnly,
-      size: item.footprint,
-    })),
+    objectCatalogInfo: `Seleção de ${objectCatalog.length} dos 150 modelos, priorizada para este pedido. Use somente IDs desta seleção.`,
+    objectCatalog,
     roomId: roomState.roomId,
     portals: annotations.filter((annotation) => annotation.kind === 'portal'),
     terrainCounts,
@@ -248,6 +297,59 @@ function buildRoomContext(
     annotations,
     requestingUser: role === 'gm' ? 'Mestre' : userName,
   };
+
+  // O backend aceita no máximo 40 mil caracteres. Mantemos uma margem para evitar
+  // falhas quando a sala tem muitos objetos, colisões e fichas detalhadas.
+  if (JSON.stringify(context).length > 34000) {
+    context.objectCatalog = context.objectCatalog.slice(0, 35);
+    context.sceneObjects = context.sceneObjects.slice(0, 60);
+    context.miniatures = context.miniatures.slice(0, 30);
+    context.annotations = context.annotations.slice(0, 40);
+    context.tileProps = context.tileProps.slice(0, 140);
+    context.collisionBlocks = context.collisionBlocks.slice(0, 180);
+  }
+  if (JSON.stringify(context).length > 37000) {
+    context.objectCatalog = context.objectCatalog.slice(0, 20).map((item: any) => ({
+      ...item,
+      description: item.description.slice(0, 100),
+    }));
+    context.miniatures = context.miniatures.map((mini: any) => ({
+      id: mini.id,
+      name: mini.name,
+      type: mini.type,
+      x: mini.x,
+      z: mini.z,
+      footprint: mini.footprint,
+    }));
+  }
+  if (JSON.stringify(context).length > 38000) {
+    context.sceneObjects = context.sceneObjects.slice(0, 30).map((item: any) => ({
+      asset: item.asset,
+      x: item.x,
+      z: item.z,
+      size: item.size,
+    }));
+    context.annotations = context.annotations.slice(0, 20).map((item: any) => ({
+      kind: item.kind,
+      x: item.x,
+      z: item.z,
+      radius: item.radius,
+      label: String(item.label || '').slice(0, 60),
+    }));
+    context.portals = context.portals.slice(0, 15).map((item: any) => ({
+      kind: item.kind,
+      x: item.x,
+      z: item.z,
+      radius: item.radius,
+      label: String(item.label || '').slice(0, 60),
+    }));
+  }
+  if (JSON.stringify(context).length > 39000) {
+    context.terrainGrid = [];
+    context.elevationGrid = [];
+    context.gridNotice = 'Grades omitidas por tamanho; use board.cols, board.rows e os resumos.';
+  }
+  return context;
 }
 
 function getErrorMessage(error: unknown): string {
@@ -530,10 +632,12 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
     }
 
     const currentImage = attachedImage;
-    const nextMessages: AiChatMessage[] = [
-      ...messages,
-      { role: 'user', content: prompt, ...(currentImage ? { imageDataUrl: currentImage } : {}) },
-    ].slice(-12);
+    const userMessage: AiChatMessage = {
+      role: 'user',
+      content: prompt,
+      ...(currentImage ? { imageDataUrl: currentImage } : {}),
+    };
+    const nextMessages: AiChatMessage[] = [...messages, userMessage].slice(-12);
     setMessages(nextMessages);
     setInput('');
     setAttachedImage(null);
@@ -541,16 +645,26 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
     setNotice(null);
     setLoading(true);
     try {
+      const normalizedPrompt = prompt
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      const requestTask: AiTaskId =
+        role === 'gm' && /\b(mapa|cenario|tabuleiro|terreno|construir|preencher)\b/.test(normalizedPrompt)
+          ? 'scenario'
+          : task;
+      if (requestTask !== task) setTask(requestTask);
       const payloadMessages = nextMessages.map((msg, idx) =>
         idx === nextMessages.length - 1 ? msg : { role: msg.role, content: msg.content }
       );
       const result = await askAiAssistant(token, {
         provider,
-        task,
+        task: requestTask,
         messages: payloadMessages,
-        context: buildRoomContext(roomState, role, userName),
+        context: buildRoomContext(roomState, role, userName, prompt, requestTask),
       });
-      setMessages((current) => [...current, { role: 'assistant', content: result.content }].slice(-30));
+      const assistantMessage: AiChatMessage = { role: 'assistant', content: result.content };
+      setMessages((current) => [...current, assistantMessage].slice(-30));
     } catch (chatError: unknown) {
       setMessages(messages);
       setInput(prompt);
@@ -1016,9 +1130,6 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                             className="mb-2 max-h-36 rounded-lg border border-stone-700 object-contain"
                           />
                         )}
-                        <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-stone-200">
-                          {message.content}
-                        </p>
                         {message.role === 'assistant' && onApplySheet && (() => {
                           const sheetPlan = extractSheetPlan(message.content);
                           if (!sheetPlan) return null;
@@ -1029,7 +1140,7 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                                 type="button"
                                 onClick={() => {
                                   const res = onApplySheet(sheetPlan);
-                                  if (res.ok) {
+                                  if ('name' in res) {
                                     setError(null);
                                     setNotice(`Ficha de "${res.name}" atualizada com sucesso!`);
                                   } else {
@@ -1113,6 +1224,9 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                             </div>
                           );
                         })()}
+                        <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-stone-200">
+                          {message.content}
+                        </p>
                       </article>
                     ))
                   )}

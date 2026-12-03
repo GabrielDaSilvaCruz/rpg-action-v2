@@ -100,7 +100,12 @@ import {
   CATALOG_BY_ID,
   CURATED_3D_CATALOG,
   CatalogCategory,
+  CatalogHomologationOverride,
   CuratedAssetItem,
+  getEffectiveCatalog,
+  getEffectiveCatalogItem,
+  resetCatalogOverride,
+  saveCatalogOverride,
 } from '../utils/assetCatalog';
 import { MEASURE_RULES, calculateGridDistance } from '../utils/distanceRules';
 import {
@@ -487,6 +492,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [showEnvironmentModal, setShowEnvironmentModal] = useState(false);
   const [showTerrainModal, setShowTerrainModal] = useState(false);
   const [showCatalogModal, setShowCatalogModal] = useState(false);
+  const [catalogMode, setCatalogMode] = useState<'table' | 'player-character'>('table');
   const [newMapName, setNewMapName] = useState('');
   const [newMapTemplate, setNewMapTemplate] = useState<string>('tavern');
   const [boardCols, setBoardCols] = useState(String(roomState?.cols || 16));
@@ -496,8 +502,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [catalogFilter, setCatalogFilter] = useState<'all' | 'scenery' | CatalogCategory>('all');
   const charCount = Object.values(roomState?.miniatures || {}).filter((m) => !m.isPropOnly).length;
   const propCount = Object.values(roomState?.miniatures || {}).filter((m) => !!m.isPropOnly).length;
-  const [previewCatalogId, setPreviewCatalogId] = useState<string>('stl-red-dragon');
-  const [previewFinish, setPreviewFinish] = useState<MiniFinish>('stone');
+  const [previewCatalogId, setPreviewCatalogId] = useState<string>(CURATED_3D_CATALOG[0]?.id || '');
+  const [previewFinish, setPreviewFinish] = useState<MiniFinish>(CURATED_3D_CATALOG[0]?.finish || 'original');
+  const [catalogRevision, setCatalogRevision] = useState(0);
+  const [showHomologationEditor, setShowHomologationEditor] = useState(false);
   const [showSources, setShowSources] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [dicePaletteOpen, setDicePaletteOpen] = useState(false);
@@ -506,6 +514,16 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     setBoardCols(String(roomState?.cols || 16));
     setBoardRows(String(roomState?.rows || 16));
   }, [roomState?.cols, roomState?.rows]);
+
+  useEffect(() => {
+    const refreshCatalog = () => setCatalogRevision((value) => value + 1);
+    window.addEventListener('rpg-catalog-updated', refreshCatalog);
+    window.addEventListener('storage', refreshCatalog);
+    return () => {
+      window.removeEventListener('rpg-catalog-updated', refreshCatalog);
+      window.removeEventListener('storage', refreshCatalog);
+    };
+  }, []);
   const [diceModifier, setDiceModifier] = useState<number>(0);
   const [showDiceLog, setShowDiceLog] = useState(false);
   const [showAIAssistant, setShowAIAssistant] = useState(false);
@@ -533,7 +551,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   // Monster & Hero-for-Player sheet creator state (GM)
   const [newMonsterTplId, setNewMonsterTplId] = useState<string>(MONSTER_SHEET_TEMPLATES[0].id);
   const [newMonsterAssetId, setNewMonsterAssetId] = useState<string>(
-    MONSTER_SHEET_TEMPLATES[0].catalogAssetId || 'stl-goblin'
+    MONSTER_SHEET_TEMPLATES[0].catalogAssetId || 'goblin-shaman'
   );
   const [newMonsterFinish, setNewMonsterFinish] = useState<MiniFinish>('stone');
   const [newMonsterName, setNewMonsterName] = useState('');
@@ -554,7 +572,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [playerTokenMode, setPlayerTokenMode] = useState<'3d' | 'tazo'>('3d');
   const [playerCharName, setPlayerCharName] = useState('');
   const [playerHeroTplId, setPlayerHeroTplId] = useState<string>(HERO_SHEET_TEMPLATES[0].id);
-  const [playerHeroAssetId, setPlayerHeroAssetId] = useState<string>('stl-hero-barbarian');
+  const [playerHeroAssetId, setPlayerHeroAssetId] = useState<string>('eirvana-barbarian');
   const [playerHeroColor, setPlayerHeroColor] = useState<string>(userColor || '#0ea5e9');
   const [playerCustomFile, setPlayerCustomFile] = useState<File | null>(null);
   const [playerTazoFile, setPlayerTazoFile] = useState<File | null>(null);
@@ -1088,6 +1106,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       footprint: item.footprint,
       scaleMultiplier: item.scaleMultiplier,
       fixZUp: item.fixZUp,
+      modelRotX: item.modelRotX || 0,
+      modelRotY: item.modelRotY || 0,
+      modelRotZ: item.modelRotZ || 0,
       showBase: item.isPropOnly ? false : item.showBase,
       baseStyle: item.baseStyle,
       color: item.color,
@@ -1096,6 +1117,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       maxHp: startHp,
       ownerName: item.isPropOnly || isMonster ? '__GM__' : '',
       isPropOnly: item.isPropOnly,
+      aiDescription: item.description,
+      collision: item.collision ? true : null,
+      collisionWidth: item.collision ? item.collisionWidth : null,
+      collisionDepth: item.collision ? item.collisionDepth : null,
       sheet: defaultSheet,
     };
     onCreateMini(newMini);
@@ -1116,10 +1141,17 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       footprint: item.footprint,
       scaleMultiplier: item.scaleMultiplier,
       fixZUp: item.fixZUp,
+      modelRotX: item.modelRotX || 0,
+      modelRotY: item.modelRotY || 0,
+      modelRotZ: item.modelRotZ || 0,
       showBase: item.isPropOnly ? false : item.showBase,
       baseStyle: item.baseStyle,
       finish: overrideFinish || item.finish,
       isPropOnly: item.isPropOnly,
+      aiDescription: item.description,
+      collision: item.collision ? true : null,
+      collisionWidth: item.collision ? item.collisionWidth : null,
+      collisionDepth: item.collision ? item.collisionDepth : null,
     });
     setGmTab('scale');
   };
@@ -1131,7 +1163,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     const catItem =
       CATALOG_BY_ID[newMonsterAssetId] ||
       (tpl.catalogAssetId && CATALOG_BY_ID[tpl.catalogAssetId]) ||
-      CATALOG_BY_ID['stl-goblin'] ||
+      CATALOG_BY_ID['goblin-shaman'] ||
       CURATED_3D_CATALOG.find((c) => c.category === 'monster')!;
 
     const offset = catItem.footprint % 2 === 0 ? 0.5 : 0;
@@ -1207,7 +1239,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       HERO_SHEET_TEMPLATES.find((t) => t.id === gmHeroTplId) || HERO_SHEET_TEMPLATES[0];
     const catItem =
       (tpl.catalogAssetId && CATALOG_BY_ID[tpl.catalogAssetId]) ||
-      CATALOG_BY_ID['stl-hero-barbarian'] ||
+      CATALOG_BY_ID['eirvana-barbarian'] ||
       CURATED_3D_CATALOG.find((c) => c.category === 'character')!;
 
     const existingCount = Object.values(roomState?.miniatures || {}).length;
@@ -1283,9 +1315,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       const tpl =
         HERO_SHEET_TEMPLATES.find((t) => t.id === playerHeroTplId) || HERO_SHEET_TEMPLATES[0];
       const catItem =
-        CATALOG_BY_ID[playerHeroAssetId] ||
+        getEffectiveCatalogItem(playerHeroAssetId) ||
         (tpl.catalogAssetId && CATALOG_BY_ID[tpl.catalogAssetId]) ||
-        CATALOG_BY_ID['stl-hero-barbarian']!;
+        CATALOG_BY_ID['eirvana-barbarian']!;
 
       let assetId: string = `cat:${catItem.id}`;
       let assetName: string = catItem.name;
@@ -1296,6 +1328,12 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       let showBase = true;
       let rotationY = Math.PI;
       let scaleMultiplier = catItem.scaleMultiplier || 1;
+      let footprint = catItem.footprint;
+      let baseStyle = catItem.baseStyle;
+      let modelRotX = catItem.modelRotX || 0;
+      let modelRotY = catItem.modelRotY || 0;
+      let modelRotZ = catItem.modelRotZ || 0;
+      let aiDescription: string | undefined = catItem.description;
 
       if (playerTokenMode === 'tazo') {
         if (playerTazoFile) {
@@ -1333,6 +1371,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         finish = 'original';
         rotationY = 0;
         scaleMultiplier = 1;
+        footprint = 1;
+        modelRotX = 0;
+        modelRotY = 0;
+        modelRotZ = 0;
+        aiDescription = undefined;
       } else if (playerCustomFile) {
         const ext = playerCustomFile.name.split('.').pop()?.toLowerCase() || '';
         if (!['stl', 'obj', 'glb', 'gltf'].includes(ext)) {
@@ -1417,6 +1460,12 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         remoteUrlField = undefined;
         fixZUp = ext === 'stl';
         finish = ext === 'glb' || ext === 'gltf' ? 'original' : 'stone';
+        footprint = 1;
+        baseStyle = 'rune';
+        modelRotX = 0;
+        modelRotY = 0;
+        modelRotZ = 0;
+        aiDescription = undefined;
       }
 
       const existingCount = Object.values(roomState?.miniatures || {}).length;
@@ -1434,11 +1483,14 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         x: spawnX,
         z: spawnZ,
         rotationY,
-        footprint: 1,
+        footprint,
         scaleMultiplier,
         fixZUp,
+        modelRotX,
+        modelRotY,
+        modelRotZ,
         showBase,
-        baseStyle: 'rune',
+        baseStyle,
         color: playerHeroColor || userColor || '#0ea5e9',
         finish,
         hp: tpl.suggestedHp,
@@ -1446,6 +1498,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         ownerName: userName,
         ownerUid: firebaseUser?.uid,
         isPropOnly: false,
+        aiDescription,
         sheet: {
           ...cloneSheet(tpl.sheet),
           isMonster: false,
@@ -3204,7 +3257,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => setShowCatalogModal(true)}
+                            onClick={() => {
+                              setCatalogMode('table');
+                              setShowCatalogModal(true);
+                            }}
                             className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 rounded-lg shadow-sm transition-colors cursor-pointer"
                           >
                             <Search className="w-3.5 h-3.5" />
@@ -3833,7 +3889,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         {(() => {
                           const monsterPreviewItem =
                             CATALOG_BY_ID[newMonsterAssetId] ||
-                            CATALOG_BY_ID['stl-goblin'] ||
+                            CATALOG_BY_ID['goblin-shaman'] ||
                             CURATED_3D_CATALOG.find((c) => c.category === 'monster')!;
                           const monsterModelOptions = CURATED_3D_CATALOG.filter(
                             (c) => c.category === 'monster' || c.category === 'character'
@@ -5115,7 +5171,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         <>
                           {(() => {
                             const heroPreview =
-                              CATALOG_BY_ID[playerHeroAssetId] || CATALOG_BY_ID['stl-hero-barbarian']!;
+                              getEffectiveCatalogItem(playerHeroAssetId) || CATALOG_BY_ID['eirvana-barbarian']!;
                             return !playerCustomFile ? (
                               <ModelPreview3D
                                 format={heroPreview.format}
@@ -5124,7 +5180,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                                 footprint={heroPreview.footprint}
                                 scaleMultiplier={heroPreview.scaleMultiplier}
                                 fixZUp={heroPreview.fixZUp}
-                                showBase
+                                modelRotX={heroPreview.modelRotX}
+                                modelRotY={heroPreview.modelRotY}
+                                modelRotZ={heroPreview.modelRotZ}
+                                showBase={heroPreview.showBase}
                                 baseStyle={heroPreview.baseStyle}
                                 finish={heroPreview.finish}
                                 color={playerHeroColor || heroPreview.color}
@@ -5148,6 +5207,29 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               </option>
                             ))}
                           </select>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const heroes = getEffectiveCatalog().filter(
+                                (item) => item.category === 'character'
+                              );
+                              const current = heroes.find((item) => item.id === playerHeroAssetId);
+                              const first = current || heroes[0];
+                              setCatalogMode('player-character');
+                              setCatalogFilter('character');
+                              setCatalogSearch('');
+                              if (first) {
+                                setPreviewCatalogId(first.id);
+                                setPreviewFinish(first.finish);
+                              }
+                              setShowCatalogModal(true);
+                            }}
+                            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/50 rounded-lg text-amber-200 font-semibold cursor-pointer"
+                          >
+                            <Search className="w-3.5 h-3.5" />
+                            <span>Abrir catálogo visual</span>
+                          </button>
 
                           <input
                             ref={playerFileInputRef}
@@ -6292,8 +6374,14 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       )}
 
       {showCatalogModal && (() => {
+        void catalogRevision;
+        const fullCatalog = getEffectiveCatalog();
+        const effectiveCatalog =
+          catalogMode === 'player-character'
+            ? fullCatalog.filter((item) => item.category === 'character')
+            : fullCatalog;
         const q = catalogSearch.trim().toLowerCase();
-        const filteredCatalog = CURATED_3D_CATALOG.filter((c) => {
+        const filteredCatalog = effectiveCatalog.filter((c) => {
           const matchCat =
             catalogFilter === 'all'
               ? true
@@ -6304,14 +6392,16 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           if (!q) return true;
           return (
             c.name.toLowerCase().includes(q) ||
+            c.title.toLowerCase().includes(q) ||
+            c.description.toLowerCase().includes(q) ||
             c.id.toLowerCase().includes(q) ||
             c.category.toLowerCase().includes(q)
           );
         });
         const previewItem =
-          (q ? filteredCatalog[0] : CATALOG_BY_ID[previewCatalogId]) ||
+          (q ? filteredCatalog[0] : effectiveCatalog.find((item) => item.id === previewCatalogId)) ||
           filteredCatalog[0] ||
-          CURATED_3D_CATALOG[0];
+          effectiveCatalog[0];
 
         return (
           <div
@@ -6326,10 +6416,15 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 px-5 py-3">
                 <div>
                   <h2 className="text-sm font-bold text-amber-200">
-                    Catálogo 3D — Cenários, Heróis & Monstros
+                    {catalogMode === 'player-character'
+                      ? 'Escolher miniatura do seu personagem'
+                      : 'Catálogo 3D — Cenários, Heróis & Monstros'}
                   </h2>
                   <p className="text-[11px] text-stone-400">
-                    {filteredCatalog.length} modelo(s) disponível(is) · Clique em um item para inspecionar em 3D e colocar na mesa.
+                    {filteredCatalog.length} modelo(s) disponível(is) · Clique em um item para inspecionar em 3D
+                    {catalogMode === 'player-character'
+                      ? ' e escolher para seu personagem.'
+                      : ' e colocar na mesa.'}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -6361,22 +6456,26 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 {/* Left: Categories + Search + Grid */}
                 <div className="flex flex-col min-h-0 overflow-hidden p-4 gap-3">
                   <div className="shrink-0 flex flex-wrap items-center gap-1 p-1 bg-[#0b0e14] border border-stone-800 rounded-xl">
-                    {[
-                      { id: 'all', label: `Todos (${CURATED_3D_CATALOG.length})` },
-                      { id: 'scenery', label: '🏰 Cenário & Props' },
-                      { id: 'character', label: '🧙 Heróis' },
-                      { id: 'monster', label: '👹 Monstros' },
-                      { id: 'dungeon', label: 'Masmorra' },
-                      { id: 'tavern', label: 'Taverna' },
-                      { id: 'nature', label: 'Natureza' },
-                    ].map((f) => (
+                    {(catalogMode === 'player-character'
+                      ? [{ id: 'character', label: `🧙 Heróis (${effectiveCatalog.length})` }]
+                      : [
+                          { id: 'all', label: `Todos (${effectiveCatalog.length})` },
+                          { id: 'scenery', label: '🏰 Cenário & Props' },
+                          { id: 'character', label: '🧙 Heróis' },
+                          { id: 'monster', label: '👹 Monstros' },
+                          { id: 'home', label: '🏠 Construções' },
+                          { id: 'dungeon', label: 'Masmorra' },
+                          { id: 'tavern', label: 'Taverna' },
+                          { id: 'nature', label: 'Natureza' },
+                        ]
+                    ).map((f) => (
                       <button
                         key={f.id}
                         type="button"
                         onClick={() => {
                           const nextCat = f.id as typeof catalogFilter;
                           setCatalogFilter(nextCat);
-                          const firstInCat = CURATED_3D_CATALOG.find(
+                          const firstInCat = effectiveCatalog.find(
                             (c) =>
                               nextCat === 'all' ||
                               (nextCat === 'scenery' ? Boolean(c.isPropOnly) : c.category === nextCat)
@@ -6450,7 +6549,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               <span className="truncate">{item.name}</span>
                             </div>
                             <span className="text-[10px] font-mono-tabular text-stone-400">
-                              {item.footprint}x{item.footprint} · {item.sizeLabel}
+                              {item.footprint}x{item.footprint} · .{item.format.toUpperCase()} · {item.collision ? 'colisão' : 'livre'}
                             </span>
                           </button>
                         );
@@ -6476,6 +6575,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           footprint={previewItem.footprint}
                           scaleMultiplier={previewItem.scaleMultiplier}
                           fixZUp={previewItem.fixZUp}
+                          modelRotX={previewItem.modelRotX}
+                          modelRotY={previewItem.modelRotY}
+                          modelRotZ={previewItem.modelRotZ}
                           showBase={!previewItem.isPropOnly && previewItem.showBase}
                           baseStyle={previewItem.baseStyle}
                           finish={previewFinish}
@@ -6485,10 +6587,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           sizePx={230}
                         />
                         <div className="w-full text-center space-y-1">
-                          <p className="text-xs font-bold text-amber-200">{previewItem.name}</p>
+                          <p className="text-xs font-bold text-amber-200">{previewItem.title}</p>
                           <p className="text-[10px] font-mono-tabular text-stone-400">
-                            Grade {previewItem.footprint}×{previewItem.footprint} · {previewItem.sizeLabel}
+                            Grade {previewItem.footprint}×{previewItem.footprint} · colisão {previewItem.collision ? `${previewItem.collisionWidth}×${previewItem.collisionDepth}` : 'desativada'}
                           </p>
+                          <p className="text-[10px] leading-relaxed text-stone-400">{previewItem.description}</p>
                         </div>
                         <label className="w-full space-y-1 text-[11px] text-stone-300">
                           <span>Acabamento / Material</span>
@@ -6504,32 +6607,145 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             ))}
                           </select>
                         </label>
+                        {role === 'gm' && (
+                          <div className="w-full space-y-2 border-t border-stone-800 pt-2">
+                            <button
+                              type="button"
+                              onClick={() => setShowHomologationEditor((value) => !value)}
+                              className="w-full rounded-lg border border-sky-500/40 bg-sky-950/30 px-2.5 py-1.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-900/40"
+                            >
+                              {showHomologationEditor ? 'Ocultar homologação' : 'Ajustar posição, colisão e IA'}
+                            </button>
+                            {showHomologationEditor && (
+                              <form
+                                key={`${previewItem.id}-${catalogRevision}`}
+                                className="space-y-2 rounded-lg border border-stone-800 bg-[#111722] p-2 text-left"
+                                onSubmit={(event) => {
+                                  event.preventDefault();
+                                  const data = new FormData(event.currentTarget);
+                                  const number = (key: string, fallback: number) => {
+                                    const value = Number(data.get(key));
+                                    return Number.isFinite(value) ? value : fallback;
+                                  };
+                                  const override: CatalogHomologationOverride = {
+                                    title: String(data.get('title') || previewItem.title).trim(),
+                                    name: String(data.get('title') || previewItem.title).trim(),
+                                    description: String(data.get('description') || '').trim(),
+                                    footprint: number('footprint', previewItem.footprint) as FootprintSize,
+                                    scaleMultiplier: number('scaleMultiplier', previewItem.scaleMultiplier),
+                                    modelRotX: number('modelRotX', previewItem.modelRotX || 0),
+                                    modelRotY: number('modelRotY', previewItem.modelRotY || 0),
+                                    modelRotZ: number('modelRotZ', previewItem.modelRotZ || 0),
+                                    collision: data.has('collision'),
+                                    collisionWidth: number('collisionWidth', previewItem.collisionWidth),
+                                    collisionDepth: number('collisionDepth', previewItem.collisionDepth),
+                                  };
+                                  saveCatalogOverride(previewItem.id, override);
+                                  setPreviewFinish(previewItem.finish);
+                                  showToast(`Homologação de "${override.title}" salva neste navegador.`);
+                                }}
+                              >
+                                <label className="block space-y-1 text-[10px] text-stone-300">
+                                  <span>Título para o catálogo e para a IA</span>
+                                  <input name="title" required defaultValue={previewItem.title} className="w-full rounded border border-stone-700 bg-[#0b0e14] px-2 py-1 text-[11px]" />
+                                </label>
+                                <label className="block space-y-1 text-[10px] text-stone-300">
+                                  <span>Descrição semântica para a IA</span>
+                                  <textarea name="description" required rows={3} defaultValue={previewItem.description} className="w-full resize-y rounded border border-stone-700 bg-[#0b0e14] px-2 py-1 text-[11px]" />
+                                </label>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  <label className="text-[10px] text-stone-300">Grade
+                                    <select name="footprint" defaultValue={previewItem.footprint} className="mt-1 w-full rounded border border-stone-700 bg-[#0b0e14] px-1 py-1 text-[11px]">
+                                      {[0.5, 1, 2, 3, 4].map((value) => <option key={value} value={value}>{value}×{value}</option>)}
+                                    </select>
+                                  </label>
+                                  <label className="text-[10px] text-stone-300">Escala
+                                    <input name="scaleMultiplier" type="number" min="0.05" max="10" step="0.05" defaultValue={previewItem.scaleMultiplier} className="mt-1 w-full rounded border border-stone-700 bg-[#0b0e14] px-1 py-1 text-[11px]" />
+                                  </label>
+                                </div>
+                                <div className="grid grid-cols-3 gap-1.5">
+                                  {(['X', 'Y', 'Z'] as const).map((axis) => (
+                                    <label key={axis} className="text-[10px] text-stone-300">Rotação {axis}
+                                      <select name={`modelRot${axis}`} defaultValue={previewItem[`modelRot${axis}`] || 0} className="mt-1 w-full rounded border border-stone-700 bg-[#0b0e14] px-1 py-1 text-[11px]">
+                                        {[0, 90, 180, 270].map((value) => <option key={value} value={value}>{value}°</option>)}
+                                      </select>
+                                    </label>
+                                  ))}
+                                </div>
+                                <label className="flex items-center gap-2 text-[10px] text-stone-300">
+                                  <input name="collision" type="checkbox" defaultChecked={previewItem.collision} className="accent-rose-500" />
+                                  Bloquear passagem
+                                </label>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  <label className="text-[10px] text-stone-300">Colisão X
+                                    <input name="collisionWidth" type="number" min="0.5" max="8" step="0.5" defaultValue={previewItem.collisionWidth} className="mt-1 w-full rounded border border-stone-700 bg-[#0b0e14] px-1 py-1 text-[11px]" />
+                                  </label>
+                                  <label className="text-[10px] text-stone-300">Colisão Z
+                                    <input name="collisionDepth" type="number" min="0.5" max="8" step="0.5" defaultValue={previewItem.collisionDepth} className="mt-1 w-full rounded border border-stone-700 bg-[#0b0e14] px-1 py-1 text-[11px]" />
+                                  </label>
+                                </div>
+                                <div className="flex gap-1.5">
+                                  <button type="submit" className="flex-1 rounded bg-sky-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-sky-500">Salvar ajuste</button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      resetCatalogOverride(previewItem.id);
+                                      showToast('Ajustes locais removidos; usando homologação padrão.');
+                                    }}
+                                    className="rounded border border-stone-700 px-2 py-1 text-[10px] text-stone-300 hover:bg-stone-800"
+                                  >
+                                    Restaurar
+                                  </button>
+                                </div>
+                              </form>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       <div className="w-full flex flex-col gap-2 pt-2 border-t border-stone-800">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            spawnCatalogAsset(previewItem, previewFinish);
-                            setShowCatalogModal(false);
-                          }}
-                          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 rounded-lg cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>Colocar na Mesa</span>
-                        </button>
-                        {selectedMini && (
+                        {catalogMode === 'player-character' ? (
                           <button
                             type="button"
                             onClick={() => {
-                              applyCatalogAssetToSelected(previewItem, previewFinish);
+                              setPlayerHeroAssetId(previewItem.id);
+                              setPlayerCustomFile(null);
+                              setPlayerTokenMode('3d');
                               setShowCatalogModal(false);
+                              showToast(`Miniatura "${previewItem.title}" escolhida para seu personagem.`);
                             }}
-                            className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-stone-950 rounded-lg cursor-pointer"
+                            className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg cursor-pointer"
                           >
                             <Check className="w-3.5 h-3.5" />
-                            <span>Aplicar em "{selectedMini.name}"</span>
+                            <span>Escolher para meu personagem</span>
                           </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                spawnCatalogAsset(previewItem, previewFinish);
+                                setShowCatalogModal(false);
+                              }}
+                              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 rounded-lg cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Colocar na Mesa</span>
+                            </button>
+                            {selectedMini && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  applyCatalogAssetToSelected(previewItem, previewFinish);
+                                  setShowCatalogModal(false);
+                                }}
+                                className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-stone-950 rounded-lg cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Aplicar em "{selectedMini.name}"</span>
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     </>
