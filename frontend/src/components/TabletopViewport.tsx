@@ -580,6 +580,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     let cameraTargetPos: THREE.Vector3 | null = null;
     let cameraTargetLook: THREE.Vector3 | null = null;
 
+    const _cullFrustum = new THREE.Frustum();
+    const _cullProjScreenMatrix = new THREE.Matrix4();
+    const _cullSphere = new THREE.Sphere();
+
     // First-person camera freelook & hidden-self state
     let fpYawOffset = 0;
     let fpPitch = -0.06;
@@ -4144,10 +4148,28 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         controls.update();
       }
 
+      // Frustum + Distance Culling: não renderiza nem anima objetos fora da visão ou muito distantes
+      camera.updateMatrixWorld();
+      _cullProjScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      _cullFrustum.setFromProjectionMatrix(_cullProjScreenMatrix);
+
+      const isPlayerRole = propsRef.current.role === 'player';
+      const isThirdPersonActive = !isFirstPersonActive && propsRef.current.followCameraMode === 'shoulder';
+      const camToTargetDist = isFirstPersonActive ? 0 : camera.position.distanceTo(controls.target);
+      const baseCullDist = isFirstPersonActive
+        ? 24
+        : isThirdPersonActive
+        ? 28
+        : isPlayerRole
+        ? Math.max(26, camToTargetDist * 1.85)
+        : Math.max(38, camToTargetDist * 2.4);
+      const tileCullDist = baseCullDist + 6;
+      const roomMinisMap = propsRef.current.roomState?.miniatures;
+
       // Smooth damped miniature movement + skeletal/procedural walking animation
       const propMoveFactor = 1 - Math.exp(-12 * dt);
       const charMoveFactor = 1 - Math.exp(-9.5 * dt);
-      miniEntries.forEach((entry) => {
+      miniEntries.forEach((entry, miniId) => {
         const dx = entry.targetX - entry.group.position.x;
         const dz = entry.targetZ - entry.group.position.z;
         const dist = Math.hypot(dx, dz);
@@ -4155,6 +4177,28 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const factor = entry.isCharacter ? charMoveFactor : propMoveFactor;
         entry.group.position.x += dx * factor;
         entry.group.position.z += dz * factor;
+
+        let isVisible = true;
+        if (miniId === hiddenFirstPersonMiniId) {
+          isVisible = false;
+        } else {
+          const miniData = roomMinisMap?.[miniId];
+          const cullRadius = Math.max(
+            1.8,
+            (miniData?.footprint || 1) * (miniData?.scaleMultiplier || 1) * 1.15
+          );
+          _cullSphere.center.set(
+            entry.group.position.x,
+            entry.group.position.y + cullRadius * 0.5,
+            entry.group.position.z
+          );
+          _cullSphere.radius = cullRadius;
+          const distToCam = camera.position.distanceTo(_cullSphere.center);
+          isVisible =
+            distToCam <= baseCullDist + cullRadius * 2.0 &&
+            _cullFrustum.intersectsSphere(_cullSphere);
+        }
+        entry.group.visible = isVisible;
 
         if (!entry.isCharacter) {
           if (entry.hopProgress < 1) {
@@ -4182,28 +4226,30 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             entry.walkHoldTimer = Math.max(0, entry.walkHoldTimer - dt);
           }
 
-          const isWalking = dist > 0.035 || entry.walkHoldTimer > 0;
-          entry.walkBlend = THREE.MathUtils.damp(entry.walkBlend, isWalking ? 1 : 0, 11, dt);
-          if (entry.walkBlend > 0.005) {
-            entry.walkPhase += dt * 11.5;
-          }
+          if (isVisible) {
+            const isWalking = dist > 0.035 || entry.walkHoldTimer > 0;
+            entry.walkBlend = THREE.MathUtils.damp(entry.walkBlend, isWalking ? 1 : 0, 11, dt);
+            if (entry.walkBlend > 0.005) {
+              entry.walkPhase += dt * 11.5;
+            }
 
-          if (entry.animControl) {
-            entry.animControl.setWalking(isWalking);
-            entry.animControl.mixer.update(dt);
-          }
+            if (entry.animControl) {
+              entry.animControl.setWalking(isWalking);
+              entry.animControl.mixer.update(dt);
+            }
 
-          // Procedural stride for characters without a skeletal Walk clip
-          if (entry.animVisual && !entry.animControl?.hasWalkClip) {
-            const b = entry.walkBlend;
-            if (b > 0.003) {
-              entry.animVisual.position.y = Math.abs(Math.sin(entry.walkPhase)) * 0.11 * b;
-              entry.animVisual.rotation.z = Math.sin(entry.walkPhase) * 0.085 * b;
-              entry.animVisual.rotation.x = 0.075 * b;
-              entry.animVisual.rotation.y = Math.cos(entry.walkPhase) * 0.055 * b;
-            } else {
-              entry.animVisual.position.y = 0;
-              entry.animVisual.rotation.set(0, 0, 0);
+            // Procedural stride for characters without a skeletal Walk clip
+            if (entry.animVisual && !entry.animControl?.hasWalkClip) {
+              const b = entry.walkBlend;
+              if (b > 0.003) {
+                entry.animVisual.position.y = Math.abs(Math.sin(entry.walkPhase)) * 0.11 * b;
+                entry.animVisual.rotation.z = Math.sin(entry.walkPhase) * 0.085 * b;
+                entry.animVisual.rotation.x = 0.075 * b;
+                entry.animVisual.rotation.y = Math.cos(entry.walkPhase) * 0.055 * b;
+              } else {
+                entry.animVisual.position.y = 0;
+                entry.animVisual.rotation.set(0, 0, 0);
+              }
             }
           }
         }
@@ -4215,11 +4261,21 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         entry.group.rotation.y += diffRot * (1 - Math.exp(-14 * dt));
       });
 
-      // Subtle brazier flame flicker & annotation crystal bobbing
+      // Subtle brazier flame flicker & tile frustum/distance culling
       let idx = 0;
       tileEntries.forEach((t) => {
         idx++;
-        if (t.flameMesh && t.pointLight) {
+        _cullSphere.center.set(t.group.position.x, t.group.position.y + 0.6, t.group.position.z);
+        _cullSphere.radius = 1.65;
+        const distToCam = camera.position.distanceTo(_cullSphere.center);
+        const tileVisible =
+          distToCam <= tileCullDist && _cullFrustum.intersectsSphere(_cullSphere);
+        t.group.visible = tileVisible;
+
+        if (t.pointLight) {
+          t.pointLight.visible = tileVisible && distToCam <= 18;
+        }
+        if (tileVisible && t.flameMesh && t.pointLight) {
           const wave = Math.sin(elapsed * 9.5 + idx * 1.7) * 0.12 + Math.cos(elapsed * 14 + idx) * 0.08;
           t.flameMesh.scale.set(1 + wave * 0.4, 1 + wave, 1 + wave * 0.4);
           t.pointLight.intensity = 3.1 + wave * 1.8;
@@ -4229,7 +4285,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       let annIdx = 0;
       annotationEntries.forEach((a) => {
         annIdx++;
-        if (a.crystalMesh) {
+        _cullSphere.center.set(a.group.position.x, a.group.position.y + 0.6, a.group.position.z);
+        _cullSphere.radius = 3.5;
+        const distToCam = camera.position.distanceTo(_cullSphere.center);
+        const annVisible =
+          distToCam <= tileCullDist && _cullFrustum.intersectsSphere(_cullSphere);
+        a.group.visible = annVisible;
+        if (annVisible && a.crystalMesh) {
           a.crystalMesh.position.y = 0.82 + Math.sin(elapsed * 2.4 + annIdx) * 0.065;
           a.crystalMesh.rotation.y = elapsed * 1.1 + annIdx;
         }
