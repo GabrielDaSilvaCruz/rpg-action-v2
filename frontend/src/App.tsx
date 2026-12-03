@@ -244,6 +244,8 @@ export default function App() {
     seq: number;
   } | null>(null);
   const [followCameraMode, setFollowCameraMode] = useState<FollowCameraMode>('none');
+  const [playerPhotoMode, setPlayerPhotoMode] = useState(false);
+  const [photoCommand, setPhotoCommand] = useState<{ seq: number } | null>(null);
   const [muted, setMuted] = useState(false);
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [undoStack, setUndoStack] = useState<MapHistoryEntry[]>([]);
@@ -1417,6 +1419,7 @@ export default function App() {
 
   const handleSwitchRole = (nextRole: Role) => {
     setRole(nextRole);
+    setPlayerPhotoMode(false);
     if (nextRole === 'player') {
       setContextMenu(null);
       if (toolMode === 'sculpt' || toolMode === 'annotate' || toolMode === 'select') {
@@ -1596,6 +1599,7 @@ export default function App() {
       const existing = roomStateRef.current.miniatures[id];
       if (!existing) return;
       if (role === 'player') {
+        if (playerPhotoMode) return;
         if (existing.isPropOnly || existing.ownerName === '__GM__') return;
         if (
           existing.ownerName &&
@@ -1606,6 +1610,7 @@ export default function App() {
       }
 
       if (
+        role !== 'gm' &&
         !existing.isPropOnly &&
         (existing.x !== x || existing.z !== z) &&
         !canMiniOccupy(sceneFilteredRoomState, existing, x, z)
@@ -1866,7 +1871,7 @@ export default function App() {
   // Mantém o personagem do jogador sempre selecionado por padrão quando estiver no modo Jogador
   const autoClaimedMiniIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (inLobby || role !== 'player') return;
+    if (inLobby || role !== 'player' || playerPhotoMode) return;
     const normalizedUser = userName.trim().toLowerCase();
     const sceneMinis = sceneFilteredRoomState.miniatures || {};
     const currentSel = selectedMiniId ? sceneMinis[selectedMiniId] : undefined;
@@ -1904,6 +1909,7 @@ export default function App() {
     roomState.miniatures,
     findPlayerControlledMini,
     handleUpdateMini,
+    playerPhotoMode,
   ]);
 
   const handleSaveSheet = useCallback(
@@ -3498,7 +3504,9 @@ export default function App() {
         selectedMiniId={selectedMiniId}
         selectedMiniIds={selectedMiniIds}
         selectedAnnotationId={selectedAnnotationId}
-        followCameraMode={followCameraMode}
+        followCameraMode={playerPhotoMode ? 'none' : followCameraMode}
+        playerPhotoMode={playerPhotoMode}
+        photoCommand={photoCommand}
         attackEffect={attackEffect}
         onTriggerAttack={handleTriggerAttack}
         cameraCommand={cameraCommand}
@@ -3747,10 +3755,25 @@ export default function App() {
             setFollowCameraMode('none');
             setCameraCommand((prev) => ({ preset, seq: (prev?.seq || 0) + 1 }));
           }}
-          followCameraMode={followCameraMode}
-          onChangeFollowCamera={(mode) =>
-            setFollowCameraMode((prev) => (prev === mode ? 'none' : mode))
-          }
+          followCameraMode={playerPhotoMode ? 'none' : followCameraMode}
+          playerPhotoMode={playerPhotoMode}
+          onTogglePlayerPhotoMode={() => {
+            setPlayerPhotoMode((prev) => {
+              const next = !prev;
+              if (next) {
+                setFollowCameraMode('none');
+                setSelectedMiniId(null);
+                setSelectedMiniIds([]);
+                setToolMode('interact');
+              }
+              return next;
+            });
+          }}
+          onCapturePhoto={() => setPhotoCommand({ seq: Date.now() })}
+          onChangeFollowCamera={(mode) => {
+            setPlayerPhotoMode(false);
+            setFollowCameraMode((prev) => (prev === mode ? 'none' : mode));
+          }}
           onToggleMute={handleToggleMute}
           onSwitchRole={handleSwitchRole}
           onOpenSheet={(id) => setSheetMiniId(id)}

@@ -118,6 +118,8 @@ interface TabletopViewportProps {
   selectedMiniIds?: string[];
   selectedAnnotationId: string | null;
   followCameraMode?: FollowCameraMode;
+  playerPhotoMode?: boolean;
+  photoCommand?: { seq: number } | null;
   attackEffect?: AttackEffectEvent | null;
   onTriggerAttack?: (attackerId: string, target: { targetId?: string; x: number; z: number }) => void;
   cameraCommand: { preset: CameraPreset; seq: number } | null;
@@ -408,6 +410,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   selectedMiniIds = [],
   selectedAnnotationId,
   followCameraMode = 'none',
+  playerPhotoMode = false,
+  photoCommand = null,
   attackEffect = null,
   onTriggerAttack,
   cameraCommand,
@@ -449,6 +453,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     selectedMiniIds,
     selectedAnnotationId,
     followCameraMode,
+    playerPhotoMode,
     onTriggerAttack,
     onSelectMini,
     onSelectMinis,
@@ -483,6 +488,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     selectedMiniIds,
     selectedAnnotationId,
     followCameraMode,
+    playerPhotoMode,
     onTriggerAttack,
     onSelectMini,
     onSelectMinis,
@@ -516,6 +522,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     updateLayerVisuals: (layer: 'all' | 'characters' | 'props') => void;
     syncEnvironment: (env?: SceneEnvironment) => void;
     focusOnMini: (miniId: string) => void;
+    capturePhoto: () => void;
   } | null>(null);
 
   // Initialize Three.js WebGL scene once
@@ -571,16 +578,38 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
-    controls.dampingFactor = 0.07;
-    controls.minDistance = 5;
-    controls.maxDistance = Math.max(36, Math.max(initialCols, initialRows) * 1.8);
-    controls.maxPolarAngle = Math.PI / 2.18;
+    controls.dampingFactor = 0.08;
+    controls.screenSpacePanning = false;
+    controls.zoomToCursor = true;
+    controls.panSpeed = 1.25;
+    controls.zoomSpeed = 1.15;
+    controls.rotateSpeed = 0.85;
+    controls.mouseButtons = {
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.PAN,
+      RIGHT: THREE.MOUSE.PAN,
+    };
+    controls.minDistance = propsRef.current.role === 'gm' ? 0.25 : 2.5;
+    controls.maxDistance = propsRef.current.role === 'gm' ? 120 : Math.max(36, Math.max(initialCols, initialRows) * 1.9);
+    controls.minPolarAngle = 0;
+    controls.maxPolarAngle = propsRef.current.role === 'gm' ? Math.PI * 0.96 : Math.PI / 2.1;
     controls.target.set(initialCenterX, 0.5, initialCenterZ);
     controls.update();
 
-    // Camera transition state (cancelled immediately on manual OrbitControls start)
+    // Camera transition state & RTS/VTT smooth pan state
     let cameraTargetPos: THREE.Vector3 | null = null;
     let cameraTargetLook: THREE.Vector3 | null = null;
+    let isSpacePanning = false;
+    const cameraPanKeys = new Set<string>();
+    const _camPanForward = new THREE.Vector3();
+    const _camPanRight = new THREE.Vector3();
+    const _camPanDelta = new THREE.Vector3();
+    const setSpacePanMode = (active: boolean) => {
+      if (isSpacePanning === active) return;
+      isSpacePanning = active;
+      controls.mouseButtons.LEFT = active ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
+      renderer.domElement.style.cursor = active ? 'grab' : '';
+    };
 
     const _cullFrustum = new THREE.Frustum();
     const _cullProjScreenMatrix = new THREE.Matrix4();
@@ -2772,15 +2801,18 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
 
     const applyCameraPreset = (preset: CameraPreset) => {
+      const cx = (boardCols - 1) / 2;
+      const cz = (boardRows - 1) / 2;
+      const span = Math.max(12, Math.max(boardCols, boardRows));
       if (preset === 'top') {
-        cameraTargetPos = new THREE.Vector3(7.5, 23, 7.505);
-        cameraTargetLook = new THREE.Vector3(7.5, 0, 7.5);
+        cameraTargetPos = new THREE.Vector3(cx, Math.max(18, span * 1.32), cz + 0.05);
+        cameraTargetLook = new THREE.Vector3(cx, 0.5, cz);
       } else if (preset === 'dramatic') {
-        cameraTargetPos = new THREE.Vector3(14.5, 6.8, 15.8);
-        cameraTargetLook = new THREE.Vector3(7.5, 1.2, 6.2);
+        cameraTargetPos = new THREE.Vector3(cx + span * 0.48, Math.max(6.5, span * 0.42), cz + span * 0.55);
+        cameraTargetLook = new THREE.Vector3(cx, 1.0, cz);
       } else {
-        cameraTargetPos = new THREE.Vector3(17, 14.5, 19);
-        cameraTargetLook = new THREE.Vector3(7.5, 0.5, 7.5);
+        cameraTargetPos = new THREE.Vector3(cx + span * 0.6, Math.max(12, span * 0.88), cz + span * 0.72);
+        cameraTargetLook = new THREE.Vector3(cx, 0.5, cz);
       }
     };
 
@@ -2831,6 +2863,24 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
     };
 
+    const capturePhoto = () => {
+      try {
+        const prevHoverVisible = hoverCursor.visible;
+        hoverCursor.visible = false;
+        renderer.render(scene, camera);
+        const dataUrl = renderer.domElement.toDataURL('image/png');
+        hoverCursor.visible = prevHoverVisible;
+        const link = document.createElement('a');
+        link.href = dataUrl;
+        link.download = `rpg-acao-foto-${new Date().toISOString().replace(/[:.]/g, '-')}.png`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } catch {
+        // ignore screenshot failure
+      }
+    };
+
     sceneSyncRef.current = {
       syncTiles,
       syncCollisionOverlays,
@@ -2846,6 +2896,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       updateLayerVisuals,
       syncEnvironment,
       focusOnMini,
+      capturePhoto,
     };
 
     if (propsRef.current.roomState) {
@@ -3134,6 +3185,18 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     const handlePointerDown = (e: PointerEvent) => {
       if (propsRef.current.isLobby) return;
+      if (propsRef.current.playerPhotoMode) {
+        controls.enabled = true;
+        if (isSpacePanning && e.button === 0) {
+          renderer.domElement.style.cursor = 'grabbing';
+        }
+        return;
+      }
+      if (isSpacePanning && e.button === 0) {
+        controls.enabled = true;
+        renderer.domElement.style.cursor = 'grabbing';
+        return;
+      }
       if (e.button === 2) {
         rightDownPos = { x: e.clientX, y: e.clientY };
         if (propsRef.current.followCameraMode === 'first-person') {
@@ -3350,7 +3413,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         return;
       }
 
-      if (propsRef.current.isLobby || e.button !== 0) return;
+      if (isSpacePanning) {
+        renderer.domElement.style.cursor = 'grab';
+      }
+      if (propsRef.current.isLobby || propsRef.current.playerPhotoMode || e.button !== 0) return;
 
       const movedDist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
       if (movedDist > 6) return; // Usuário estava apenas girando a órbita da câmera
@@ -3587,6 +3653,55 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const selId = propsRef.current.selectedMiniId;
       const selAnnId = propsRef.current.selectedAnnotationId;
       const rs = propsRef.current.roomState;
+
+      // Modo "Mãozinha" com Espaço: arrasta o mapa com o botão esquerdo (igual Figma / Roll20)
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setSpacePanMode(true);
+        return;
+      }
+
+      // Tecla F: foca instantaneamente na miniatura selecionada ou no centro do tabuleiro
+      if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        if (selId && rs?.miniatures[selId]) {
+          focusOnMini(selId);
+        } else {
+          const cx = (boardCols - 1) / 2;
+          const cz = (boardRows - 1) / 2;
+          const offset = camera.position.clone().sub(controls.target);
+          cameraTargetLook = new THREE.Vector3(cx, 0.5, cz);
+          cameraTargetPos = cameraTargetLook.clone().add(offset);
+        }
+        return;
+      }
+
+      // Câmera livre suave (RTS): Shift + WASD/Setas a qualquer momento,
+      // ou WASD/Setas quando nada está selecionado e não está esculpindo
+      const panKey = e.key.toLowerCase();
+      const isPanKey =
+        panKey === 'w' ||
+        panKey === 'a' ||
+        panKey === 's' ||
+        panKey === 'd' ||
+        panKey === 'arrowup' ||
+        panKey === 'arrowdown' ||
+        panKey === 'arrowleft' ||
+        panKey === 'arrowright';
+      const noSelectionForCamPan =
+        Boolean(propsRef.current.playerPhotoMode) ||
+        (!selId &&
+          !(propsRef.current.selectedMiniIds && propsRef.current.selectedMiniIds.length > 0) &&
+          !selAnnId &&
+          propsRef.current.toolMode !== 'sculpt');
+      if (isPanKey && (e.shiftKey || noSelectionForCamPan)) {
+        e.preventDefault();
+        cameraPanKeys.add(panKey);
+        cameraTargetPos = null;
+        cameraTargetLook = null;
+        return;
+      }
+      if (propsRef.current.playerPhotoMode) return;
       const maxCols = rs?.cols || 20;
       const maxRows = rs?.rows || 20;
 
@@ -3968,11 +4083,25 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       });
     };
 
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setSpacePanMode(false);
+      }
+      cameraPanKeys.delete(e.key.toLowerCase());
+    };
+
+    const handleWindowBlur = () => {
+      setSpacePanMode(false);
+      cameraPanKeys.clear();
+    };
+
     renderer.domElement.addEventListener('pointermove', handlePointerMove);
     renderer.domElement.addEventListener('pointerdown', handlePointerDown);
     renderer.domElement.addEventListener('contextmenu', handleContextMenu);
     window.addEventListener('pointerup', handlePointerUp);
     window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleWindowBlur);
 
     const handleResize = () => {
       if (!container) return;
@@ -4165,7 +4294,64 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       if (!isFirstPersonActive) {
+        // Câmera 100% livre para o Mestre ou Jogador em Modo Câmera (sem trava de ângulo, apenas trava de piso)
+        const isGmFreeCam =
+          propsRef.current.role === 'gm' || Boolean(propsRef.current.playerPhotoMode);
+        controls.minDistance = isGmFreeCam ? 0.25 : 2.5;
+        controls.maxDistance = isGmFreeCam ? 120 : Math.max(36, Math.max(boardCols, boardRows) * 1.9);
+        controls.maxPolarAngle = isGmFreeCam ? Math.PI * 0.96 : Math.PI / 2.1;
+
+        if (cameraPanKeys.size > 0) {
+          let moveForward = 0;
+          let moveRight = 0;
+          if (cameraPanKeys.has('w') || cameraPanKeys.has('arrowup')) moveForward += 1;
+          if (cameraPanKeys.has('s') || cameraPanKeys.has('arrowdown')) moveForward -= 1;
+          if (cameraPanKeys.has('d') || cameraPanKeys.has('arrowright')) moveRight += 1;
+          if (cameraPanKeys.has('a') || cameraPanKeys.has('arrowleft')) moveRight -= 1;
+
+          if (moveForward !== 0 || moveRight !== 0) {
+            camera.getWorldDirection(_camPanForward);
+            _camPanForward.y = 0;
+            if (_camPanForward.lengthSq() < 0.0001) {
+              // Visão perfeitamente de topo: usa eixo "up" da câmera projetado no plano XZ
+              _camPanForward.set(0, 1, 0).applyQuaternion(camera.quaternion);
+              _camPanForward.y = 0;
+            }
+            if (_camPanForward.lengthSq() < 0.0001) {
+              _camPanForward.set(0, 0, -1);
+            } else {
+              _camPanForward.normalize();
+            }
+            _camPanRight.crossVectors(_camPanForward, THREE.Object3D.DEFAULT_UP).normalize();
+            const camDist = camera.position.distanceTo(controls.target);
+            const panStep = Math.max(9, camDist * 0.95) * dt;
+            _camPanDelta
+              .set(0, 0, 0)
+              .addScaledVector(_camPanForward, moveForward)
+              .addScaledVector(_camPanRight, moveRight);
+            if (_camPanDelta.lengthSq() > 0) {
+              _camPanDelta.normalize().multiplyScalar(panStep);
+              camera.position.add(_camPanDelta);
+              controls.target.add(_camPanDelta);
+            }
+          }
+        }
         controls.update();
+        // Trava mínima de piso para a câmera nunca varar para baixo do tabuleiro (mantendo livre olhar de baixo para cima)
+        if (camera.position.y < 0.35) {
+          camera.position.y = 0.35;
+        }
+        // Para jogadores, mantém o alvo da câmera ancorado na área do tabuleiro; para o Mestre, câmera 100% livre
+        if (!isGmFreeCam) {
+          const clampedX = THREE.MathUtils.clamp(controls.target.x, -2, boardCols + 1);
+          const clampedZ = THREE.MathUtils.clamp(controls.target.z, -2, boardRows + 1);
+          if (clampedX !== controls.target.x || clampedZ !== controls.target.z) {
+            camera.position.x += clampedX - controls.target.x;
+            camera.position.z += clampedZ - controls.target.z;
+            controls.target.x = clampedX;
+            controls.target.z = clampedZ;
+          }
+        }
       }
 
       // Frustum + Distance Culling: não renderiza nem anima objetos fora da visão ou muito distantes
@@ -4784,6 +4970,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleWindowBlur);
       renderer.domElement.removeEventListener('pointermove', handlePointerMove);
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
       renderer.domElement.removeEventListener('contextmenu', handleContextMenu);
@@ -4921,6 +5109,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       sceneSyncRef.current?.applyCameraPreset(cameraCommand.preset);
     }
   }, [cameraCommand]);
+
+  useEffect(() => {
+    if (photoCommand) {
+      sceneSyncRef.current?.capturePhoto();
+    }
+  }, [photoCommand]);
 
   const lastAttackIdRef = useRef<string | null>(null);
   useEffect(() => {

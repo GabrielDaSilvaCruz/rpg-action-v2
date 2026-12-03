@@ -188,6 +188,9 @@ interface TabletopHUDProps {
   onRollDice: (die: number, modifier?: number, count?: number, label?: string) => void;
   onCameraPreset: (preset: CameraPreset) => void;
   followCameraMode?: FollowCameraMode;
+  playerPhotoMode?: boolean;
+  onTogglePlayerPhotoMode?: () => void;
+  onCapturePhoto?: () => void;
   onChangeFollowCamera?: (mode: FollowCameraMode) => void;
   onToggleMute: () => void;
   onSwitchRole: (nextRole: Role) => void;
@@ -446,6 +449,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   onRollDice,
   onCameraPreset,
   followCameraMode = 'none',
+  playerPhotoMode = false,
+  onTogglePlayerPhotoMode,
+  onCapturePhoto,
   onChangeFollowCamera,
   onToggleMute,
   onSwitchRole,
@@ -1857,23 +1863,27 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
           {/* Segmented Camera Presets */}
           <div className="flex items-center p-0.5 bg-[#12161e]/95 border border-stone-700/60 rounded-xl shadow-sm text-xs">
-            <button
-              type="button"
-              onClick={() => onCameraPreset('top')}
-              title="Visão Superior do Topo (Eixo Fixo)"
-              className="px-2 py-1 text-stone-300 hover:text-white hover:bg-[#1f2633] rounded-lg transition-colors cursor-pointer"
-            >
-              Topo
-            </button>
-            <button
-              type="button"
-              onClick={() => onCameraPreset('dramatic')}
-              title="Visão Imersiva em 3D"
-              className="px-2 py-1 text-stone-300 hover:text-white hover:bg-[#1f2633] rounded-lg transition-colors cursor-pointer"
-            >
-              3D
-            </button>
-            {onChangeFollowCamera && (
+            {(role === 'gm' || playerPhotoMode) && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onCameraPreset('top')}
+                  title="Visão Superior do Topo"
+                  className="px-2 py-1 text-stone-300 hover:text-white hover:bg-[#1f2633] rounded-lg transition-colors cursor-pointer"
+                >
+                  Topo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onCameraPreset('dramatic')}
+                  title="Visão Imersiva em 3D"
+                  className="px-2 py-1 text-stone-300 hover:text-white hover:bg-[#1f2633] rounded-lg transition-colors cursor-pointer"
+                >
+                  3D
+                </button>
+              </>
+            )}
+            {onChangeFollowCamera && !(role === 'player' && playerPhotoMode) && (
               <>
                 <button
                   type="button"
@@ -1900,6 +1910,37 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   }`}
                 >
                   1ª Pessoa
+                </button>
+              </>
+            )}
+            {role === 'player' && onTogglePlayerPhotoMode && (
+              <>
+                {playerPhotoMode && onCapturePhoto && (
+                  <button
+                    type="button"
+                    onClick={onCapturePhoto}
+                    title="Salvar foto (PNG) da visão atual da câmera"
+                    className="px-2 py-1 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 text-white font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    📸 Foto
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onTogglePlayerPhotoMode}
+                  aria-pressed={playerPhotoMode}
+                  title={
+                    playerPhotoMode
+                      ? 'Sair do Modo Câmera e voltar para o seu personagem'
+                      : 'Ativar Modo Câmera Livre (desvincula do personagem para observar em 3D/Topo e tirar fotos)'
+                  }
+                  className={`px-2 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                    playerPhotoMode
+                      ? 'bg-sky-500/30 text-sky-200 font-semibold border border-sky-400/50'
+                      : 'text-sky-300 hover:text-white hover:bg-[#1f2633]'
+                  }`}
+                >
+                  {playerPhotoMode ? 'Sair Câmera' : '📷 Câmera'}
                 </button>
               </>
             )}
