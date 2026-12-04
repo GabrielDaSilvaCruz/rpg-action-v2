@@ -624,6 +624,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const _cullProjScreenMatrix = new THREE.Matrix4();
     const _cullSphere = new THREE.Sphere();
     const _unitVec3 = new THREE.Vector3(1, 1, 1);
+    const _shoulderPivot = new THREE.Vector3();
+    const _shoulderDesired = new THREE.Vector3();
+    const _shoulderLook = new THREE.Vector3();
+    const _shoulderRayDir = new THREE.Vector3();
+    const _shoulderRaycaster = new THREE.Raycaster();
+    let shoulderCurrentDist = 3.5;
+    let shoulderTargetDist = 3.5;
+    let shoulderRayAccum = 0.05;
     const _lastCamPos = new THREE.Vector3(Infinity, Infinity, Infinity);
     const _lastCamQuat = new THREE.Quaternion();
     let tilesCullDirty = true;
@@ -4309,20 +4317,72 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const yaw = followEntry.group.rotation.y;
           const sinY = Math.sin(yaw);
           const cosY = Math.cos(yaw);
-          // Behind (-forward) and slightly over the right shoulder (-cos, +sin)
-          const desiredPos = new THREE.Vector3(
+          // Spring Arm (Colisão de Câmera em 3ª Pessoa igual jogos AAA):
+          // otimizado para máquinas mais fracas: roda a ~20Hz e testa apenas objetos num raio de 7 casas
+          _shoulderPivot.set(pos.x, pos.y + 1.35, pos.z);
+          _shoulderDesired.set(
             pos.x - sinY * 3.1 - cosY * 0.65,
             pos.y + 2.35,
             pos.z - cosY * 3.1 + sinY * 0.65
           );
-          const desiredLook = new THREE.Vector3(
+          _shoulderRayDir.subVectors(_shoulderDesired, _shoulderPivot);
+          const fullDist = _shoulderRayDir.length();
+
+          if (fullDist > 0.01) {
+            _shoulderRayDir.divideScalar(fullDist);
+            shoulderRayAccum += dt;
+            if (shoulderRayAccum >= 0.05) {
+              shoulderRayAccum = 0;
+              let nextTargetDist = fullDist;
+              _shoulderRaycaster.set(_shoulderPivot, _shoulderRayDir);
+              _shoulderRaycaster.near = 0.2;
+              _shoulderRaycaster.far = fullDist + 0.25;
+
+              const occluders: THREE.Object3D[] = [];
+              const rsMinis = rs?.miniatures;
+              miniEntries.forEach((mEntry, mId) => {
+                if (mId === followId || !mEntry.group.visible) return;
+                const mData = rsMinis?.[mId];
+                if (!mData?.isPropOnly) return;
+                const mdx = mEntry.group.position.x - pos.x;
+                const mdz = mEntry.group.position.z - pos.z;
+                const maxReach = 5.5 + (mData.footprint || 1) * (mData.scaleMultiplier || 1);
+                if (mdx * mdx + mdz * mdz <= maxReach * maxReach) {
+                  occluders.push(mEntry.group);
+                }
+              });
+
+              if (occluders.length > 0) {
+                const hits = _shoulderRaycaster.intersectObjects(occluders, true);
+                for (const hit of hits) {
+                  if (hit.object.userData?.isShadow || hit.object.userData?.isSelectionRing) continue;
+                  if (hit.distance < fullDist) {
+                    nextTargetDist = Math.max(0.6, hit.distance - 0.35);
+                  }
+                  break;
+                }
+              }
+              shoulderTargetDist = nextTargetDist;
+            }
+          } else {
+            shoulderTargetDist = fullDist;
+          }
+
+          const targetDist = Math.min(fullDist, shoulderTargetDist);
+          // Puxa rápido ao encostar na parede (sem clip) e volta suave ao sair
+          const armDamp = targetDist < shoulderCurrentDist ? 20 : 7;
+          shoulderCurrentDist = THREE.MathUtils.damp(shoulderCurrentDist, targetDist, armDamp, dt);
+          _shoulderDesired.copy(_shoulderPivot).addScaledVector(_shoulderRayDir, shoulderCurrentDist);
+
+          _shoulderLook.set(
             pos.x + sinY * 2.2 - cosY * 0.2,
             pos.y + 1.15,
             pos.z + cosY * 2.2 + sinY * 0.2
           );
-          const k = 1 - Math.exp(-7 * dt);
-          camera.position.lerp(desiredPos, k);
-          controls.target.lerp(desiredLook, k);
+          const posK = 1 - Math.exp(-(targetDist < fullDist ? 18 : 8) * dt);
+          const lookK = 1 - Math.exp(-9 * dt);
+          camera.position.lerp(_shoulderDesired, posK);
+          controls.target.lerp(_shoulderLook, lookK);
         } else {
           restoreHiddenFirstPersonMini();
           if (wasFirstPerson) {
@@ -5117,17 +5177,37 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
   }, [renderKey]);
 
-  // Sync React roomState changes into Three.js objects without resetting camera
+  // Sincronização granular (evita reprocessar todos os tiles/ambiente/anotações a cada passo de caminhada)
   useEffect(() => {
     if (!roomState || !sceneSyncRef.current) return;
     sceneSyncRef.current.syncTiles(roomState);
+  }, [roomState?.tiles]);
+
+  useEffect(() => {
+    if (!roomState || !sceneSyncRef.current) return;
     sceneSyncRef.current.syncMinis(roomState);
-    sceneSyncRef.current.syncAnnotations(roomState, role, selectedAnnotationId);
-    sceneSyncRef.current.syncRemoteRulers(roomState.rulers);
-    sceneSyncRef.current.syncDiceRolls(roomState.recentRolls || [], roomState);
-    sceneSyncRef.current.syncEnvironment(roomState.environment);
     sceneSyncRef.current.updateLayerVisuals(gmLayer);
-  }, [roomState, role, selectedAnnotationId, gmLayer]);
+  }, [roomState?.miniatures, roomState?.tiles, gmLayer]);
+
+  useEffect(() => {
+    if (!roomState || !sceneSyncRef.current) return;
+    sceneSyncRef.current.syncAnnotations(roomState, role, selectedAnnotationId);
+  }, [roomState?.annotations, roomState?.tiles, role, selectedAnnotationId]);
+
+  useEffect(() => {
+    if (!roomState || !sceneSyncRef.current) return;
+    sceneSyncRef.current.syncRemoteRulers(roomState.rulers);
+  }, [roomState?.rulers]);
+
+  useEffect(() => {
+    if (!roomState || !sceneSyncRef.current) return;
+    sceneSyncRef.current.syncDiceRolls(roomState.recentRolls || [], roomState);
+  }, [roomState?.recentRolls]);
+
+  useEffect(() => {
+    if (!roomState || !sceneSyncRef.current) return;
+    sceneSyncRef.current.syncEnvironment(roomState.environment);
+  }, [roomState?.environment]);
 
   useEffect(() => {
     sceneSyncRef.current?.syncCollisionOverlays(

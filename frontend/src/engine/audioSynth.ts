@@ -218,6 +218,51 @@ class AudioSynth {
     });
   }
 
+  /** Som atmosférico de porta pesada se abrindo (estilo Resident Evil) */
+  public playDoorCreak() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+
+    // 1. Destrava / trinco metálico inicial
+    const latch = ctx.createOscillator();
+    const latchGain = ctx.createGain();
+    latch.type = 'triangle';
+    latch.frequency.setValueAtTime(210, now);
+    latch.frequency.exponentialRampToValueAtTime(68, now + 0.09);
+    latchGain.gain.setValueAtTime(0.22, now);
+    latchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    latch.connect(latchGain);
+    latchGain.connect(ctx.destination);
+    latch.start(now);
+    latch.stop(now + 0.12);
+
+    // 2. Ranger lento de madeira/dobradiça
+    const creak = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const creakGain = ctx.createGain();
+    creak.type = 'sawtooth';
+    creak.frequency.setValueAtTime(118, now + 0.14);
+    creak.frequency.linearRampToValueAtTime(164, now + 0.52);
+    creak.frequency.linearRampToValueAtTime(132, now + 0.88);
+    creak.frequency.linearRampToValueAtTime(92, now + 1.15);
+
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(420, now + 0.14);
+    filter.Q.setValueAtTime(5.5, now + 0.14);
+
+    creakGain.gain.setValueAtTime(0.001, now + 0.14);
+    creakGain.gain.linearRampToValueAtTime(0.11, now + 0.32);
+    creakGain.gain.linearRampToValueAtTime(0.08, now + 0.78);
+    creakGain.gain.exponentialRampToValueAtTime(0.001, now + 1.18);
+
+    creak.connect(filter);
+    filter.connect(creakGain);
+    creakGain.connect(ctx.destination);
+    creak.start(now + 0.14);
+    creak.stop(now + 1.2);
+  }
+
   /** Som de disparo + explosão ao atacar um inimigo */
   public playAttackExplosion() {
     const ctx = this.ensureContext();

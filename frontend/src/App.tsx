@@ -72,6 +72,8 @@ import { TabletopHUD } from './components/TabletopHUD';
 import { BoardContextMenu, ClipboardBoardItem } from './components/BoardContextMenu';
 import { CharacterSheetModal } from './components/CharacterSheetModal';
 import { VoiceVideoDock } from './components/VoiceVideoDock';
+import { DoorTransitionOverlay, DoorTransitionState } from './components/DoorTransitionOverlay';
+import { clearUnusedModelCache, loadAndParseAsset } from './engine/modelNormalizer';
 import { webrtc } from './engine/webrtcManager';
 import { audioSynth } from './engine/audioSynth';
 import {
@@ -296,6 +298,8 @@ export default function App() {
     targetSceneId: string;
     portalLabel: string;
   } | null>(null);
+  const [doorTransition, setDoorTransition] = useState<DoorTransitionState | null>(null);
+  const doorTimersRef = useRef<number[]>([]);
   const portalReturnStackRef = useRef<
     Record<
       string,
@@ -2652,15 +2656,133 @@ export default function App() {
     [recordHistory, sendWs]
   );
 
+  const purgeUnusedModelsForScene = useCallback((targetSceneId: string, keepMiniId?: string) => {
+    const allMinis = roomStateRef.current.miniatures || {};
+    const firstSceneId = Object.keys(roomStateRef.current.scenes || effectiveScenes)[0] || 'scene-default';
+    const activeSceneMinis: Record<string, MiniatureData> = {};
+    for (const [id, m] of Object.entries(allMinis)) {
+      const mScene = m.sceneId || firstSceneId;
+      if (mScene === targetSceneId || id === keepMiniId) {
+        activeSceneMinis[id] = m;
+      }
+    }
+    clearUnusedModelCache(activeSceneMinis);
+  }, [effectiveScenes]);
+
+  const runDoorTransition = useCallback(
+    (targetName: string, targetSceneId: string, performSwap: () => void, keepMiniId?: string) => {
+      doorTimersRef.current.forEach((t) => window.clearTimeout(t));
+      doorTimersRef.current = [];
+      const safeName = targetName || 'Novo Cenário';
+      const targetEnv =
+        roomStateRef.current.scenes?.[targetSceneId]?.environment ||
+        roomStateRef.current.environment ||
+        'sunny';
+      setDoorTransition({
+        targetName: safeName,
+        phase: 'entering',
+        environment: targetEnv,
+        loadedAssets: 0,
+        totalAssets: 0,
+      });
+
+      const t1 = window.setTimeout(async () => {
+        // 1. Limpa da memória (RAM/VRAM) os modelos 3D do cenário anterior e realiza a troca da cena
+        purgeUnusedModelsForScene(targetSceneId, keepMiniId);
+        performSwap();
+
+        // 2. Identifica todos os modelos 3D únicos do cenário destino para pré-carregar antes de abrir a porta
+        const allMinis = Object.values(roomStateRef.current.miniatures || {});
+        const firstSceneId =
+          Object.keys(roomStateRef.current.scenes || effectiveScenes)[0] || 'scene-default';
+        const seenAssetKeys = new Set<string>();
+        const assetsToPreload: Array<{ format: MiniatureData['format']; assetId?: string; remoteUrl?: string }> = [];
+
+        for (const m of allMinis) {
+          const mScene = m.sceneId || firstSceneId;
+          if (mScene !== targetSceneId && m.id !== keepMiniId) continue;
+          if (m.format === 'builtin' || m.format === 'image') continue;
+          const key = m.remoteUrl || m.assetId || '';
+          if (!key || seenAssetKeys.has(key)) continue;
+          seenAssetKeys.add(key);
+          assetsToPreload.push({ format: m.format, assetId: m.assetId, remoteUrl: m.remoteUrl });
+        }
+
+        const totalAssets = assetsToPreload.length;
+        let loadedAssets = 0;
+        setDoorTransition({
+          targetName: safeName,
+          phase: 'loading',
+          environment: targetEnv,
+          loadedAssets: 0,
+          totalAssets,
+        });
+
+        const minWait = new Promise<void>((resolve) => {
+          const id = window.setTimeout(resolve, 350);
+          doorTimersRef.current.push(id);
+        });
+
+        const preloadAll =
+          totalAssets > 0
+            ? Promise.allSettled(
+                assetsToPreload.map((asset) =>
+                  loadAndParseAsset(asset.format, asset.assetId, asset.remoteUrl).finally(() => {
+                    loadedAssets += 1;
+                    setDoorTransition((curr) =>
+                      curr && curr.phase === 'loading'
+                        ? { ...curr, loadedAssets, totalAssets }
+                        : curr
+                    );
+                  })
+                )
+              )
+            : Promise.resolve();
+
+        // Aguarda o carregamento real dos objetos 3D do cenário destino (teto de segurança de 12s)
+        const safetyTimeout = new Promise<void>((resolve) => {
+          const id = window.setTimeout(resolve, 12000);
+          doorTimersRef.current.push(id);
+        });
+
+        await Promise.all([minWait, Promise.race([preloadAll, safetyTimeout])]);
+
+        // 3. Cenário carregado! Toca o som da porta rangendo e abre a porta em 3D
+        audioSynth.playDoorCreak();
+        setDoorTransition({
+          targetName: safeName,
+          phase: 'opening',
+          environment: targetEnv,
+          loadedAssets: totalAssets,
+          totalAssets,
+        });
+
+        const t2 = window.setTimeout(() => {
+          setDoorTransition((curr) => (curr ? { ...curr, phase: 'exiting' } : null));
+        }, 950);
+
+        const t3 = window.setTimeout(() => {
+          setDoorTransition(null);
+        }, 1280);
+
+        doorTimersRef.current.push(t2, t3);
+      }, 240);
+
+      doorTimersRef.current = [t1];
+    },
+    [effectiveScenes, purgeUnusedModelsForScene]
+  );
+
   const handleSelectScene = useCallback(
     (sceneId: string) => {
+      purgeUnusedModelsForScene(sceneId);
       setViewSceneId(sceneId);
       setSelectedMiniId(null);
       setSelectedMiniIds([]);
       setSelectedAnnotationId(null);
       sendWs({ type: 'scene:switch', payload: { sceneId } });
     },
-    [sendWs]
+    [purgeUnusedModelsForScene, sendWs]
   );
 
   const handleCreateScene = useCallback(
@@ -3236,7 +3358,15 @@ export default function App() {
             miniId,
             lastOrigin.entryRotY + Math.PI
           );
-          handleMoveMiniToScene(miniId, lastOrigin.sceneId, lastOrigin.x, lastOrigin.z, arrivalRot);
+          runDoorTransition(
+            lastOrigin.sceneName || scenes[lastOrigin.sceneId].name,
+            lastOrigin.sceneId,
+            () => {
+              handleMoveMiniToScene(miniId, lastOrigin.sceneId, lastOrigin.x, lastOrigin.z, arrivalRot);
+              if (role === 'gm') setViewSceneId(lastOrigin.sceneId);
+            },
+            miniId
+          );
           return;
         }
         // Fallback caso o personagem não tenha histórico de entrada: volta para a primeira outra cena
@@ -3245,7 +3375,15 @@ export default function App() {
           const fx = typeof portal.targetX === 'number' ? portal.targetX : Math.floor((fallbackScene.cols || 16) / 2);
           const fz = typeof portal.targetZ === 'number' ? portal.targetZ : Math.floor((fallbackScene.rows || 16) / 2);
           const arrivalRot = computePortalArrivalRotation(fallbackScene, fx, fz, miniId);
-          handleMoveMiniToScene(miniId, fallbackScene.id, fx, fz, arrivalRot);
+          runDoorTransition(
+            fallbackScene.name,
+            fallbackScene.id,
+            () => {
+              handleMoveMiniToScene(miniId, fallbackScene.id, fx, fz, arrivalRot);
+              if (role === 'gm') setViewSceneId(fallbackScene.id);
+            },
+            miniId
+          );
         } else {
           showError('Este personagem ainda não entrou por nenhuma porta para voltar.');
         }
@@ -3275,13 +3413,22 @@ export default function App() {
       const targetZ = typeof portal.targetZ === 'number' ? portal.targetZ : 8;
 
       if (scenes[portal.targetMap]) {
+        const destScene = scenes[portal.targetMap];
         const arrivalRot = computePortalArrivalRotation(
-          scenes[portal.targetMap],
+          destScene,
           targetX,
           targetZ,
           miniId
         );
-        handleMoveMiniToScene(miniId, portal.targetMap, targetX, targetZ, arrivalRot);
+        runDoorTransition(
+          destScene.name,
+          destScene.id,
+          () => {
+            handleMoveMiniToScene(miniId, destScene.id, targetX, targetZ, arrivalRot);
+            if (role === 'gm') setViewSceneId(destScene.id);
+          },
+          miniId
+        );
         return;
       }
 
@@ -3318,11 +3465,18 @@ export default function App() {
         annotations: targetAnns,
       };
 
-      handleCreateScene(newScene);
       const arrivalRot = computePortalArrivalRotation(newScene, targetX, targetZ, miniId);
-      handleMoveMiniToScene(miniId, newSceneId, targetX, targetZ, arrivalRot);
+      runDoorTransition(
+        sceneTitle,
+        newSceneId,
+        () => {
+          handleCreateScene(newScene);
+          handleMoveMiniToScene(miniId, newSceneId, targetX, targetZ, arrivalRot);
+        },
+        miniId
+      );
     },
-    [computePortalArrivalRotation, effectiveScenes, handleCreateScene, handleMoveMiniToScene, showError]
+    [computePortalArrivalRotation, effectiveScenes, handleCreateScene, handleMoveMiniToScene, role, runDoorTransition, showError]
   );
 
   const handleStartPickPortalDestination = useCallback(
@@ -4195,6 +4349,8 @@ export default function App() {
           }}
         />
       )}
+      {/* 🚪 Animação de Porta estilo Resident Evil durante transição de cenário + limpeza de VRAM */}
+      <DoorTransitionOverlay transition={doorTransition} />
     </main>
   );
 }
