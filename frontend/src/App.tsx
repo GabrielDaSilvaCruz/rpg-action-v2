@@ -2747,8 +2747,9 @@ export default function App() {
 
         await Promise.all([minWait, Promise.race([preloadAll, safetyTimeout])]);
 
-        // 3. Cenário carregado! Toca o som da porta rangendo e abre a porta em 3D
-        audioSynth.playDoorCreak();
+        // 3. Cenário carregado: abre a porta em 3D. O jogador não recebe o
+        // efeito sonoro; o áudio de direção da mesa permanece com o Mestre.
+        if (userSessionRef.current.role === 'gm') audioSynth.playDoorCreak();
         setDoorTransition({
           targetName: safeName,
           phase: 'opening',
@@ -3342,7 +3343,7 @@ export default function App() {
     (portal: MapAnnotation, miniId: string) => {
       setActivePortalPrompt(null);
       if (!portal.targetMap) return;
-      audioSynth.playPortalTeleport();
+      if (role === 'gm') audioSynth.playPortalTeleport();
       const scenes = roomStateRef.current.scenes || effectiveScenes;
       const movingMini = roomStateRef.current.miniatures[miniId];
 

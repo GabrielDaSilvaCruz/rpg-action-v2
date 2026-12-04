@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type * as THREE from 'three';
 import { User } from 'firebase/auth';
 import {
@@ -515,6 +516,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [showEnvironmentModal, setShowEnvironmentModal] = useState(false);
   const [showTerrainModal, setShowTerrainModal] = useState(false);
   const [showCatalogModal, setShowCatalogModal] = useState(false);
+  const [showSceneObjectsModal, setShowSceneObjectsModal] = useState(false);
+  const [showMusicLibraryModal, setShowMusicLibraryModal] = useState(false);
   const [showAdjustSizeModal, setShowAdjustSizeModal] = useState(false);
   const [showAdjustAppearanceModal, setShowAdjustAppearanceModal] = useState(false);
   const [showAnnotationPickerModal, setShowAnnotationPickerModal] = useState(false);
@@ -551,6 +554,20 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       window.removeEventListener('storage', refreshCatalog);
     };
   }, []);
+
+  useEffect(() => {
+    if (!showCatalogModal && !showSceneObjectsModal && !showMusicLibraryModal) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setShowCatalogModal(false);
+      setShowSceneObjectsModal(false);
+      setShowMusicLibraryModal(false);
+    };
+    window.addEventListener('keydown', closeOnEscape, true);
+    return () => window.removeEventListener('keydown', closeOnEscape, true);
+  }, [showCatalogModal, showSceneObjectsModal, showMusicLibraryModal]);
   const [diceModifier, setDiceModifier] = useState<number>(0);
   const [showDiceLog, setShowDiceLog] = useState(false);
   const [showAIAssistant, setShowAIAssistant] = useState(false);
@@ -3656,34 +3673,16 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                     )}
 
                     {allMinis.length > 0 && (
-                      <div className="mt-2 pt-2 border-t border-stone-800/80 flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                        <span className="text-[11px] text-stone-400 shrink-0 mr-1">
-                          Neste cenário ({allMinis.length}):
-                        </span>
-                        {allMinis.map((m) => {
-                          const isSel = selectedMiniId === m.id;
-                          return (
-                            <button
-                              key={m.id}
-                              type="button"
-                              onClick={() => {
-                                onSetToolMode('interact');
-                                onSelectMini(isSel ? null : m.id);
-                              }}
-                              title={`${m.name} · ID: ${m.id} · (${Math.round(m.x)}, ${Math.round(m.z)})`}
-                              className={`flex items-center gap-1.5 px-2 py-1 text-[11px] rounded-lg border shrink-0 transition-colors cursor-pointer ${
-                                isSel
-                                  ? 'bg-amber-500/20 border-amber-400 text-amber-200 font-semibold shadow-[0_0_8px_rgba(251,191,36,0.25)]'
-                                  : 'bg-[#181d27] border-stone-700/70 text-stone-300 hover:border-stone-500'
-                              }`}
-                            >
-                              <span className="font-mono text-[10px] text-amber-300/90">
-                                {formatShortId(m.id)}
-                              </span>
-                              <span className="max-w-[110px] truncate">{m.name}</span>
-                            </button>
-                          );
-                        })}
+                      <div className="mt-2 border-t border-stone-800/80 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowSceneObjectsModal(true)}
+                          className="flex items-center gap-2 rounded-lg border border-stone-700 bg-[#181d27] px-3 py-1.5 text-xs text-stone-200 hover:border-amber-500/60 hover:text-amber-200 cursor-pointer"
+                        >
+                          <Box className="h-3.5 w-3.5 text-amber-400" />
+                          <span>Objetos neste cenário ({allMinis.length})</span>
+                          <ChevronDown className="h-3.5 w-3.5 text-stone-400" />
+                        </button>
                       </div>
                     )}
                   </div>
@@ -4102,45 +4101,15 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         </div>
                       )}
 
-                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                        {allTracks.map((track) => {
-                          const isCurrent = activeMusic?.videoId === track.videoId;
-                          return (
-                            <button
-                              key={track.videoId}
-                              type="button"
-                              onClick={() =>
-                                onControlMusic({
-                                  action: 'set_and_play',
-                                  videoId: track.videoId,
-                                  title: track.title,
-                                  positionSec: 0,
-                                })
-                              }
-                              className={`flex flex-col items-start gap-0.5 px-3 py-1.5 text-xs rounded-lg border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                                isCurrent
-                                  ? 'bg-amber-950/50 border-amber-500 text-amber-200'
-                                  : 'bg-[#1a202c] hover:bg-[#252d3d] border-stone-700/80 text-stone-200'
-                              }`}
-                            >
-                              <div className="flex items-center gap-1.5 font-medium">
-                                <span
-                                  className="w-2 h-2 rounded-full shrink-0"
-                                  style={{ backgroundColor: track.color }}
-                                />
-                                <span>
-                                  {isCurrent && activeMusic?.isPlaying
-                                    ? `Tocando: ${track.title}`
-                                    : track.title}
-                                </span>
-                              </div>
-                              <span className="text-[10px] font-mono-tabular text-stone-400">
-                                {track.mood} · YouTube
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowMusicLibraryModal(true)}
+                        className="flex items-center gap-2 rounded-lg border border-stone-700 bg-[#181d27] px-3 py-1.5 text-xs text-stone-200 hover:border-amber-500/60 hover:text-amber-200 cursor-pointer"
+                      >
+                        <Music className="h-3.5 w-3.5 text-amber-400" />
+                        <span>Biblioteca de trilhas ({allTracks.length})</span>
+                        <ChevronDown className="h-3.5 w-3.5 text-stone-400" />
+                      </button>
                     </div>
                   );
                 })()}
@@ -6309,14 +6278,167 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         </div>
       )}
 
-      {showCatalogModal && (() => {
+      {showSceneObjectsModal && typeof document !== 'undefined' && createPortal(
+        <div
+          className="pointer-events-auto fixed inset-0 z-[300] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          onClick={() => setShowSceneObjectsModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Objetos neste cenário"
+        >
+          <div
+            className="flex max-h-[82vh] w-[94vw] max-w-3xl flex-col overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex shrink-0 items-center justify-between border-b border-stone-800 px-5 py-3">
+              <div>
+                <h2 className="text-sm font-bold text-amber-200">Objetos neste cenário</h2>
+                <p className="text-[11px] text-stone-400">
+                  {allMinis.length} item(ns) · Selecione para destacar e editar no tabuleiro
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSceneObjectsModal(false)}
+                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                aria-label="Fechar objetos do cenário"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {allMinis.map((mini) => {
+                  const isSelected = selectedMiniId === mini.id;
+                  return (
+                    <button
+                      key={mini.id}
+                      type="button"
+                      onClick={() => {
+                        onSetToolMode('interact');
+                        onSelectMini(mini.id);
+                        setShowSceneObjectsModal(false);
+                      }}
+                      className={`flex min-w-0 items-center gap-2 rounded-xl border p-3 text-left transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'border-amber-400 bg-amber-500/15 text-amber-100'
+                          : 'border-stone-800 bg-[#161b24] text-stone-200 hover:border-stone-600 hover:bg-[#1e2533]'
+                      }`}
+                    >
+                      <span
+                        className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                          mini.isPropOnly ? 'bg-emerald-400' : mini.sheet?.isMonster ? 'bg-rose-400' : 'bg-sky-400'
+                        }`}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xs font-semibold">{mini.name}</span>
+                        <span className="block truncate font-mono text-[10px] text-stone-400">
+                          {formatShortId(mini.id)} · X {Math.round(mini.x)} · Z {Math.round(mini.z)}
+                        </span>
+                      </span>
+                      {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-amber-300" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {showMusicLibraryModal && typeof document !== 'undefined' && createPortal((() => {
+        const tracks = [...customTracks, ...RPG_MUSIC_PRESETS];
+        const activeMusic = roomState?.music || null;
+        return (
+          <div
+            className="pointer-events-auto fixed inset-0 z-[300] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+            onClick={() => setShowMusicLibraryModal(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Biblioteca de trilhas"
+          >
+            <div
+              className="flex max-h-[82vh] w-[94vw] max-w-4xl flex-col overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="flex shrink-0 items-center justify-between border-b border-stone-800 px-5 py-3">
+                <div>
+                  <h2 className="text-sm font-bold text-amber-200">Biblioteca de trilhas</h2>
+                  <p className="text-[11px] text-stone-400">
+                    {tracks.length} trilha(s) · A música escolhida será reproduzida para todos
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowMusicLibraryModal(false)}
+                  className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                  aria-label="Fechar biblioteca de trilhas"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto p-4">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {tracks.map((track) => {
+                    const isCurrent = activeMusic?.videoId === track.videoId;
+                    return (
+                      <button
+                        key={track.videoId}
+                        type="button"
+                        onClick={() => {
+                          onControlMusic({
+                            action: 'set_and_play',
+                            videoId: track.videoId,
+                            title: track.title,
+                            positionSec: 0,
+                          });
+                          setShowMusicLibraryModal(false);
+                        }}
+                        className={`flex items-center gap-2 rounded-xl border p-3 text-left transition-colors cursor-pointer ${
+                          isCurrent
+                            ? 'border-amber-400 bg-amber-500/15 text-amber-100'
+                            : 'border-stone-800 bg-[#161b24] text-stone-200 hover:border-stone-600 hover:bg-[#1e2533]'
+                        }`}
+                      >
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: track.color }}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-xs font-semibold">
+                            {isCurrent && activeMusic?.isPlaying ? `Tocando: ${track.title}` : track.title}
+                          </span>
+                          <span className="block truncate font-mono text-[10px] text-stone-400">
+                            {track.mood} · YouTube
+                          </span>
+                        </span>
+                        {isCurrent && <Music className="h-3.5 w-3.5 shrink-0 text-amber-300" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })(), document.body)}
+
+      {showCatalogModal && typeof document !== 'undefined' && createPortal((() => {
         void catalogRevision;
         const fullCatalog = getEffectiveCatalog();
         const effectiveCatalog =
           catalogMode === 'player-character'
             ? fullCatalog.filter((item) => item.category === 'character')
             : fullCatalog;
-        const q = catalogSearch.trim().toLowerCase();
+        const normalizeSearchText = (value: string) =>
+          value
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase();
+        const q = normalizeSearchText(catalogSearch.trim());
         const filteredCatalog = effectiveCatalog.filter((c) => {
           const matchCat =
             catalogFilter === 'all'
@@ -6326,23 +6448,23 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 : c.category === catalogFilter;
           if (!matchCat) return false;
           if (!q) return true;
-          return (
-            c.name.toLowerCase().includes(q) ||
-            c.title.toLowerCase().includes(q) ||
-            c.description.toLowerCase().includes(q) ||
-            c.id.toLowerCase().includes(q) ||
-            c.category.toLowerCase().includes(q)
-          );
+          const searchableText = [c.name, c.title, c.description, c.id, c.category]
+            .map(normalizeSearchText)
+            .join(' ');
+          return q.split(/\s+/).every((term) => searchableText.includes(term));
         });
         const previewItem =
-          (q ? filteredCatalog[0] : effectiveCatalog.find((item) => item.id === previewCatalogId)) ||
+          filteredCatalog.find((item) => item.id === previewCatalogId) ||
           filteredCatalog[0] ||
           effectiveCatalog[0];
 
         return (
           <div
-            className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+            className="pointer-events-auto fixed inset-0 z-[300] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
             onClick={() => setShowCatalogModal(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Catálogo 3D"
           >
             <div
               className="w-[95vw] max-w-5xl h-[86vh] max-h-[86vh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
@@ -6438,6 +6560,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       type="text"
                       value={catalogSearch}
                       onChange={(e) => setCatalogSearch(e.target.value)}
+                      autoFocus
                       placeholder="Pesquisar objetos de cenário, heróis ou monstros..."
                       className="w-full pl-9 pr-8 py-2 text-xs bg-[#0b0e14] border border-stone-700/80 rounded-xl text-stone-100 placeholder:text-stone-500 focus:outline-none focus:border-amber-500/70"
                     />
@@ -6691,7 +6814,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
             </div>
           </div>
         );
-      })()}
+      })(), document.body)}
 
       {importDraft && (
         <div

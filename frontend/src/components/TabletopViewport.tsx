@@ -547,7 +547,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.25));
+    // Keep the CSS resolution intact while allowing the GPU workload to adapt.
+    // This is considerably cheaper than dropping animation/simulation frames.
+    const maxPixelRatio = isSoftwareGl ? 0.85 : Math.min(window.devicePixelRatio || 1, 1.25);
+    const minPixelRatio = isSoftwareGl ? 0.5 : Math.min(maxPixelRatio, 0.65);
+    let adaptivePixelRatio = maxPixelRatio;
+    renderer.setPixelRatio(adaptivePixelRatio);
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.shadowMap.autoUpdate = false;
@@ -629,6 +634,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const _shoulderLook = new THREE.Vector3();
     const _shoulderRayDir = new THREE.Vector3();
     const _shoulderRaycaster = new THREE.Raycaster();
+    const _fpDesiredPos = new THREE.Vector3();
+    const _fpDesiredLook = new THREE.Vector3();
     let shoulderCurrentDist = 3.5;
     let shoulderTargetDist = 3.5;
     let shoulderRayAccum = 0.05;
@@ -4055,14 +4062,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             const nextRot = Math.round((mini.rotationY - Math.PI / 2) / (Math.PI / 2)) * (Math.PI / 2);
             fpYawOffset = 0;
             propsRef.current.onMoveMini(mini.id, mini.x, mini.z, nextRot);
-            audioSynth.playCursorMove();
+            if (propsRef.current.role === 'gm') audioSynth.playCursorMove();
             return;
           } else if (e.key === 'q' || e.key === 'Q') {
             e.preventDefault();
             const nextRot = Math.round((mini.rotationY + Math.PI / 2) / (Math.PI / 2)) * (Math.PI / 2);
             fpYawOffset = 0;
             propsRef.current.onMoveMini(mini.id, mini.x, mini.z, nextRot);
-            audioSynth.playCursorMove();
+            if (propsRef.current.role === 'gm') audioSynth.playCursorMove();
             return;
           } else if (e.key === 'Delete' || e.key === 'Backspace') {
             if (propsRef.current.role === 'gm' || mini.ownerName === propsRef.current.userName) {
@@ -4191,6 +4198,73 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     let frameId = 0;
     let disposed = false;
     const clock = new THREE.Clock();
+    const maxFrameInterval = 1000 / 60;
+    let lastRenderedAt = 0;
+    let fpsSampleStartedAt = 0;
+    let fpsSampleFrames = 0;
+    let lastQualityChangeAt = 0;
+    let adaptiveShadowsEnabled = renderer.shadowMap.enabled;
+
+    const scheduleNextFrame = (cb: FrameRequestCallback) => {
+      frameId = requestAnimationFrame(cb);
+    };
+
+    const updateAdaptiveResolution = (now: number) => {
+      if (fpsSampleStartedAt === 0) fpsSampleStartedAt = now;
+      fpsSampleFrames += 1;
+      const sampleDuration = now - fpsSampleStartedAt;
+      if (sampleDuration < 1800) return;
+
+      const measuredFps = (fpsSampleFrames * 1000) / sampleDuration;
+      const canChangeQuality = now - lastQualityChangeAt >= 1800;
+      let nextPixelRatio = adaptivePixelRatio;
+
+      // React quickly below the 30 FPS floor, recover quality more cautiously.
+      if (canChangeQuality && measuredFps < 31 && adaptivePixelRatio > minPixelRatio) {
+        const reduction = measuredFps < 24 ? 0.25 : 0.15;
+        nextPixelRatio = Math.max(minPixelRatio, adaptivePixelRatio - reduction);
+      } else if (canChangeQuality && measuredFps > 56 && adaptivePixelRatio < maxPixelRatio) {
+        nextPixelRatio = Math.min(maxPixelRatio, adaptivePixelRatio + 0.05);
+      }
+
+      if (Math.abs(nextPixelRatio - adaptivePixelRatio) > 0.001) {
+        adaptivePixelRatio = nextPixelRatio;
+        renderer.setPixelRatio(adaptivePixelRatio);
+        renderer.setSize(
+          container.clientWidth || window.innerWidth,
+          container.clientHeight || window.innerHeight
+        );
+        lastQualityChangeAt = now;
+      }
+
+      // Shadow rendering is the next largest GPU cost after resolution. Use it
+      // as a last-resort quality tier, and only restore it with ample headroom.
+      if (
+        canChangeQuality &&
+        adaptiveShadowsEnabled &&
+        measuredFps < 27 &&
+        adaptivePixelRatio <= minPixelRatio + 0.001
+      ) {
+        adaptiveShadowsEnabled = false;
+        renderer.shadowMap.enabled = false;
+        lastQualityChangeAt = now;
+      } else if (
+        canChangeQuality &&
+        !adaptiveShadowsEnabled &&
+        !isSoftwareGl &&
+        measuredFps > 58 &&
+        adaptivePixelRatio >= maxPixelRatio - 0.001
+      ) {
+        adaptiveShadowsEnabled = true;
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.needsUpdate = true;
+        shadowsDirty = true;
+        lastQualityChangeAt = now;
+      }
+
+      fpsSampleStartedAt = now;
+      fpsSampleFrames = 0;
+    };
 
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -4203,18 +4277,41 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           frameId = window.setTimeout(poll, 5);
         } else {
           if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 80);
+          // Wait for the software renderer without imposing the old extra 80 ms
+          // delay, which hard-limited this path to roughly 12 FPS.
+          scheduleNextFrame(cb);
         }
       };
       frameId = window.setTimeout(poll, 5);
     }
 
-    function tick() {
+    function tick(now = performance.now()) {
       if (disposed) return;
       if (typeof document !== 'undefined' && document.hidden) {
-        frameId = requestAnimationFrame(tick);
+        lastRenderedAt = 0;
+        fpsSampleStartedAt = 0;
+        fpsSampleFrames = 0;
+        clock.getDelta();
+        scheduleNextFrame(tick);
         return;
       }
+
+      // requestAnimationFrame follows the display refresh rate. Explicitly cap
+      // high-refresh monitors at 60 FPS so 120/144 Hz screens do not double the
+      // GPU cost for no gameplay benefit.
+      if (lastRenderedAt > 0) {
+        const sinceLastRender = now - lastRenderedAt;
+        if (sinceLastRender < maxFrameInterval - 0.5) {
+          scheduleNextFrame(tick);
+          return;
+        }
+        // Preserve the fractional remainder so 90/144 Hz displays alternate
+        // frame gaps instead of accidentally settling at 45/48 FPS.
+        lastRenderedAt = now - (sinceLastRender % maxFrameInterval);
+      } else {
+        lastRenderedAt = now;
+      }
+      updateAdaptiveResolution(now);
       const rawDt = clock.getDelta();
       const dt = Math.min(rawDt, 0.05);
       const elapsed = clock.elapsedTime;
@@ -4292,16 +4389,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const dirY = Math.sin(fpPitch);
           const dirZ = Math.cos(yaw) * cosPitch;
 
-          const desiredPos = new THREE.Vector3(pos.x, pos.y + eyeHeight, pos.z);
-          const desiredLook = new THREE.Vector3(
+          _fpDesiredPos.set(pos.x, pos.y + eyeHeight, pos.z);
+          _fpDesiredLook.set(
             pos.x + dirX * 6,
             pos.y + eyeHeight + dirY * 6,
             pos.z + dirZ * 6
           );
           const posK = 1 - Math.exp(-12 * dt);
           const lookK = 1 - Math.exp(-18 * dt);
-          camera.position.lerp(desiredPos, posK);
-          fpLookTarget.lerp(desiredLook, lookK);
+          camera.position.lerp(_fpDesiredPos, posK);
+          fpLookTarget.lerp(_fpDesiredLook, lookK);
           controls.target.copy(fpLookTarget);
           camera.lookAt(fpLookTarget);
         } else if (followEntry && followMode === 'shoulder') {
@@ -5080,7 +5177,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (isSoftwareGl) {
         afterDraw(tick);
       } else {
-        frameId = requestAnimationFrame(tick);
+        scheduleNextFrame(tick);
       }
     }
 
