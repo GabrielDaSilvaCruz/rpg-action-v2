@@ -159,8 +159,10 @@ interface MiniVisualEntry {
   idleGestureElapsed: number;
   idleGestureStyle: number;
   idleBreathOffset: number;
+  talkBlend: number;
   conversationPartnerId?: string;
   ambientFacingY?: number;
+  interactionFacingY?: number;
   manualFacingOverride: boolean;
   animVisual?: THREE.Object3D;
   animControl?: MiniAnimationControl;
@@ -2023,6 +2025,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const tileEntries = new Map<string, TileVisualEntry>();
     const collisionOverlayEntries = new Map<string, THREE.Mesh>();
     const miniEntries = new Map<string, MiniVisualEntry>();
+    let activeNpcInteraction: {
+      npcId: string;
+      playerId: string;
+      expiresAt: number;
+    } | null = null;
     const annotationEntries = new Map<string, AnnotationVisualEntry>();
     const tileRaycastTargets: THREE.Object3D[] = [raycastFloorPlane];
 
@@ -2585,6 +2592,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             idleGestureElapsed: 0,
             idleGestureStyle: Math.abs(idHash) % 3,
             idleBreathOffset: (Math.abs(idHash) % 628) / 100,
+            talkBlend: 0,
             manualFacingOverride: false,
             signature: visualSig,
             selectionRing,
@@ -3748,6 +3756,37 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       if (clickedId) {
+        if (
+          propsRef.current.toolMode === 'interact' &&
+          propsRef.current.role === 'player' &&
+          propsRef.current.roomState
+        ) {
+          const rs = propsRef.current.roomState;
+          const clickedMini = rs.miniatures[clickedId];
+          const playerMini = Object.values(rs.miniatures).find(
+            (mini) => !mini.isPropOnly && canUserControlMini(mini)
+          );
+          const clickedIsNpc = Boolean(
+            clickedMini &&
+              !clickedMini.isPropOnly &&
+              (clickedMini.ownerName === '__GM__' || clickedMini.sheet?.isMonster)
+          );
+          if (clickedIsNpc && playerMini && playerMini.id !== clickedId) {
+            const distance = Math.hypot(
+              clickedMini.x - playerMini.x,
+              clickedMini.z - playerMini.z
+            );
+            activeNpcInteraction =
+              distance <= 4.5
+                ? {
+                    npcId: clickedId,
+                    playerId: playerMini.id,
+                    expiresAt: performance.now() + 6000,
+                  }
+                : null;
+          }
+        }
+
         if (e.shiftKey && propsRef.current.role === 'gm' && propsRef.current.onSelectMinis) {
           const curr = propsRef.current.selectedMiniIds || [];
           const exists = curr.includes(clickedId);
@@ -4728,10 +4767,19 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const roomMinisMap = propsRef.current.roomState?.miniatures;
 
       if (shouldCheckLod) {
-        // Forma pares proximos sem alterar o estado da sala. A orientacao de
-        // conversa e apenas visual e desaparece assim que um deles se move.
-        const availableActors = Array.from(miniEntries.entries()).filter(([, entry]) => {
-          if (!entry.isCharacter || entry.manualFacingOverride) return false;
+        const isNpcActor = (id: string) => {
+          const mini = roomMinisMap?.[id];
+          return Boolean(
+            mini &&
+              !mini.isPropOnly &&
+              (mini.sheet?.isMonster || mini.ownerName === '__GM__')
+          );
+        };
+        // Conversa automatica por proximidade acontece so entre NPCs/monstros.
+        // Personagens de jogador so giram e conversam ao clicar para interagir
+        // (activeNpcInteraction abaixo).
+        const availableActors = Array.from(miniEntries.entries()).filter(([id, entry]) => {
+          if (!entry.isCharacter || !isNpcActor(id)) return false;
           const moveDistance = Math.hypot(
             entry.targetX - entry.group.position.x,
             entry.targetZ - entry.group.position.z
@@ -4744,9 +4792,46 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         miniEntries.forEach((entry) => {
           entry.conversationPartnerId = undefined;
           entry.ambientFacingY = undefined;
+          entry.interactionFacingY = undefined;
         });
 
-        const paired = new Set<string>();
+        const interaction = activeNpcInteraction;
+        if (interaction && performance.now() >= interaction.expiresAt) {
+          activeNpcInteraction = null;
+        } else if (interaction) {
+          const npc = miniEntries.get(interaction.npcId);
+          const player = miniEntries.get(interaction.playerId);
+          if (npc && player) {
+            const distance = Math.hypot(
+              player.group.position.x - npc.group.position.x,
+              player.group.position.z - npc.group.position.z
+            );
+            if (distance <= 4.5) {
+              npc.interactionFacingY = Math.atan2(
+                player.group.position.x - npc.group.position.x,
+                player.group.position.z - npc.group.position.z
+              );
+              player.ambientFacingY = Math.atan2(
+                npc.group.position.x - player.group.position.x,
+                npc.group.position.z - player.group.position.z
+              );
+              npc.conversationPartnerId = interaction.playerId;
+              player.conversationPartnerId = interaction.npcId;
+            } else {
+              activeNpcInteraction = null;
+            }
+          } else {
+            activeNpcInteraction = null;
+          }
+        }
+
+        // NPC e jogador em interacao explicita conversam entre si e nao entram
+        // ao mesmo tempo em outra conversa automatica.
+        const paired = new Set<string>(
+          activeNpcInteraction
+            ? [activeNpcInteraction.npcId, activeNpcInteraction.playerId]
+            : []
+        );
         for (const [id, entry] of availableActors) {
           if (paired.has(id)) continue;
           let nearest: [string, MiniVisualEntry] | null = null;
@@ -4862,8 +4947,30 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               entry.walkPhase += dt * 11.5;
             }
 
+            // Conversa em turnos: os dois do par alternam entre falar e
+            // ouvir. A fase depende do par para conversas nao ficarem em sincronia.
+            const partner = entry.conversationPartnerId
+              ? miniEntries.get(entry.conversationPartnerId)
+              : undefined;
+            const isConversing = Boolean(partner) && !isWalking;
+            const TALK_TURN = 2.8;
+            const pairTime =
+              elapsed + (partner ? (entry.idleBreathOffset + partner.idleBreathOffset) * 1.7 : 0);
+            const turnIndex = Math.floor(pairTime / TALK_TURN);
+            const turnT = pairTime / TALK_TURN - turnIndex;
+            const isSpeaker =
+              isConversing &&
+              (miniId < (entry.conversationPartnerId as string)) === (turnIndex % 2 === 0);
+            entry.talkBlend = THREE.MathUtils.damp(
+              entry.talkBlend,
+              isConversing ? 1 : 0,
+              4,
+              dt
+            );
+
             if (entry.animControl) {
               entry.animControl.setWalking(isWalking);
+              entry.animControl.setTalking(isSpeaker);
               entry.animControl.mixer.update(dt);
             }
 
@@ -4888,46 +4995,38 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 }
               } else {
                 entry.idleElapsed += dt;
-                const isConversing = Boolean(entry.conversationPartnerId);
-                if (isConversing && entry.idleElapsed >= 1.6 && entry.idleGestureElapsed <= 0) {
-                  entry.idleElapsed = 0;
-                  entry.idleGestureElapsed = 0.0001;
-                  entry.idleGestureStyle = 0;
-                }
+                entry.idleGestureElapsed = 0;
 
+                // Respiracao base, sempre presente quando parado.
                 visual.position.y = 0;
-                visual.rotation.set(0, 0, 0);
+                visual.rotation.set(
+                  Math.sin(elapsed * 1.55 + entry.idleBreathOffset) * 0.006,
+                  0,
+                  0
+                );
 
-                if (!isConversing) {
-                  // Sozinho: permanece no lugar, apenas com respiracao quase
-                  // imperceptivel. Nenhum chacoalho, aceno ou olhar aleatorio.
-                  entry.idleGestureElapsed = 0;
-                  visual.rotation.x =
-                    Math.sin(elapsed * 1.55 + entry.idleBreathOffset) * 0.006;
-                } else if (entry.idleGestureElapsed > 0) {
-                  entry.idleGestureElapsed += dt;
-                  const duration = 1.15;
-                  const t = Math.min(1, entry.idleGestureElapsed / duration);
-                  const envelope = Math.sin(t * Math.PI);
+                const tb = entry.talkBlend;
+                if (tb > 0.003) {
+                  // Envelope por turno: entra e sai suave a cada troca de fala.
+                  const turnEnv = Math.pow(Math.sin(turnT * Math.PI), 0.6) * tb;
+                  // Com clip de conversa no GLB, o gesto procedural so complementa.
+                  const procScale = entry.animControl?.hasTalkClip ? 0.35 : 1;
+                  const t = elapsed + entry.idleBreathOffset;
 
-                  if (entry.idleGestureStyle === 0) {
-                    // Falando/chacoalhando: pequenos gestos ritmados do corpo.
-                    visual.rotation.y = Math.sin(t * Math.PI * 8) * 0.035 * envelope;
-                    visual.rotation.z = Math.sin(t * Math.PI * 6) * 0.045 * envelope;
-                    visual.rotation.x = -0.018 * envelope;
-                  } else if (entry.idleGestureStyle === 1) {
-                    // Assentir duas vezes, sem deslocar os pes da casa atual.
-                    visual.rotation.x = Math.sin(t * Math.PI * 5) * 0.065 * envelope;
-                    visual.rotation.z = Math.sin(t * Math.PI * 2) * 0.018 * envelope;
+                  if (isSpeaker) {
+                    // Falando: balanco ritmado do tronco, leve inclinacao para
+                    // frente e pequenos "pulos" de enfase.
+                    const amp = turnEnv * procScale;
+                    visual.rotation.x += (-0.03 + Math.sin(t * 9.1) * 0.014) * amp;
+                    visual.rotation.y += Math.sin(t * 3.7) * 0.05 * amp;
+                    visual.rotation.z += Math.sin(t * 5.3) * 0.045 * amp;
+                    visual.position.y += Math.max(0, Math.sin(t * 6.4)) * 0.018 * amp;
                   } else {
-                    // Olhar ao redor e retornar suavemente para a frente.
-                    visual.rotation.y = Math.sin(t * Math.PI * 2) * 0.105 * envelope;
-                    visual.rotation.z = -Math.sin(t * Math.PI * 2) * 0.022 * envelope;
-                  }
-
-                  if (t >= 1) {
-                    entry.idleGestureElapsed = 0;
-                    visual.rotation.set(0, 0, 0);
+                    // Ouvindo: assente devagar duas vezes por turno e inclina
+                    // levemente a cabeca/corpo.
+                    const nod = Math.max(0, Math.sin(turnT * Math.PI * 4));
+                    visual.rotation.x += nod * 0.055 * turnEnv;
+                    visual.rotation.z += Math.sin(t * 0.9) * 0.02 * tb;
                   }
                 }
               }
@@ -4936,12 +5035,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
 
         // Shortest-angle rotation damping
+        const automaticFacingY =
+          entry.interactionFacingY ??
+          (!entry.manualFacingOverride ? entry.ambientFacingY : undefined);
         const desiredRotY =
-          entry.isCharacter &&
-          !entry.manualFacingOverride &&
-          dist <= 0.035 &&
-          entry.ambientFacingY !== undefined
-            ? entry.ambientFacingY
+          entry.isCharacter && dist <= 0.035 && automaticFacingY !== undefined
+            ? automaticFacingY
             : entry.targetRotY;
         let diffRot = desiredRotY - entry.group.rotation.y;
         while (diffRot > Math.PI) diffRot -= Math.PI * 2;

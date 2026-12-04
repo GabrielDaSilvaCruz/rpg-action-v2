@@ -18,8 +18,15 @@ const FOOTSTEP_MIN_INTERVAL_MS: Record<FootstepSize, number> = {
   large: 420,
 };
 
+const DOOR_OPEN_URL = '/sfx/door-open.mp3?v=1';
+
+// Volume baixo: o arquivo ja foi reduzido em 6 dB e aqui reduz mais.
+const DOOR_GAIN = 0.4;
+
 class AudioSynth {
   private ctx: AudioContext | null = null;
+  private doorBuffer: AudioBuffer | null = null;
+  private doorLoading: Promise<AudioBuffer | null> | null = null;
   private footstepBuffers: Partial<Record<FootstepSize, AudioBuffer>> = {};
   private footstepLoading: Partial<Record<FootstepSize, Promise<AudioBuffer | null>>> = {};
   private lastFootstepTime = 0;
@@ -218,49 +225,53 @@ class AudioSynth {
     });
   }
 
-  /** Som atmosférico de porta pesada se abrindo (estilo Resident Evil) */
-  public playDoorCreak() {
+  /** Carrega o som de porta antes de ser usado (sem tocar). */
+  public preloadDoorSounds() {
+    void this.loadDoorBuffer();
+  }
+
+  /** Som real de porta abrindo, tocado uma unica vez por passagem. */
+  public playDoorOpen() {
     const ctx = this.ensureContext();
     if (!ctx || this.muted) return;
-    const now = ctx.currentTime;
 
-    // 1. Destrava / trinco metálico inicial
-    const latch = ctx.createOscillator();
-    const latchGain = ctx.createGain();
-    latch.type = 'triangle';
-    latch.frequency.setValueAtTime(210, now);
-    latch.frequency.exponentialRampToValueAtTime(68, now + 0.09);
-    latchGain.gain.setValueAtTime(0.22, now);
-    latchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
-    latch.connect(latchGain);
-    latchGain.connect(ctx.destination);
-    latch.start(now);
-    latch.stop(now + 0.12);
+    const play = (buf: AudioBuffer) => {
+      if (this.muted) return;
+      const source = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      source.buffer = buf;
+      gain.gain.value = DOOR_GAIN;
+      source.connect(gain);
+      gain.connect(ctx.destination);
+      source.start(ctx.currentTime);
+    };
 
-    // 2. Ranger lento de madeira/dobradiça
-    const creak = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
-    const creakGain = ctx.createGain();
-    creak.type = 'sawtooth';
-    creak.frequency.setValueAtTime(118, now + 0.14);
-    creak.frequency.linearRampToValueAtTime(164, now + 0.52);
-    creak.frequency.linearRampToValueAtTime(132, now + 0.88);
-    creak.frequency.linearRampToValueAtTime(92, now + 1.15);
+    if (this.doorBuffer) play(this.doorBuffer);
+    else void this.loadDoorBuffer().then((buf) => buf && play(buf));
+  }
 
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(420, now + 0.14);
-    filter.Q.setValueAtTime(5.5, now + 0.14);
+  private loadDoorBuffer(): Promise<AudioBuffer | null> {
+    if (this.doorBuffer) return Promise.resolve(this.doorBuffer);
+    if (this.doorLoading) return this.doorLoading;
+    const ctx = this.ensureContext();
+    if (!ctx) return Promise.resolve(null);
 
-    creakGain.gain.setValueAtTime(0.001, now + 0.14);
-    creakGain.gain.linearRampToValueAtTime(0.11, now + 0.32);
-    creakGain.gain.linearRampToValueAtTime(0.08, now + 0.78);
-    creakGain.gain.exponentialRampToValueAtTime(0.001, now + 1.18);
-
-    creak.connect(filter);
-    filter.connect(creakGain);
-    creakGain.connect(ctx.destination);
-    creak.start(now + 0.14);
-    creak.stop(now + 1.2);
+    const task = fetch(DOOR_OPEN_URL)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.arrayBuffer();
+      })
+      .then((arr) => ctx.decodeAudioData(arr))
+      .then((decoded) => {
+        this.doorBuffer = decoded;
+        return decoded;
+      })
+      .catch(() => {
+        this.doorLoading = null;
+        return null;
+      });
+    this.doorLoading = task;
+    return task;
   }
 
   /** Som de disparo + explosão ao atacar um inimigo */

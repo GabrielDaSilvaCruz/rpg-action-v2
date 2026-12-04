@@ -2678,6 +2678,7 @@ export default function App() {
       doorTimersRef.current.forEach((t) => window.clearTimeout(t));
       doorTimersRef.current = [];
       const safeName = targetName || 'Novo Cenário';
+      audioSynth.preloadDoorSounds();
       const targetEnv =
         roomStateRef.current.scenes?.[targetSceneId]?.environment ||
         roomStateRef.current.environment ||
@@ -2768,9 +2769,9 @@ export default function App() {
 
         await Promise.all([minWait, Promise.race([preloadAll, safetyTimeout])]);
 
-        // 3. Cenário carregado: abre a porta em 3D. O jogador não recebe o
-        // efeito sonoro; o áudio de direção da mesa permanece com o Mestre.
-        if (userSessionRef.current.role === 'gm') audioSynth.playDoorCreak();
+        // 3. Cenário carregado: abre a porta em 3D com o som de porta para
+        // quem esta passando por ela (Mestre ou jogador).
+        audioSynth.playDoorOpen();
         setDoorTransition({
           targetName: safeName,
           phase: 'opening',

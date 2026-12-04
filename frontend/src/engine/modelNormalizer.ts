@@ -21,6 +21,10 @@ const inFlightAssetFetches = new Map<string, Promise<ArrayBuffer>>();
 const parsedModelCache = new Map<string, THREE.Object3D>();
 const inFlightModelParses = new Map<string, Promise<THREE.Object3D>>();
 const inFlightModelLoads = new Map<string, Promise<THREE.Object3D>>();
+const sharedTextureCache = new Map<
+  string,
+  { texture: THREE.Texture; canonicalAssetKey: string }
+>();
 const MAX_MODEL_TEXTURE_DIM = 512;
 const MAX_PARSED_MODEL_CACHE = 36;
 const MAX_CONCURRENT_MODEL_LOADS = 2;
@@ -89,19 +93,33 @@ const MATERIAL_TEXTURE_KEYS = [
   'alphaMap',
 ] as const;
 
+function canonicalModelCacheKey(key: string): string {
+  return key
+    .replace('/catalog-assets/lod/medium/', '/catalog-assets/')
+    .replace('/catalog-assets/lod/low/', '/catalog-assets/');
+}
+
+function closeTextureImage(texture: THREE.Texture) {
+  const img = texture.image as { close?: () => void } | undefined;
+  if (img && typeof img.close === 'function') {
+    try {
+      img.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 function disposeMaterialWithTextures(mat: THREE.Material) {
   const anyMat = mat as unknown as Record<string, unknown>;
   for (const key of MATERIAL_TEXTURE_KEYS) {
     const tex = anyMat[key];
     if (tex instanceof THREE.Texture) {
-      const img = tex.image as { close?: () => void } | undefined;
-      if (img && typeof img.close === 'function') {
-        try {
-          img.close();
-        } catch {
-          // ignore
-        }
+      const sharedKey = tex.userData?.__sharedTextureKey as string | undefined;
+      if (sharedKey && sharedTextureCache.get(sharedKey)?.texture === tex) {
+        continue;
       }
+      closeTextureImage(tex);
       tex.dispose();
     }
   }
@@ -109,7 +127,7 @@ function disposeMaterialWithTextures(mat: THREE.Material) {
 }
 
 /**
- * Reduz texturas gigantes (2K/4K, muito comuns em GLBs gerados por IA) para no máximo 1024px,
+ * Reduz texturas gigantes (2K/4K, muito comuns em GLBs gerados por IA) para no máximo 512px,
  * economizando até 75-90% de RAM/VRAM sem perda visual perceptível na mesa 3D.
  */
 function downscaleOversizedTextures(root: THREE.Object3D, maxDim = MAX_MODEL_TEXTURE_DIM) {
@@ -157,6 +175,63 @@ function downscaleOversizedTextures(root: THREE.Object3D, maxDim = MAX_MODEL_TEX
     }
   });
 }
+
+/**
+ * Faz high/medium/low do mesmo GLB apontarem para as mesmas instancias de
+ * THREE.Texture. A ordem das texturas permanece estavel porque a simplificacao
+ * LOD altera apenas a geometria, preservando nos/materials do glTF.
+ */
+function shareTexturesAcrossModelLods(root: THREE.Object3D, cacheKey: string) {
+  const canonicalAssetKey = canonicalModelCacheKey(cacheKey);
+  const textureOrdinals = new Map<THREE.Texture, number>();
+  const bindings: Array<{
+    material: Record<string, unknown>;
+    slot: (typeof MATERIAL_TEXTURE_KEYS)[number];
+    texture: THREE.Texture;
+  }> = [];
+
+  root.traverse((child) => {
+    if (!(child as THREE.Mesh).isMesh) return;
+    const mesh = child as THREE.Mesh;
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const material of materials) {
+      if (!material) continue;
+      const anyMaterial = material as unknown as Record<string, unknown>;
+      for (const slot of MATERIAL_TEXTURE_KEYS) {
+        const texture = anyMaterial[slot];
+        if (!(texture instanceof THREE.Texture)) continue;
+        if (!textureOrdinals.has(texture)) {
+          textureOrdinals.set(texture, textureOrdinals.size);
+        }
+        bindings.push({ material: anyMaterial, slot, texture });
+      }
+    }
+  });
+
+  const replacements = new Map<THREE.Texture, THREE.Texture>();
+  for (const [texture, ordinal] of textureOrdinals) {
+    const sharedKey = `${canonicalAssetKey}::texture:${ordinal}`;
+    const existing = sharedTextureCache.get(sharedKey);
+    if (existing) {
+      replacements.set(texture, existing.texture);
+    } else {
+      texture.userData.__sharedTextureKey = sharedKey;
+      sharedTextureCache.set(sharedKey, { texture, canonicalAssetKey });
+    }
+  }
+
+  for (const binding of bindings) {
+    const replacement = replacements.get(binding.texture);
+    if (replacement) binding.material[binding.slot] = replacement;
+  }
+
+  // As referencias dos materiais ja foram trocadas; libera imediatamente as
+  // imagens duplicadas decodificadas durante o parse do segundo/terceiro LOD.
+  for (const duplicate of replacements.keys()) {
+    closeTextureImage(duplicate);
+    duplicate.dispose();
+  }
+}
 const objLoader = new OBJLoader();
 const gltfLoader = new GLTFLoader();
 const dracoLoader = new DRACOLoader();
@@ -173,6 +248,7 @@ export function clearUnusedModelCache(placedMiniatures?: Record<string, { assetI
   clearedBuffers: number;
 } {
   const activeKeys = new Set<string>();
+  const activeCanonicalKeys = new Set<string>();
 
   if (placedMiniatures) {
     for (const mini of Object.values(placedMiniatures)) {
@@ -182,9 +258,11 @@ export function clearUnusedModelCache(placedMiniatures?: Record<string, { assetI
         if (mini.assetId.startsWith('cat:')) {
           activeKeys.add(mini.assetId.replace('cat:', ''));
         }
+        activeCanonicalKeys.add(canonicalModelCacheKey(mini.assetId.replace(/^cat:/, '')));
       }
       if (mini.remoteUrl) {
         activeKeys.add(mini.remoteUrl);
+        activeCanonicalKeys.add(canonicalModelCacheKey(mini.remoteUrl));
       }
     }
   }
@@ -214,6 +292,13 @@ export function clearUnusedModelCache(placedMiniatures?: Record<string, { assetI
       rawAssetCache.delete(key);
       clearedBuffers++;
     }
+  }
+
+  for (const [key, entry] of sharedTextureCache) {
+    if (activeCanonicalKeys.has(entry.canonicalAssetKey)) continue;
+    closeTextureImage(entry.texture);
+    entry.texture.dispose();
+    sharedTextureCache.delete(key);
   }
 
   return { clearedModels, clearedBuffers };
@@ -442,6 +527,7 @@ export async function parseRawModel(
         );
       });
       downscaleOversizedTextures(parsed);
+      if (cacheKey) shareTexturesAcrossModelLods(parsed, cacheKey);
     } else {
       throw new Error(`Formato nao suportado: ${format}`);
     }
@@ -547,8 +633,12 @@ export async function loadAndParseAsset(
 export interface MiniAnimationControl {
   mixer: THREE.AnimationMixer;
   hasWalkClip: boolean;
+  hasTalkClip: boolean;
   isWalking: boolean;
+  isTalking: boolean;
   setWalking: (walking: boolean) => void;
+  /** Usa o clip de conversa do GLB (se houver) enquanto parado. */
+  setTalking: (talking: boolean) => void;
 }
 
 export function normalizeAndDimensionModel(
@@ -587,11 +677,19 @@ export function normalizeAndDimensionModel(
       clips.find((c) => /walk/i.test(c.name)) ||
       clips.find((c) => /run|jog|sprint|stride|march|move/i.test(c.name)) ||
       null;
+    const talkClip =
+      clips.find(
+        (c) =>
+          c !== idleClip &&
+          c !== walkClip &&
+          /talk|convers|chat|speak|discuss|explain|gestur/i.test(c.name)
+      ) || null;
 
     if (idleClip || walkClip) {
       const mixer = new THREE.AnimationMixer(inner);
       const idleAction = idleClip ? mixer.clipAction(idleClip) : null;
       const walkAction = walkClip ? mixer.clipAction(walkClip) : null;
+      const talkAction = talkClip ? mixer.clipAction(talkClip) : null;
 
       if (idleAction) {
         idleAction.play();
@@ -609,28 +707,47 @@ export function normalizeAndDimensionModel(
           walkAction.timeScale = 1.35;
         }
         let walkingState = false;
+        let talkingState = false;
+        let currentAction: THREE.AnimationAction | null = idleAction;
+        const resolveAction = () => {
+          if (walkingState && walkAction) return walkAction;
+          if (talkingState && talkAction) return talkAction;
+          return idleAction;
+        };
+        const transition = (duration: number) => {
+          const next = resolveAction();
+          if (next === currentAction) return;
+          if (next) {
+            next
+              .reset()
+              .setEffectiveTimeScale(next === walkAction ? 1.35 : 1)
+              .setEffectiveWeight(1)
+              .play();
+            if (currentAction) currentAction.crossFadeTo(next, duration, false);
+          } else if (currentAction) {
+            currentAction.fadeOut(duration);
+          }
+          currentAction = next;
+        };
         animControl = {
           mixer,
           hasWalkClip: Boolean(walkAction),
+          hasTalkClip: Boolean(talkAction),
           get isWalking() {
             return walkingState;
+          },
+          get isTalking() {
+            return talkingState;
           },
           setWalking(walking: boolean) {
             if (walking === walkingState) return;
             walkingState = walking;
-            if (walking && walkAction) {
-              walkAction.reset().setEffectiveTimeScale(1.35).setEffectiveWeight(1).play();
-              if (idleAction && idleAction !== walkAction) {
-                idleAction.crossFadeTo(walkAction, 0.14, false);
-              }
-            } else if (!walking) {
-              if (idleAction && walkAction && idleAction !== walkAction) {
-                idleAction.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
-                walkAction.crossFadeTo(idleAction, 0.18, false);
-              } else if (walkAction && !idleAction) {
-                walkAction.fadeOut(0.18);
-              }
-            }
+            transition(walking ? 0.14 : 0.18);
+          },
+          setTalking(talking: boolean) {
+            if (talking === talkingState) return;
+            talkingState = talking;
+            transition(0.3);
           },
         };
       }
