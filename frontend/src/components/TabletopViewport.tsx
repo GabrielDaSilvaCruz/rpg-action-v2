@@ -40,7 +40,9 @@ import {
   fetchAssetBuffer,
   loadAndParseAsset,
   MiniAnimationControl,
+  ModelLodLevel,
   normalizeAndDimensionModel,
+  resolveModelLodSource,
 } from '../engine/modelNormalizer';
 import { createTazoTokenGroup } from '../engine/tazoTokenBuilder';
 import {
@@ -153,8 +155,18 @@ interface MiniVisualEntry {
   walkPhase: number;
   walkBlend: number;
   walkHoldTimer: number;
+  idleElapsed: number;
+  idleGestureElapsed: number;
+  idleGestureStyle: number;
+  idleBreathOffset: number;
+  conversationPartnerId?: string;
+  ambientFacingY?: number;
+  manualFacingOverride: boolean;
   animVisual?: THREE.Object3D;
   animControl?: MiniAnimationControl;
+  lodLevel?: ModelLodLevel;
+  lodSwapToken?: number;
+  lodSwapPending?: boolean;
   signature: string;
   selectionRing: THREE.Object3D;
 }
@@ -2210,6 +2222,122 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       });
     };
 
+    const getDesiredModelLod = (
+      mini: MiniatureData,
+      group: THREE.Group,
+      currentLevel?: ModelLodLevel
+    ): ModelLodLevel => {
+      // Personagens/monstros podem ter skin e animacoes: ficam no original.
+      if (!mini.isPropOnly || mini.format !== 'glb') return 'high';
+      const source = mini.remoteUrl || mini.assetId || '';
+      if (!source.startsWith('/catalog-assets/')) return 'high';
+
+      const distance = camera.position.distanceTo(group.position);
+      const sizeAllowance = Math.max(0, (mini.footprint || 1) - 1) * 2;
+
+      // Histerese evita ficar alternando dois GLBs quando a camera para bem na
+      // fronteira entre faixas.
+      if (currentLevel === 'high') {
+        if (distance <= 14 + sizeAllowance) return 'high';
+        return distance <= 31 + sizeAllowance ? 'medium' : 'low';
+      }
+      if (currentLevel === 'medium') {
+        if (distance < 10 + sizeAllowance) return 'high';
+        return distance <= 31 + sizeAllowance ? 'medium' : 'low';
+      }
+      if (currentLevel === 'low') {
+        if (distance < 10 + sizeAllowance) return 'high';
+        return distance < 25 + sizeAllowance ? 'medium' : 'low';
+      }
+
+      if (distance <= 12 + sizeAllowance) return 'high';
+      if (distance <= 28 + sizeAllowance) return 'medium';
+      return 'low';
+    };
+
+    const loadNormalizedMiniModel = async (mini: MiniatureData, requestedLevel: ModelLodLevel) => {
+      const source = resolveModelLodSource(
+        mini.assetId,
+        mini.remoteUrl,
+        mini.isPropOnly ? requestedLevel : 'high'
+      );
+      let rawObj: THREE.Object3D;
+      let loadedLevel = source.level;
+      try {
+        rawObj = await loadAndParseAsset(mini.format, source.assetId, source.remoteUrl);
+      } catch (error) {
+        if (source.level === 'high') throw error;
+        // Catalogos antigos ou incompletos continuam funcionando com o original.
+        rawObj = await loadAndParseAsset(mini.format, mini.assetId, mini.remoteUrl);
+        loadedLevel = 'high';
+      }
+
+      const { normalizedRoot } = normalizeAndDimensionModel(rawObj, {
+        footprint: mini.footprint,
+        scaleMultiplier: mini.scaleMultiplier,
+        fixZUp: mini.fixZUp,
+        modelRotX: mini.modelRotX || 0,
+        modelRotY: mini.modelRotY || 0,
+        modelRotZ: mini.modelRotZ || 0,
+        showBase: mini.showBase,
+        finish: mini.finish,
+        color: mini.color,
+        isPropOnly: mini.isPropOnly,
+        enableWalkAnimation: !mini.isPropOnly,
+        resinBump: textures.resinBump,
+        stoneMap: textures.chessStoneMap,
+        stoneBump: textures.chessStoneBump,
+      });
+      return { normalizedRoot, loadedLevel };
+    };
+
+    const swapMiniLod = async (
+      mini: MiniatureData,
+      entry: MiniVisualEntry,
+      requestedLevel: ModelLodLevel
+    ) => {
+      if (entry.lodSwapPending || entry.lodLevel === requestedLevel) return;
+      const token = (entry.lodSwapToken || 0) + 1;
+      entry.lodSwapToken = token;
+      entry.lodSwapPending = true;
+      const buildToken = Number(entry.group.userData.buildToken) || 0;
+
+      try {
+        const { normalizedRoot, loadedLevel } = await loadNormalizedMiniModel(mini, requestedLevel);
+        if (
+          disposed ||
+          entry.lodSwapToken !== token ||
+          entry.group.userData.buildToken !== buildToken ||
+          miniEntries.get(mini.id) !== entry
+        ) {
+          return;
+        }
+
+        const previousVisual = entry.animVisual;
+        entry.group.add(normalizedRoot);
+        normalizedRoot.traverse((child) => {
+          child.userData.miniId = mini.id;
+        });
+        entry.animVisual = normalizedRoot;
+        entry.animControl = undefined;
+        entry.lodLevel = loadedLevel;
+        if (previousVisual) entry.group.remove(previousVisual);
+
+        const isCurrentlySelected =
+          propsRef.current.role === 'gm' &&
+          (propsRef.current.selectedMiniId === mini.id ||
+            (propsRef.current.selectedMiniIds || []).includes(mini.id));
+        if (isCurrentlySelected) {
+          applyMeshSelectionGlow(entry.group, true, 0x34d399, 0.48);
+        }
+        markShadowsDirty();
+      } catch (error) {
+        console.warn(`Nao foi possivel trocar LOD de ${mini.name}:`, error);
+      } finally {
+        if (entry.lodSwapToken === token) entry.lodSwapPending = false;
+      }
+    };
+
     const buildMiniGroup = async (mini: MiniatureData, containerGroup: THREE.Group) => {
       const buildToken = (Number(containerGroup.userData.buildToken) || 0) + 1;
       containerGroup.userData.buildToken = buildToken;
@@ -2313,33 +2441,19 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         containerGroup.add(loadingPlaceholder);
 
         try {
-          const rawObj = await loadAndParseAsset(mini.format, mini.assetId, mini.remoteUrl);
+          const requestedLod = getDesiredModelLod(mini, containerGroup);
+          const { normalizedRoot, loadedLevel } = await loadNormalizedMiniModel(mini, requestedLod);
           if (containerGroup.userData.buildToken !== buildToken) return;
           containerGroup.remove(loadingPlaceholder);
           loadingPlaceholder.geometry.dispose();
           (loadingPlaceholder.material as THREE.Material).dispose();
-          const { normalizedRoot } = normalizeAndDimensionModel(rawObj, {
-            footprint: mini.footprint,
-            scaleMultiplier: mini.scaleMultiplier,
-            fixZUp: mini.fixZUp,
-            modelRotX: mini.modelRotX || 0,
-            modelRotY: mini.modelRotY || 0,
-            modelRotZ: mini.modelRotZ || 0,
-            showBase: mini.showBase,
-            finish: mini.finish,
-            color: mini.color,
-            isPropOnly: mini.isPropOnly,
-            enableWalkAnimation: !mini.isPropOnly && !mini.sheet?.isMonster,
-            resinBump: textures.resinBump,
-            stoneMap: textures.chessStoneMap,
-            stoneBump: textures.chessStoneBump,
-          });
           containerGroup.add(normalizedRoot);
           markShadowsDirty();
           const modelEntry = miniEntries.get(mini.id);
           if (modelEntry) {
             modelEntry.animVisual = normalizedRoot;
             modelEntry.animControl = normalizedRoot.userData?.animControl as MiniAnimationControl | undefined;
+            modelEntry.lodLevel = loadedLevel;
           }
           containerGroup.traverse((child) => {
             child.userData.miniId = mini.id;
@@ -2388,7 +2502,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const seen = new Set<string>();
       for (const [id, mini] of Object.entries(state.miniatures)) {
         seen.add(id);
-        const isCharacter = !mini.isPropOnly && !mini.sheet?.isMonster;
+        // Todo ser vivo participa das animacoes, inclusive monstros e atores do Mestre.
+        const isCharacter = !mini.isPropOnly;
         const visualSig = `${mini.format}:${mini.builtinKind}:${mini.assetId}:${mini.remoteUrl || ''}:${mini.footprint}:${mini.scaleMultiplier}:${mini.fixZUp}:${mini.modelRotX || 0}:${mini.modelRotY || 0}:${mini.modelRotZ || 0}:${mini.showBase}:${mini.baseStyle || 'rune'}:${mini.color}:${mini.finish}:${mini.isPropOnly}:${Boolean(mini.sheet?.isMonster)}`;
         // Micro-deslocamento determinístico invisível (~1-3mm) para props evitarem Z-fighting em cantos/paredes encostadas
         let idHash = 0;
@@ -2407,12 +2522,23 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const moved =
             Math.abs(existing.targetX - targetX) > 0.01 ||
             Math.abs(existing.targetZ - targetZ) > 0.01;
+          let rotationChange = mini.rotationY - existing.targetRotY;
+          while (rotationChange > Math.PI) rotationChange -= Math.PI * 2;
+          while (rotationChange < -Math.PI) rotationChange += Math.PI * 2;
+          if (Math.abs(rotationChange) > 0.01) {
+            // Q/E (ou qualquer rotacao enviada pela sala) sempre vence a
+            // orientacao ambiente e permanece livre ate o ator se mover.
+            existing.manualFacingOverride = true;
+            existing.conversationPartnerId = undefined;
+            existing.ambientFacingY = undefined;
+          }
           existing.targetX = targetX;
           existing.targetZ = targetZ;
           existing.targetY = targetY;
           existing.targetRotY = mini.rotationY;
           existing.isCharacter = isCharacter;
           if (moved) {
+            existing.manualFacingOverride = false;
             if (existing.isCharacter) {
               existing.walkHoldTimer = 0.26;
             } else {
@@ -2455,6 +2581,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             walkPhase: 0,
             walkBlend: 0,
             walkHoldTimer: 0,
+            idleElapsed: (Math.abs(idHash) % 1500) / 1000,
+            idleGestureElapsed: 0,
+            idleGestureStyle: Math.abs(idHash) % 3,
+            idleBreathOffset: (Math.abs(idHash) % 628) / 100,
+            manualFacingOverride: false,
             signature: visualSig,
             selectionRing,
           };
@@ -4204,6 +4335,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     let fpsSampleFrames = 0;
     let lastQualityChangeAt = 0;
     let adaptiveShadowsEnabled = renderer.shadowMap.enabled;
+    let lodCheckAccum = 0;
 
     const scheduleNextFrame = (cb: FrameRequestCallback) => {
       frameId = requestAnimationFrame(cb);
@@ -4315,6 +4447,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const rawDt = clock.getDelta();
       const dt = Math.min(rawDt, 0.05);
       const elapsed = clock.elapsedTime;
+      lodCheckAccum += dt;
+      const shouldCheckLod = lodCheckAccum >= 0.5;
+      if (shouldCheckLod) lodCheckAccum = 0;
 
       // Lobby scenic camera orbit
       if (propsRef.current.isLobby) {
@@ -4592,6 +4727,63 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const tileCullDist = baseCullDist + 6;
       const roomMinisMap = propsRef.current.roomState?.miniatures;
 
+      if (shouldCheckLod) {
+        // Forma pares proximos sem alterar o estado da sala. A orientacao de
+        // conversa e apenas visual e desaparece assim que um deles se move.
+        const availableActors = Array.from(miniEntries.entries()).filter(([, entry]) => {
+          if (!entry.isCharacter || entry.manualFacingOverride) return false;
+          const moveDistance = Math.hypot(
+            entry.targetX - entry.group.position.x,
+            entry.targetZ - entry.group.position.z
+          );
+          return moveDistance < 0.08 && entry.walkHoldTimer <= 0;
+        });
+        const previousPartners = new Map(
+          availableActors.map(([id, entry]) => [id, entry.conversationPartnerId])
+        );
+        miniEntries.forEach((entry) => {
+          entry.conversationPartnerId = undefined;
+          entry.ambientFacingY = undefined;
+        });
+
+        const paired = new Set<string>();
+        for (const [id, entry] of availableActors) {
+          if (paired.has(id)) continue;
+          let nearest: [string, MiniVisualEntry] | null = null;
+          let nearestDistance = 3.25;
+          for (const candidate of availableActors) {
+            const [otherId, other] = candidate;
+            if (otherId === id || paired.has(otherId)) continue;
+            const distance = Math.hypot(
+              other.group.position.x - entry.group.position.x,
+              other.group.position.z - entry.group.position.z
+            );
+            if (distance < nearestDistance) {
+              nearestDistance = distance;
+              nearest = candidate;
+            }
+          }
+          if (!nearest) continue;
+
+          const [otherId, other] = nearest;
+          paired.add(id);
+          paired.add(otherId);
+          entry.conversationPartnerId = otherId;
+          other.conversationPartnerId = id;
+          entry.ambientFacingY = Math.atan2(
+            other.group.position.x - entry.group.position.x,
+            other.group.position.z - entry.group.position.z
+          );
+          other.ambientFacingY = Math.atan2(
+            entry.group.position.x - other.group.position.x,
+            entry.group.position.z - other.group.position.z
+          );
+
+          if (previousPartners.get(id) !== otherId) entry.idleElapsed = 1.4;
+          if (previousPartners.get(otherId) !== id) other.idleElapsed = 1.4;
+        }
+      }
+
       // Smooth damped miniature movement + skeletal/procedural walking animation
       const propMoveFactor = 1 - Math.exp(-12 * dt);
       const charMoveFactor = 1 - Math.exp(-9.5 * dt);
@@ -4621,12 +4813,21 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             entry.group.position.z
           );
           _cullSphere.radius = cullRadius;
-          const distToCam = camera.position.distanceTo(_cullSphere.center);
-          isVisible =
-            distToCam <= baseCullDist + cullRadius * 2.0 &&
-            _cullFrustum.intersectsSphere(_cullSphere);
+          // Objetos dentro do campo de visao nunca desaparecem por distancia.
+          // A economia para os distantes vem do LOD 3D, nao de ocultar o objeto.
+          isVisible = _cullFrustum.intersectsSphere(_cullSphere);
         }
         entry.group.visible = isVisible;
+
+        if (shouldCheckLod) {
+          const miniData = roomMinisMap?.[miniId];
+          if (miniData?.isPropOnly && miniData.format === 'glb') {
+            const desiredLod = getDesiredModelLod(miniData, entry.group, entry.lodLevel);
+            if (desiredLod !== entry.lodLevel) {
+              void swapMiniLod(miniData, entry, desiredLod);
+            }
+          }
+        }
 
         if (!entry.isCharacter) {
           if (entry.hopProgress < 1) {
@@ -4666,27 +4867,87 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               entry.animControl.mixer.update(dt);
             }
 
-            // Procedural stride for characters without a skeletal Walk clip
-            if (entry.animVisual && !entry.animControl?.hasWalkClip) {
+            if (entry.animVisual) {
+              const visual = entry.animVisual;
               const b = entry.walkBlend;
-              if (b > 0.003) {
-                entry.animVisual.position.y = Math.abs(Math.sin(entry.walkPhase)) * 0.11 * b;
-                entry.animVisual.rotation.z = Math.sin(entry.walkPhase) * 0.085 * b;
-                entry.animVisual.rotation.x = 0.075 * b;
-                entry.animVisual.rotation.y = Math.cos(entry.walkPhase) * 0.055 * b;
+
+              // Movimento sempre cancela o gesto ambiente imediatamente.
+              if (isWalking || b > 0.08) {
+                entry.idleElapsed = 0;
+                entry.idleGestureElapsed = 0;
+                visual.position.y = 0;
+
+                // Procedural stride for characters without a skeletal Walk clip.
+                if (!entry.animControl?.hasWalkClip && b > 0.003) {
+                  visual.position.y = Math.abs(Math.sin(entry.walkPhase)) * 0.11 * b;
+                  visual.rotation.z = Math.sin(entry.walkPhase) * 0.085 * b;
+                  visual.rotation.x = 0.075 * b;
+                  visual.rotation.y = Math.cos(entry.walkPhase) * 0.055 * b;
+                } else {
+                  visual.rotation.set(0, 0, 0);
+                }
               } else {
-                entry.animVisual.position.y = 0;
-                entry.animVisual.rotation.set(0, 0, 0);
+                entry.idleElapsed += dt;
+                const isConversing = Boolean(entry.conversationPartnerId);
+                if (isConversing && entry.idleElapsed >= 1.6 && entry.idleGestureElapsed <= 0) {
+                  entry.idleElapsed = 0;
+                  entry.idleGestureElapsed = 0.0001;
+                  entry.idleGestureStyle = 0;
+                }
+
+                visual.position.y = 0;
+                visual.rotation.set(0, 0, 0);
+
+                if (!isConversing) {
+                  // Sozinho: permanece no lugar, apenas com respiracao quase
+                  // imperceptivel. Nenhum chacoalho, aceno ou olhar aleatorio.
+                  entry.idleGestureElapsed = 0;
+                  visual.rotation.x =
+                    Math.sin(elapsed * 1.55 + entry.idleBreathOffset) * 0.006;
+                } else if (entry.idleGestureElapsed > 0) {
+                  entry.idleGestureElapsed += dt;
+                  const duration = 1.15;
+                  const t = Math.min(1, entry.idleGestureElapsed / duration);
+                  const envelope = Math.sin(t * Math.PI);
+
+                  if (entry.idleGestureStyle === 0) {
+                    // Falando/chacoalhando: pequenos gestos ritmados do corpo.
+                    visual.rotation.y = Math.sin(t * Math.PI * 8) * 0.035 * envelope;
+                    visual.rotation.z = Math.sin(t * Math.PI * 6) * 0.045 * envelope;
+                    visual.rotation.x = -0.018 * envelope;
+                  } else if (entry.idleGestureStyle === 1) {
+                    // Assentir duas vezes, sem deslocar os pes da casa atual.
+                    visual.rotation.x = Math.sin(t * Math.PI * 5) * 0.065 * envelope;
+                    visual.rotation.z = Math.sin(t * Math.PI * 2) * 0.018 * envelope;
+                  } else {
+                    // Olhar ao redor e retornar suavemente para a frente.
+                    visual.rotation.y = Math.sin(t * Math.PI * 2) * 0.105 * envelope;
+                    visual.rotation.z = -Math.sin(t * Math.PI * 2) * 0.022 * envelope;
+                  }
+
+                  if (t >= 1) {
+                    entry.idleGestureElapsed = 0;
+                    visual.rotation.set(0, 0, 0);
+                  }
+                }
               }
             }
           }
         }
 
         // Shortest-angle rotation damping
-        let diffRot = entry.targetRotY - entry.group.rotation.y;
+        const desiredRotY =
+          entry.isCharacter &&
+          !entry.manualFacingOverride &&
+          dist <= 0.035 &&
+          entry.ambientFacingY !== undefined
+            ? entry.ambientFacingY
+            : entry.targetRotY;
+        let diffRot = desiredRotY - entry.group.rotation.y;
         while (diffRot > Math.PI) diffRot -= Math.PI * 2;
         while (diffRot < -Math.PI) diffRot += Math.PI * 2;
-        entry.group.rotation.y += diffRot * (1 - Math.exp(-14 * dt));
+        const isAmbientTurn = desiredRotY !== entry.targetRotY;
+        entry.group.rotation.y += diffRot * (1 - Math.exp(-(isAmbientTurn ? 6.5 : 14) * dt));
       });
 
       // Atualiza o mapa de sombras apenas quando houver mudança na cena ou movimento (limitado a ~15fps durante movimento)

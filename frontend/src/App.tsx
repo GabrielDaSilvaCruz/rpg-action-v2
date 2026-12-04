@@ -73,7 +73,11 @@ import { BoardContextMenu, ClipboardBoardItem } from './components/BoardContextM
 import { CharacterSheetModal } from './components/CharacterSheetModal';
 import { VoiceVideoDock } from './components/VoiceVideoDock';
 import { DoorTransitionOverlay, DoorTransitionState } from './components/DoorTransitionOverlay';
-import { clearUnusedModelCache, loadAndParseAsset } from './engine/modelNormalizer';
+import {
+  clearUnusedModelCache,
+  loadAndParseAsset,
+  resolveModelLodSource,
+} from './engine/modelNormalizer';
 import { webrtc } from './engine/webrtcManager';
 import { audioSynth } from './engine/audioSynth';
 import {
@@ -2696,7 +2700,12 @@ export default function App() {
         const firstSceneId =
           Object.keys(roomStateRef.current.scenes || effectiveScenes)[0] || 'scene-default';
         const seenAssetKeys = new Set<string>();
-        const assetsToPreload: Array<{ format: MiniatureData['format']; assetId?: string; remoteUrl?: string }> = [];
+        const assetsToPreload: Array<{
+          format: MiniatureData['format'];
+          assetId?: string;
+          remoteUrl?: string;
+          isPropOnly?: boolean;
+        }> = [];
 
         for (const m of allMinis) {
           const mScene = m.sceneId || firstSceneId;
@@ -2705,7 +2714,12 @@ export default function App() {
           const key = m.remoteUrl || m.assetId || '';
           if (!key || seenAssetKeys.has(key)) continue;
           seenAssetKeys.add(key);
-          assetsToPreload.push({ format: m.format, assetId: m.assetId, remoteUrl: m.remoteUrl });
+          assetsToPreload.push({
+            format: m.format,
+            assetId: m.assetId,
+            remoteUrl: m.remoteUrl,
+            isPropOnly: m.isPropOnly,
+          });
         }
 
         const totalAssets = assetsToPreload.length;
@@ -2726,16 +2740,23 @@ export default function App() {
         const preloadAll =
           totalAssets > 0
             ? Promise.allSettled(
-                assetsToPreload.map((asset) =>
-                  loadAndParseAsset(asset.format, asset.assetId, asset.remoteUrl).finally(() => {
+                assetsToPreload.map((asset) => {
+                  // A porta prepara props com a versao distante e leve. Quando
+                  // a cena aparece, somente os objetos proximos sobem de LOD.
+                  const source = resolveModelLodSource(
+                    asset.assetId,
+                    asset.remoteUrl,
+                    asset.isPropOnly ? 'low' : 'high'
+                  );
+                  return loadAndParseAsset(asset.format, source.assetId, source.remoteUrl).finally(() => {
                     loadedAssets += 1;
                     setDoorTransition((curr) =>
                       curr && curr.phase === 'loading'
                         ? { ...curr, loadedAssets, totalAssets }
                         : curr
                     );
-                  })
-                )
+                  });
+                })
               )
             : Promise.resolve();
 

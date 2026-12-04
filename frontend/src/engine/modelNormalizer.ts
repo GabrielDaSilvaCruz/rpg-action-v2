@@ -23,7 +23,60 @@ const inFlightModelParses = new Map<string, Promise<THREE.Object3D>>();
 const inFlightModelLoads = new Map<string, Promise<THREE.Object3D>>();
 const MAX_MODEL_TEXTURE_DIM = 512;
 const MAX_PARSED_MODEL_CACHE = 36;
+const MAX_CONCURRENT_MODEL_LOADS = 2;
+let activeModelLoads = 0;
+const pendingModelLoadSlots: Array<() => void> = [];
 const stlLoader = new STLLoader();
+
+export type ModelLodLevel = 'high' | 'medium' | 'low';
+
+export interface ModelAssetSource {
+  assetId?: string;
+  remoteUrl?: string;
+  level: ModelLodLevel;
+}
+
+/**
+ * Resolve as versoes LOD pre-processadas do catalogo. Uploads e URLs externas
+ * continuam usando o original, pois nao ha garantia de uma variante equivalente.
+ */
+export function resolveModelLodSource(
+  assetId: string | undefined,
+  remoteUrl: string | undefined,
+  level: ModelLodLevel
+): ModelAssetSource {
+  if (level === 'high') return { assetId, remoteUrl, level: 'high' };
+
+  const catalogPrefix = '/catalog-assets/';
+  const source = remoteUrl || assetId || '';
+  const isCatalogGlb = source.startsWith(catalogPrefix) && /\.glb(?:[?#].*)?$/i.test(source);
+  if (!isCatalogGlb) return { assetId, remoteUrl, level: 'high' };
+
+  const variant = source.replace(catalogPrefix, `${catalogPrefix}lod/${level}/`);
+  return remoteUrl
+    ? { assetId, remoteUrl: variant, level }
+    : { assetId: variant, remoteUrl, level };
+}
+
+async function acquireModelLoadSlot(): Promise<void> {
+  if (activeModelLoads < MAX_CONCURRENT_MODEL_LOADS) {
+    activeModelLoads += 1;
+    return;
+  }
+
+  // The active count includes slots reserved for queued callers. release keeps
+  // the count unchanged when handing a slot directly to the next waiter.
+  await new Promise<void>((resolve) => pendingModelLoadSlots.push(resolve));
+}
+
+function releaseModelLoadSlot() {
+  const next = pendingModelLoadSlots.shift();
+  if (next) {
+    next();
+  } else {
+    activeModelLoads = Math.max(0, activeModelLoads - 1);
+  }
+}
 
 const MATERIAL_TEXTURE_KEYS = [
   'map',
@@ -455,11 +508,25 @@ export async function loadAndParseAsset(
   if (existingLoad) return existingLoad;
 
   const task = (async () => {
-    const buf = await fetchAssetBuffer(assetId, remoteUrl);
-    const endpoint = resolveAssetEndpoint(assetId, remoteUrl);
-    const slashIdx = endpoint.lastIndexOf('/');
-    const resourcePath = slashIdx >= 0 ? endpoint.slice(0, slashIdx + 1) : '';
-    return await parseRawModel(format, buf, cacheKey, resourcePath);
+    await acquireModelLoadSlot();
+    try {
+      // Re-check after waiting: another request may have completed this asset
+      // while this call was queued behind two larger models.
+      const cachedAfterWait = parsedModelCache.get(cacheKey);
+      if (cachedAfterWait) return cachedAfterWait;
+
+      const buf = await fetchAssetBuffer(assetId, remoteUrl);
+      const endpoint = resolveAssetEndpoint(assetId, remoteUrl);
+      const slashIdx = endpoint.lastIndexOf('/');
+      const resourcePath = slashIdx >= 0 ? endpoint.slice(0, slashIdx + 1) : '';
+      return await parseRawModel(format, buf, cacheKey, resourcePath);
+    } finally {
+      // parseRawModel removes the raw ArrayBuffer from its cache before this
+      // slot is handed to the next model. Delete again so failed/corrupt parses
+      // cannot retain their download in RAM indefinitely.
+      rawAssetCache.delete(cacheKey);
+      releaseModelLoadSlot();
+    }
   })();
 
   inFlightModelLoads.set(cacheKey, task);
