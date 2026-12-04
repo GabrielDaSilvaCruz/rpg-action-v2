@@ -1,6 +1,7 @@
 import React, { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Bot, Copy, ImagePlus, KeyRound, LogOut, Send, Settings2, ShieldAlert, Trash2, Undo2, X } from 'lucide-react';
 import { getEffectiveCatalog } from '../utils/assetCatalog';
+import { AiScenarioPreview, stripAiJsonBlocks } from './AiScenarioPreview';
 import {
   AiScenarioPlan,
   AiSheetPatch,
@@ -1172,7 +1173,9 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                           }
                           const isPartialEdit = plan.clear === false;
                           return (
-                            <div className="mt-2 flex flex-wrap gap-2">
+                            <div className="space-y-2">
+                              <AiScenarioPreview plan={plan} roomState={roomState} />
+                              <div className="flex flex-wrap gap-2">
                               {isPartialEdit ? (
                                 <>
                                   <button
@@ -1227,12 +1230,22 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                                   </button>
                                 </>
                               )}
+                              </div>
                             </div>
                           );
                         })()}
-                        <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-stone-200">
-                          {message.content}
-                        </p>
+                        {(() => {
+                          const displayText =
+                            message.role === 'assistant'
+                              ? stripAiJsonBlocks(message.content)
+                              : message.content;
+                          if (!displayText) return null;
+                          return (
+                            <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-stone-200">
+                              {displayText}
+                            </p>
+                          );
+                        })()}
                       </article>
                     ))
                   )}

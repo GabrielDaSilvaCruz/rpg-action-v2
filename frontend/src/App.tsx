@@ -151,6 +151,25 @@ function canMiniOccupy(
   return true;
 }
 
+const PLAYER_CAMERA_COOKIE = 'rpg_vtt_player_camera';
+
+function readSavedPlayerCamera(): FollowCameraMode {
+  if (typeof document === 'undefined') return 'shoulder';
+  const match = document.cookie
+    .split('; ')
+    .find((row) => row.startsWith(`${PLAYER_CAMERA_COOKIE}=`));
+  const raw = match ? decodeURIComponent(match.split('=')[1] || '') : '';
+  if (raw === 'shoulder' || raw === 'first-person' || raw === 'none') {
+    return raw;
+  }
+  return 'shoulder';
+}
+
+function savePlayerCameraCookie(mode: FollowCameraMode) {
+  if (typeof document === 'undefined') return;
+  document.cookie = `${PLAYER_CAMERA_COOKIE}=${encodeURIComponent(mode)}; path=/; max-age=31536000; SameSite=Lax`;
+}
+
 function getInitialRoomFromUrl(): string {
   if (typeof window === 'undefined') return 'MESA-01';
   const params = new URLSearchParams(window.location.search);
@@ -1421,6 +1440,11 @@ export default function App() {
     setRole(nextRole);
     setPlayerPhotoMode(false);
     if (nextRole === 'player') {
+      setFollowCameraMode(readSavedPlayerCamera());
+    } else {
+      setFollowCameraMode('none');
+    }
+    if (nextRole === 'player') {
       setContextMenu(null);
       if (toolMode === 'sculpt' || toolMode === 'annotate' || toolMode === 'select') {
         setToolMode('interact');
@@ -1867,6 +1891,19 @@ export default function App() {
     },
     [userName]
   );
+
+  // Aplica a câmera inicial do jogador ao entrar na mesa (Ombro por padrão, ou preferência salva nos cookies)
+  const appliedInitialPlayerCamRef = useRef(false);
+  useEffect(() => {
+    if (inLobby) {
+      appliedInitialPlayerCamRef.current = false;
+      return;
+    }
+    if (role === 'player' && !appliedInitialPlayerCamRef.current) {
+      appliedInitialPlayerCamRef.current = true;
+      setFollowCameraMode(readSavedPlayerCamera());
+    }
+  }, [inLobby, role]);
 
   // Mantém o personagem do jogador sempre selecionado por padrão quando estiver no modo Jogador
   const autoClaimedMiniIdsRef = useRef<Set<string>>(new Set());
@@ -2984,30 +3021,41 @@ export default function App() {
     (sceneId: string) => {
       if (role !== 'gm') return;
       const curr = roomStateRef.current;
+      const targetScene = curr.scenes?.[sceneId];
+      const targetCols = Math.max(4, Math.min(32, targetScene?.cols || curr.cols || 20));
+      const targetRows = Math.max(4, Math.min(32, targetScene?.rows || curr.rows || 20));
+      const startX = Math.max(1, Math.floor(targetCols / 2) - 2);
+      const startZ = Math.max(1, Math.floor(targetRows / 2));
       const nextMinis = { ...curr.miniatures };
       let offset = 0;
       for (const [id, mini] of Object.entries(nextMinis)) {
-        if (!mini.isPropOnly) {
-          const nx = 7 + (offset % 5) * 1.5;
-          const nz = 7 + Math.floor(offset / 5) * 1.5;
-          offset++;
-          nextMinis[id] = {
-            ...mini,
-            sceneId,
+        if (mini.isPropOnly) continue;
+        if (mini.sheet?.isMonster) continue;
+        const cleanId = (mini.assetId || '').replace(/^cat:/, '');
+        if (getEffectiveCatalogItem(cleanId)?.category === 'monster') continue;
+        const owner = (mini.ownerName || '').trim();
+        // Reúne apenas personagens vinculados a um jogador ou ao nome do Mestre (exclui NPCs/monstros sem dono ou '__GM__')
+        if (!owner || owner === '__GM__') continue;
+
+        const nx = Math.min(targetCols - 1, startX + (offset % 5) * 1.5);
+        const nz = Math.min(targetRows - 1, startZ + Math.floor(offset / 5) * 1.5);
+        offset++;
+        nextMinis[id] = {
+          ...mini,
+          sceneId,
+          x: nx,
+          z: nz,
+        };
+        sendWs({
+          type: 'mini:move',
+          payload: {
+            id,
             x: nx,
             z: nz,
-          };
-          sendWs({
-            type: 'mini:move',
-            payload: {
-              id,
-              x: nx,
-              z: nz,
-              rotationY: mini.rotationY,
-              sceneId,
-            },
-          });
-        }
+            rotationY: mini.rotationY,
+            sceneId,
+          },
+        });
       }
       setRoomState((prev) => ({
         ...prev,
@@ -3765,6 +3813,8 @@ export default function App() {
                 setSelectedMiniId(null);
                 setSelectedMiniIds([]);
                 setToolMode('interact');
+              } else if (role === 'player') {
+                setFollowCameraMode(readSavedPlayerCamera());
               }
               return next;
             });
@@ -3772,7 +3822,13 @@ export default function App() {
           onCapturePhoto={() => setPhotoCommand({ seq: Date.now() })}
           onChangeFollowCamera={(mode) => {
             setPlayerPhotoMode(false);
-            setFollowCameraMode((prev) => (prev === mode ? 'none' : mode));
+            setFollowCameraMode((prev) => {
+              const next = prev === mode ? 'none' : mode;
+              if (role === 'player') {
+                savePlayerCameraCookie(next);
+              }
+              return next;
+            });
           }}
           onToggleMute={handleToggleMute}
           onSwitchRole={handleSwitchRole}

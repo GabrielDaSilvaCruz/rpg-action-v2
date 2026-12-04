@@ -534,6 +534,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
       powerPreference: 'high-performance',
+      logarithmicDepthBuffer: true,
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -2366,15 +2367,25 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         seen.add(id);
         const isCharacter = !mini.isPropOnly && !mini.sheet?.isMonster;
         const visualSig = `${mini.format}:${mini.builtinKind}:${mini.assetId}:${mini.remoteUrl || ''}:${mini.footprint}:${mini.scaleMultiplier}:${mini.fixZUp}:${mini.modelRotX || 0}:${mini.modelRotY || 0}:${mini.modelRotZ || 0}:${mini.showBase}:${mini.baseStyle || 'rune'}:${mini.color}:${mini.finish}:${mini.isPropOnly}:${Boolean(mini.sheet?.isMonster)}`;
-        const targetY = getSurfaceYForCoord(state, mini.x, mini.z);
+        // Micro-deslocamento determinístico invisível (~1-3mm) para props evitarem Z-fighting em cantos/paredes encostadas
+        let idHash = 0;
+        for (let hi = 0; hi < id.length; hi += 1) {
+          idHash = ((idHash << 5) - idHash + id.charCodeAt(hi)) | 0;
+        }
+        const zfY = mini.isPropOnly ? ((idHash & 31) - 16) * 0.00025 : 0;
+        const zfX = mini.isPropOnly ? (((idHash >> 5) & 15) - 8) * 0.00025 : 0;
+        const zfZ = mini.isPropOnly ? (((idHash >> 9) & 15) - 8) * 0.00025 : 0;
+        const targetX = mini.x + zfX;
+        const targetZ = mini.z + zfZ;
+        const targetY = getSurfaceYForCoord(state, mini.x, mini.z) + zfY;
 
         const existing = miniEntries.get(id);
         if (existing) {
           const moved =
-            Math.abs(existing.targetX - mini.x) > 0.01 ||
-            Math.abs(existing.targetZ - mini.z) > 0.01;
-          existing.targetX = mini.x;
-          existing.targetZ = mini.z;
+            Math.abs(existing.targetX - targetX) > 0.01 ||
+            Math.abs(existing.targetZ - targetZ) > 0.01;
+          existing.targetX = targetX;
+          existing.targetZ = targetZ;
           existing.targetY = targetY;
           existing.targetRotY = mini.rotationY;
           existing.isCharacter = isCharacter;
@@ -2399,7 +2410,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           }
         } else {
           const group = new THREE.Group();
-          group.position.set(mini.x, targetY, mini.z);
+          group.position.set(targetX, targetY, targetZ);
           group.rotation.y = mini.rotationY;
 
           const isProp = Boolean(mini.isPropOnly);
@@ -2412,8 +2423,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           markShadowsDirty();
           const entry: MiniVisualEntry = {
             group,
-            targetX: mini.x,
-            targetZ: mini.z,
+            targetX,
+            targetZ,
             targetY,
             targetRotY: mini.rotationY,
             hopProgress: 1,
@@ -3737,6 +3748,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         e.preventDefault();
 
         // CASO A: HÁ MÚLTIPLOS OBJETOS SELECIONADOS (MOVE TODOS JUNTOS)
+        const stepScale = e.altKey && propsRef.current.role === 'gm' ? 0.5 : 1;
         const multiIds = propsRef.current.selectedMiniIds || [];
         if (multiIds.length > 1 && propsRef.current.role === 'gm' && rs) {
           let movedAny = false;
@@ -3744,13 +3756,21 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             const mini = rs.miniatures[id];
             if (!mini || !canUserControlMini(mini)) continue;
             const isEven = mini.footprint % 2 === 0;
-            const currentTileX = isEven ? Math.floor(mini.x) + 0.5 : Math.round(mini.x);
-            const currentTileZ = isEven ? Math.floor(mini.z) + 0.5 : Math.round(mini.z);
-            const minCoord = isEven ? 0.5 : 0;
-            const maxCoordX = isEven ? maxCols - 0.5 : maxCols - 1;
-            const maxCoordZ = isEven ? maxRows - 0.5 : maxRows - 1;
-            const targetX = Math.max(minCoord, Math.min(maxCoordX, currentTileX + dx));
-            const targetZ = Math.max(minCoord, Math.min(maxCoordZ, currentTileZ + dz));
+            const currentTileX = mini.isPropOnly
+              ? Math.round(mini.x * 2) / 2
+              : isEven
+              ? Math.floor(mini.x) + 0.5
+              : Math.round(mini.x);
+            const currentTileZ = mini.isPropOnly
+              ? Math.round(mini.z * 2) / 2
+              : isEven
+              ? Math.floor(mini.z) + 0.5
+              : Math.round(mini.z);
+            const minCoord = mini.isPropOnly ? -0.5 : isEven ? 0.5 : 0;
+            const maxCoordX = mini.isPropOnly ? maxCols - 0.5 : isEven ? maxCols - 0.5 : maxCols - 1;
+            const maxCoordZ = mini.isPropOnly ? maxRows - 0.5 : isEven ? maxRows - 0.5 : maxRows - 1;
+            const targetX = Math.max(minCoord, Math.min(maxCoordX, currentTileX + dx * stepScale));
+            const targetZ = Math.max(minCoord, Math.min(maxCoordZ, currentTileZ + dz * stepScale));
             if (targetX !== mini.x || targetZ !== mini.z) {
               propsRef.current.onMoveMini(mini.id, targetX, targetZ, mini.rotationY);
               movedAny = true;
@@ -3777,15 +3797,23 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const mini = rs.miniatures[selId];
           if (canUserControlMini(mini)) {
             const isEven = mini.footprint % 2 === 0;
-            const currentTileX = isEven ? Math.floor(mini.x) + 0.5 : Math.round(mini.x);
-            const currentTileZ = isEven ? Math.floor(mini.z) + 0.5 : Math.round(mini.z);
+            const currentTileX = mini.isPropOnly
+              ? Math.round(mini.x * 2) / 2
+              : isEven
+              ? Math.floor(mini.x) + 0.5
+              : Math.round(mini.x);
+            const currentTileZ = mini.isPropOnly
+              ? Math.round(mini.z * 2) / 2
+              : isEven
+              ? Math.floor(mini.z) + 0.5
+              : Math.round(mini.z);
 
-            const minCoord = isEven ? 0.5 : 0;
-            const maxCoordX = isEven ? maxCols - 0.5 : maxCols - 1;
-            const maxCoordZ = isEven ? maxRows - 0.5 : maxRows - 1;
+            const minCoord = mini.isPropOnly ? -0.5 : isEven ? 0.5 : 0;
+            const maxCoordX = mini.isPropOnly ? maxCols - 0.5 : isEven ? maxCols - 0.5 : maxCols - 1;
+            const maxCoordZ = mini.isPropOnly ? maxRows - 0.5 : isEven ? maxRows - 0.5 : maxRows - 1;
 
-            const targetX = Math.max(minCoord, Math.min(maxCoordX, currentTileX + dx));
-            const targetZ = Math.max(minCoord, Math.min(maxCoordZ, currentTileZ + dz));
+            const targetX = Math.max(minCoord, Math.min(maxCoordX, currentTileX + dx * stepScale));
+            const targetZ = Math.max(minCoord, Math.min(maxCoordZ, currentTileZ + dz * stepScale));
 
             if (targetX !== mini.x || targetZ !== mini.z) {
               // Mantém a rotação e move 1 casa exata (snap perfeito Yu-Gi-Oh)
