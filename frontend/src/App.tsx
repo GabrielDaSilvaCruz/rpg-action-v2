@@ -290,6 +290,18 @@ export default function App() {
     miniId: string;
     miniName: string;
   } | null>(null);
+  const [portalPickState, setPortalPickState] = useState<{
+    sourceSceneId: string;
+    annotationId: string | null;
+    targetSceneId: string;
+    portalLabel: string;
+  } | null>(null);
+  const portalReturnStackRef = useRef<
+    Record<
+      string,
+      Array<{ sceneId: string; x: number; z: number; sceneName: string; entryRotY: number }>
+    >
+  >({});
 
   const [viewSceneId, setViewSceneId] = useState<string>('scene-default');
 
@@ -758,16 +770,21 @@ export default function App() {
       const item = clipboardRef.current;
       if (!item) return;
 
-      const gx = Math.max(0, Math.min(15, Math.round(gridX)));
-      const gz = Math.max(0, Math.min(15, Math.round(gridZ)));
+      const currSceneId = viewSceneIdRef.current;
+      const currScene = roomStateRef.current.scenes?.[currSceneId];
+      const cols = Math.max(4, Math.min(32, currScene?.cols || roomStateRef.current.cols || 20));
+      const rows = Math.max(4, Math.min(32, currScene?.rows || roomStateRef.current.rows || 20));
+      const gx = Math.max(0, Math.min(cols - 1, Math.round(gridX)));
+      const gz = Math.max(0, Math.min(rows - 1, Math.round(gridZ)));
 
       if (item.kind === 'mini') {
         const offset = item.data.footprint % 2 === 0 ? 0.5 : 0;
         const pasted: MiniatureData = {
           ...structuredClone(item.data),
           id: `mini-${crypto.randomUUID().slice(0, 8)}`,
-          x: Math.max(0, Math.min(15.5, gx + offset)),
-          z: Math.max(0, Math.min(15.5, gz + offset)),
+          sceneId: currSceneId,
+          x: Math.max(-0.5, Math.min(cols - 0.5, gx + offset)),
+          z: Math.max(-0.5, Math.min(rows - 0.5, gz + offset)),
         };
         recordHistory({
           kind: 'mini-create',
@@ -791,18 +808,76 @@ export default function App() {
         };
         recordHistory({
           kind: 'annotation-create',
-          label: `Colar marcador`,
+          label: `Colar ${pastedAnn.label || (pastedAnn.kind === 'portal' ? 'portal' : 'marcador')}`,
           annotation: { ...pastedAnn },
         });
-        setRoomState((prev) => ({
-          ...prev,
-          annotations: { ...(prev.annotations || {}), [pastedAnn.id]: pastedAnn },
-        }));
+        setRoomState((prev) => {
+          const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+          if (nextScenes && nextScenes[currSceneId]) {
+            nextScenes[currSceneId] = {
+              ...nextScenes[currSceneId],
+              annotations: {
+                ...(nextScenes[currSceneId].annotations || {}),
+                [pastedAnn.id]: pastedAnn,
+              },
+            };
+          }
+          return {
+            ...prev,
+            annotations: { ...(prev.annotations || {}), [pastedAnn.id]: pastedAnn },
+            ...(nextScenes ? { scenes: nextScenes } : {}),
+          };
+        });
         setSelectedAnnotationId(pastedAnn.id);
         setSelectedMiniId(null);
-        sendWs({ type: 'annotation:create', payload: { annotation: pastedAnn } });
+        sendWs({ type: 'annotation:create', payload: { annotation: pastedAnn, sceneId: currSceneId } });
         audioSynth.playTilePlace();
       }
+    },
+    [recordHistory, sendWs]
+  );
+
+  const handleDuplicateAnnotation = useCallback(
+    (annotation: MapAnnotation) => {
+      if (userSessionRef.current.role !== 'gm') return;
+      const currSceneId = viewSceneIdRef.current;
+      const currScene = roomStateRef.current.scenes?.[currSceneId];
+      const cols = Math.max(4, Math.min(32, currScene?.cols || roomStateRef.current.cols || 20));
+      const rows = Math.max(4, Math.min(32, currScene?.rows || roomStateRef.current.rows || 20));
+      const nx = Math.min(cols - 1, Math.round(annotation.x) + 1);
+      const nz = Math.min(rows - 1, Math.round(annotation.z));
+      const dup: MapAnnotation = {
+        ...structuredClone(annotation),
+        id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        x: nx,
+        z: nz,
+      };
+      recordHistory({
+        kind: 'annotation-create',
+        label: `Duplicar ${dup.label || (dup.kind === 'portal' ? 'portal' : 'marcador')}`,
+        annotation: { ...dup },
+      });
+      setRoomState((prev) => {
+        const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+        if (nextScenes && nextScenes[currSceneId]) {
+          nextScenes[currSceneId] = {
+            ...nextScenes[currSceneId],
+            annotations: {
+              ...(nextScenes[currSceneId].annotations || {}),
+              [dup.id]: dup,
+            },
+          };
+        }
+        return {
+          ...prev,
+          annotations: { ...(prev.annotations || {}), [dup.id]: dup },
+          ...(nextScenes ? { scenes: nextScenes } : {}),
+        };
+      });
+      setSelectedAnnotationId(dup.id);
+      setSelectedMiniId(null);
+      sendWs({ type: 'annotation:create', payload: { annotation: dup, sceneId: currSceneId } });
+      audioSynth.playTilePlace();
     },
     [recordHistory, sendWs]
   );
@@ -937,7 +1012,16 @@ export default function App() {
         if (!clip) return;
         e.preventDefault();
         const hover = hoverInfoRef.current;
-        const targetX = hover ? hover.x : Math.min(15, Math.round(clip.data.x) + 1);
+        const activeCols = Math.max(
+          4,
+          Math.min(
+            32,
+            roomStateRef.current.scenes?.[viewSceneIdRef.current]?.cols ||
+              roomStateRef.current.cols ||
+              20
+          )
+        );
+        const targetX = hover ? hover.x : Math.min(activeCols - 1, Math.round(clip.data.x) + 1);
         const targetZ = hover ? hover.z : Math.round(clip.data.z);
         handlePasteAt(targetX, targetZ);
       }
@@ -1700,9 +1784,7 @@ export default function App() {
       });
       sendWs({ type: 'mini:move', payload: { id, x, z, rotationY, sceneId: miniSceneId } });
 
-      // Verificação de Portal / Área de Transferência ao pisar na casa
-      const targetCellX = Math.round(x);
-      const targetCellZ = Math.round(z);
+      // Verificação de Portal / Área de Transferência ao pisar dentro do raio do portal
       const targetSceneAnns =
         (roomStateRef.current.scenes?.[miniSceneId]?.annotations) ||
         roomStateRef.current.annotations ||
@@ -1711,11 +1793,12 @@ export default function App() {
         (a) =>
           a.kind === 'portal' &&
           a.targetMap &&
-          Math.round(a.x) === targetCellX &&
-          Math.round(a.z) === targetCellZ
+          Math.hypot(x - a.x, z - a.z) <= Math.max(0.65, (a.radius || 1) * 0.95)
       );
       if (portal && portal.targetMap) {
         handleTriggerPortal(portal, id);
+      } else {
+        setActivePortalPrompt((curr) => (curr && curr.miniId === id ? null : curr));
       }
     },
     [role, userName, recordHistory, sendWs, sceneFilteredRoomState, showError]
@@ -2984,14 +3067,18 @@ export default function App() {
   );
 
   const handleMoveMiniToScene = useCallback(
-    (miniId: string, sceneId: string, targetX = 8, targetZ = 8) => {
+    (miniId: string, sceneId: string, targetX = 8, targetZ = 8, targetRotY?: number) => {
       const existing = roomStateRef.current.miniatures[miniId];
       if (!existing) return;
+      const nextRotY = typeof targetRotY === 'number' && Number.isFinite(targetRotY)
+        ? targetRotY
+        : existing.rotationY;
       const updated: MiniatureData = {
         ...existing,
         sceneId,
         x: targetX,
         z: targetZ,
+        rotationY: nextRotY,
       };
       setRoomState((prev) => ({
         ...prev,
@@ -3006,7 +3093,7 @@ export default function App() {
           id: miniId,
           x: targetX,
           z: targetZ,
-          rotationY: existing.rotationY,
+          rotationY: nextRotY,
           sceneId,
         },
       });
@@ -3065,16 +3152,136 @@ export default function App() {
     [role, sendWs]
   );
 
+  const computePortalArrivalRotation = useCallback(
+    (
+      targetScene: RoomScene | undefined,
+      tx: number,
+      tz: number,
+      miniId: string,
+      preferredRotY?: number
+    ): number => {
+      const cols = Math.max(4, Math.min(32, targetScene?.cols || roomStateRef.current.cols || 20));
+      const rows = Math.max(4, Math.min(32, targetScene?.rows || roomStateRef.current.rows || 20));
+      const tiles = targetScene?.tiles || {};
+      const sceneId = targetScene?.id;
+      const sceneProps = Object.values(roomStateRef.current.miniatures || {}).filter(
+        (m) => m.id !== miniId && m.isPropOnly && (!sceneId || !m.sceneId || m.sceneId === sceneId)
+      );
+
+      const isCellSolidOrEdge = (cx: number, cz: number): boolean => {
+        if (cx < 0 || cz < 0 || cx >= cols || cz >= rows) return true;
+        const tile = tiles[tileKey(cx, cz)];
+        if (tile?.collision === true) return true;
+        return sceneProps.some((p) => hasMiniCollision(p) && miniCoversCell(p, cx, cz));
+      };
+
+      const centerDx = (cols - 1) / 2 - tx;
+      const centerDz = (rows - 1) / 2 - tz;
+      const centerLen = Math.hypot(centerDx, centerDz) || 1;
+
+      const dirs: Array<[number, number]> = [
+        [0, 1],
+        [0, -1],
+        [1, 0],
+        [-1, 0],
+      ];
+
+      let bestRot = preferredRotY ?? Math.PI;
+      let bestScore = -Infinity;
+
+      for (const [dx, dz] of dirs) {
+        const behindBlocked = isCellSolidOrEdge(Math.round(tx - dx), Math.round(tz - dz));
+        const frontBlocked = isCellSolidOrEdge(Math.round(tx + dx), Math.round(tz + dz));
+        const towardCenter = (dx * centerDx + dz * centerDz) / centerLen;
+
+        let score = 0;
+        if (behindBlocked) score += 4;
+        if (!frontBlocked) score += 3;
+        score += towardCenter * 1.5;
+
+        const dirRot = Math.atan2(dx, dz);
+        if (typeof preferredRotY === 'number') {
+          const align = Math.cos(dirRot - preferredRotY);
+          score += align * 1.2;
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestRot = dirRot;
+        }
+      }
+
+      return bestRot;
+    },
+    []
+  );
+
   const handleExecutePortalTeleport = useCallback(
     (portal: MapAnnotation, miniId: string) => {
       setActivePortalPrompt(null);
       if (!portal.targetMap) return;
+      audioSynth.playPortalTeleport();
+      const scenes = roomStateRef.current.scenes || effectiveScenes;
+      const movingMini = roomStateRef.current.miniatures[miniId];
+
+      // Portal dinâmico: volta exatamente para a porta/casa de onde este personagem entrou, de costas para a porta
+      if (portal.targetMap === '__RETURN__') {
+        const stack = portalReturnStackRef.current[miniId] || [];
+        const lastOrigin = stack.pop();
+        if (lastOrigin && scenes[lastOrigin.sceneId]) {
+          const arrivalRot = computePortalArrivalRotation(
+            scenes[lastOrigin.sceneId],
+            lastOrigin.x,
+            lastOrigin.z,
+            miniId,
+            lastOrigin.entryRotY + Math.PI
+          );
+          handleMoveMiniToScene(miniId, lastOrigin.sceneId, lastOrigin.x, lastOrigin.z, arrivalRot);
+          return;
+        }
+        // Fallback caso o personagem não tenha histórico de entrada: volta para a primeira outra cena
+        const fallbackScene = Object.values(scenes).find((s) => s.id !== viewSceneIdRef.current);
+        if (fallbackScene) {
+          const fx = typeof portal.targetX === 'number' ? portal.targetX : Math.floor((fallbackScene.cols || 16) / 2);
+          const fz = typeof portal.targetZ === 'number' ? portal.targetZ : Math.floor((fallbackScene.rows || 16) / 2);
+          const arrivalRot = computePortalArrivalRotation(fallbackScene, fx, fz, miniId);
+          handleMoveMiniToScene(miniId, fallbackScene.id, fx, fz, arrivalRot);
+        } else {
+          showError('Este personagem ainda não entrou por nenhuma porta para voltar.');
+        }
+        return;
+      }
+
+      // Salva a porta de origem deste personagem na pilha de retorno antes de teletransportar
+      const currentSceneId = viewSceneIdRef.current;
+      const currentSceneName = scenes[currentSceneId]?.name || 'Mapa Anterior';
+      if (!portalReturnStackRef.current[miniId]) {
+        portalReturnStackRef.current[miniId] = [];
+      }
+      const stack = portalReturnStackRef.current[miniId];
+      const top = stack[stack.length - 1];
+      if (!top || top.sceneId !== currentSceneId || top.x !== portal.x || top.z !== portal.z) {
+        stack.push({
+          sceneId: currentSceneId,
+          x: portal.x,
+          z: portal.z,
+          sceneName: currentSceneName,
+          entryRotY: movingMini?.rotationY ?? 0,
+        });
+        if (stack.length > 8) stack.shift();
+      }
+
       const targetX = typeof portal.targetX === 'number' ? portal.targetX : 8;
       const targetZ = typeof portal.targetZ === 'number' ? portal.targetZ : 8;
 
-      const scenes = roomStateRef.current.scenes || effectiveScenes;
       if (scenes[portal.targetMap]) {
-        handleMoveMiniToScene(miniId, portal.targetMap, targetX, targetZ);
+        const arrivalRot = computePortalArrivalRotation(
+          scenes[portal.targetMap],
+          targetX,
+          targetZ,
+          miniId
+        );
+        handleMoveMiniToScene(miniId, portal.targetMap, targetX, targetZ, arrivalRot);
         return;
       }
 
@@ -3112,24 +3319,113 @@ export default function App() {
       };
 
       handleCreateScene(newScene);
-      handleMoveMiniToScene(miniId, newSceneId, targetX, targetZ);
+      const arrivalRot = computePortalArrivalRotation(newScene, targetX, targetZ, miniId);
+      handleMoveMiniToScene(miniId, newSceneId, targetX, targetZ, arrivalRot);
     },
-    [effectiveScenes, handleCreateScene, handleMoveMiniToScene]
+    [computePortalArrivalRotation, effectiveScenes, handleCreateScene, handleMoveMiniToScene, showError]
+  );
+
+  const handleStartPickPortalDestination = useCallback(
+    (targetSceneId: string, annotationId: string | null, portalLabel: string) => {
+      const scenes = roomStateRef.current.scenes || effectiveScenes;
+      if (!scenes[targetSceneId]) return;
+      setPortalPickState({
+        sourceSceneId: viewSceneIdRef.current,
+        annotationId,
+        targetSceneId,
+        portalLabel: portalLabel || 'Portal',
+      });
+      setViewSceneId(targetSceneId);
+    },
+    [effectiveScenes]
+  );
+
+  const handleConfirmPickPortalDestination = useCallback(
+    (x: number, z: number) => {
+      if (!portalPickState) return;
+      const { sourceSceneId, annotationId } = portalPickState;
+      if (annotationId) {
+        const patch = { targetX: x, targetZ: z };
+        setRoomState((prev) => {
+          const nextScenes = { ...(prev.scenes || effectiveScenes) };
+          if (nextScenes[sourceSceneId]?.annotations?.[annotationId]) {
+            nextScenes[sourceSceneId] = {
+              ...nextScenes[sourceSceneId],
+              annotations: {
+                ...nextScenes[sourceSceneId].annotations,
+                [annotationId]: {
+                  ...nextScenes[sourceSceneId].annotations[annotationId],
+                  ...patch,
+                },
+              },
+            };
+          }
+          return {
+            ...prev,
+            scenes: nextScenes,
+            annotations:
+              prev.annotations?.[annotationId]
+                ? { ...prev.annotations, [annotationId]: { ...prev.annotations[annotationId], ...patch } }
+                : prev.annotations,
+          };
+        });
+        sendWs({
+          type: 'annotation:update',
+          payload: { id: annotationId, patch, sceneId: sourceSceneId },
+        });
+      } else {
+        setAnnotationBrush((prev) => ({ ...prev, targetX: x, targetZ: z }));
+      }
+      setViewSceneId(sourceSceneId);
+      setPortalPickState(null);
+    },
+    [portalPickState, effectiveScenes, sendWs]
   );
 
   const handleTriggerPortal = useCallback(
     (portal: MapAnnotation, miniId: string) => {
       const mini = roomStateRef.current.miniatures[miniId];
       if (!mini) return;
-      audioSynth.playPortalTeleport();
+      let displayPortal = portal;
+      if (portal.targetMap === '__RETURN__') {
+        const stack = portalReturnStackRef.current[miniId] || [];
+        const lastOrigin = stack[stack.length - 1];
+        if (lastOrigin) {
+          displayPortal = {
+            ...portal,
+            targetMapName: `${lastOrigin.sceneName} (${lastOrigin.x}, ${lastOrigin.z})`,
+          };
+        }
+      }
       setActivePortalPrompt({
-        portal,
+        portal: displayPortal,
         miniId,
         miniName: mini.name,
       });
     },
     []
   );
+
+  // Atalho de teclado: pressionar Enter quando estiver sobre um portal para entrar sem modal travando a tela
+  useEffect(() => {
+    if (!activePortalPrompt) return;
+    const onPortalKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter') return;
+      const el = document.activeElement;
+      if (
+        el instanceof HTMLInputElement ||
+        el instanceof HTMLTextAreaElement ||
+        el instanceof HTMLSelectElement ||
+        (el instanceof HTMLElement && el.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      handleExecutePortalTeleport(activePortalPrompt.portal, activePortalPrompt.miniId);
+    };
+    window.addEventListener('keydown', onPortalKeyDown);
+    return () => window.removeEventListener('keydown', onPortalKeyDown);
+  }, [activePortalPrompt, handleExecutePortalTeleport]);
 
   const handleClearCharacters = useCallback(() => {
     const curr = roomStateRef.current;
@@ -3555,6 +3851,8 @@ export default function App() {
         followCameraMode={playerPhotoMode ? 'none' : followCameraMode}
         playerPhotoMode={playerPhotoMode}
         photoCommand={photoCommand}
+        portalPickMode={Boolean(portalPickState)}
+        onPickPortalCell={handleConfirmPickPortalDestination}
         attackEffect={attackEffect}
         onTriggerAttack={handleTriggerAttack}
         cameraCommand={cameraCommand}
@@ -3794,6 +4092,7 @@ export default function App() {
           onMoveMini={handleMoveMini}
           onDeleteMini={handleDeleteMini}
           onUpdateAnnotation={handleUpdateAnnotation}
+          onDuplicateAnnotation={handleDuplicateAnnotation}
           onDeleteAnnotation={handleDeleteAnnotation}
           onChangePreset={handleChangePreset}
           onResizeBoard={handleResizeBoard}
@@ -3864,6 +4163,14 @@ export default function App() {
             }
           }}
           onCancelPortalTeleport={() => setActivePortalPrompt(null)}
+          portalPickState={portalPickState}
+          onStartPickPortalDestination={handleStartPickPortalDestination}
+          onCancelPickPortalDestination={() => {
+            if (portalPickState) {
+              setViewSceneId(portalPickState.sourceSceneId);
+              setPortalPickState(null);
+            }
+          }}
           scenes={effectiveScenes}
           activeSceneId={viewSceneId}
           onSelectScene={handleSelectScene}

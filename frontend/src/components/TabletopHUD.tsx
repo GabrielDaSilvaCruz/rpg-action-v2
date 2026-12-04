@@ -181,6 +181,7 @@ interface TabletopHUDProps {
   onMoveMini: (id: string, x: number, z: number, rotationY?: number) => void;
   onDeleteMini: (id: string) => void;
   onUpdateAnnotation: (id: string, patch: Partial<MapAnnotation>) => void;
+  onDuplicateAnnotation?: (annotation: MapAnnotation) => void;
   onDeleteAnnotation: (id: string) => void;
   onChangePreset: (preset: MapPresetId) => void;
   onResizeBoard: (cols: number, rows: number) => void;
@@ -231,6 +232,18 @@ interface TabletopHUDProps {
   } | null;
   onConfirmPortalTeleport?: () => void;
   onCancelPortalTeleport?: () => void;
+  portalPickState?: {
+    sourceSceneId: string;
+    annotationId: string | null;
+    targetSceneId: string;
+    portalLabel: string;
+  } | null;
+  onStartPickPortalDestination?: (
+    targetSceneId: string,
+    annotationId: string | null,
+    portalLabel: string
+  ) => void;
+  onCancelPickPortalDestination?: () => void;
   scenes?: Record<string, RoomScene>;
   activeSceneId?: string;
   onSelectScene?: (sceneId: string) => void;
@@ -442,6 +455,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   onMoveMini,
   onDeleteMini,
   onUpdateAnnotation,
+  onDuplicateAnnotation,
   onDeleteAnnotation,
   onChangePreset,
   onResizeBoard,
@@ -483,6 +497,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   activePortalPrompt,
   onConfirmPortalTeleport,
   onCancelPortalTeleport,
+  portalPickState = null,
+  onStartPickPortalDestination,
+  onCancelPickPortalDestination,
   scenes,
   activeSceneId,
   onSelectScene,
@@ -3834,14 +3851,27 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         </button>
 
                         {selectedAnnotation && (
-                          <button
-                            type="button"
-                            onClick={() => onDeleteAnnotation(selectedAnnotation.id)}
-                            title="Remover marcador selecionado"
-                            className="p-1.5 text-rose-400 hover:text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-lg cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <>
+                            {onDuplicateAnnotation && (
+                              <button
+                                type="button"
+                                onClick={() => onDuplicateAnnotation(selectedAnnotation)}
+                                title="Duplicar marcador / área de transferência (ou use Ctrl+C / Ctrl+V)"
+                                className="flex items-center gap-1 px-2.5 py-1 text-xs text-cyan-200 hover:text-white bg-cyan-950/50 border border-cyan-500/40 rounded-lg cursor-pointer"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>Duplicar</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onDeleteAnnotation(selectedAnnotation.id)}
+                              title="Remover marcador selecionado"
+                              className="p-1.5 text-rose-400 hover:text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-lg cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
                         )}
                       </div>
 
@@ -3862,6 +3892,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             }}
                             className="px-2.5 py-1 bg-[#16202e] border border-cyan-500/50 rounded-lg text-cyan-200 focus:outline-none"
                           >
+                            <optgroup label="── Retorno Dinâmico (Reaproveitar Interior) ──">
+                              <option value="__RETURN__">↩️ Voltar para a porta de origem</option>
+                            </optgroup>
                             {scenes && Object.keys(scenes).length > 0 && (
                               <optgroup label="── Mapas Ativos na Mesa ──">
                                 {Object.values(scenes).map((sc) => (
@@ -3888,22 +3921,75 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             )}
                           </select>
 
-                          <div className="flex items-center gap-1.5 bg-[#16202e] border border-stone-700 rounded-lg px-2 py-1">
-                            <span className="text-stone-400">Chegada X:</span>
-                            <input
-                              type="number"
-                              value={activeTarget.targetX ?? 0}
-                              onChange={(e) => patchActive({ targetX: parseInt(e.target.value) || 0 })}
-                              className="w-12 bg-transparent text-cyan-300 text-center focus:outline-none"
-                            />
-                            <span className="text-stone-400">Z:</span>
-                            <input
-                              type="number"
-                              value={activeTarget.targetZ ?? 0}
-                              onChange={(e) => patchActive({ targetZ: parseInt(e.target.value) || 0 })}
-                              className="w-12 bg-transparent text-cyan-300 text-center focus:outline-none"
-                            />
-                          </div>
+                          {activeTarget.targetMap === '__RETURN__' ? (
+                            <span className="text-[11px] text-emerald-300 font-medium">
+                              ✓ Sai automaticamente na mesma porta/casa por onde cada personagem entrou!
+                            </span>
+                          ) : (
+                            <>
+                              {activeTarget.targetMap && scenes?.[activeTarget.targetMap] && (() => {
+                                const targetScene = scenes[activeTarget.targetMap!];
+                                const targetAnns = Object.values(targetScene.annotations || {});
+                                return (
+                                  <>
+                                    {targetAnns.length > 0 && (
+                                      <select
+                                        value=""
+                                        onChange={(e) => {
+                                          const ann = targetScene.annotations?.[e.target.value];
+                                          if (ann) {
+                                            patchActive({ targetX: ann.x, targetZ: ann.z });
+                                          }
+                                        }}
+                                        className="px-2 py-1 bg-[#16202e] border border-emerald-500/50 rounded-lg text-emerald-200 focus:outline-none"
+                                        title="Escolher um portal ou marcador já existente no mapa destino como ponto de chegada"
+                                      >
+                                        <option value="">📍 Chegar em marcador do destino...</option>
+                                        {targetAnns.map((ann) => (
+                                          <option key={ann.id} value={ann.id}>
+                                            {ann.kind === 'portal' ? '🚪' : '📌'} {ann.label || ann.kind} ({ann.x}, {ann.z})
+                                          </option>
+                                        ))}
+                                      </select>
+                                    )}
+                                    {onStartPickPortalDestination && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onStartPickPortalDestination(
+                                            targetScene.id,
+                                            selectedAnnotation ? selectedAnnotation.id : null,
+                                            activeTarget.label || 'Portal'
+                                          )
+                                        }
+                                        className="px-2.5 py-1 bg-cyan-600 hover:bg-cyan-500 text-stone-950 font-semibold rounded-lg cursor-pointer transition-colors"
+                                        title="Ir para o mapa destino e clicar direto na casa onde o personagem deve aparecer"
+                                      >
+                                        🎯 Marcar chegada no mapa
+                                      </button>
+                                    )}
+                                  </>
+                                );
+                              })()}
+
+                              <div className="flex items-center gap-1.5 bg-[#16202e] border border-stone-700 rounded-lg px-2 py-1">
+                                <span className="text-stone-400">Chegada X:</span>
+                                <input
+                                  type="number"
+                                  value={activeTarget.targetX ?? 0}
+                                  onChange={(e) => patchActive({ targetX: parseInt(e.target.value) || 0 })}
+                                  className="w-12 bg-transparent text-cyan-300 text-center focus:outline-none"
+                                />
+                                <span className="text-stone-400">Z:</span>
+                                <input
+                                  type="number"
+                                  value={activeTarget.targetZ ?? 0}
+                                  onChange={(e) => patchActive({ targetZ: parseInt(e.target.value) || 0 })}
+                                  className="w-12 bg-transparent text-cyan-300 text-center focus:outline-none"
+                                />
+                              </div>
+                            </>
+                          )}
 
                           <span className="text-[11px] text-cyan-300/80">
                             Sempre pede confirmação ao jogador antes de trocar de mapa.
@@ -4655,47 +4741,56 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       </div>
     </div>
 
-      {/* 🌀 Modal de Confirmação de Área de Transferência / Portal */}
+      {/* 🎯 Banner de marcação visual da chegada do portal no mapa destino */}
+      {portalPickState && (
+        <div className="pointer-events-auto fixed top-16 left-1/2 -translate-x-1/2 z-[90] flex items-center gap-3 px-4 py-2.5 rounded-2xl bg-[#0e1726]/95 border-2 border-cyan-400 shadow-2xl text-xs text-cyan-100">
+          <span className="font-semibold">
+            🎯 Clique na casa do mapa onde o portal &ldquo;{portalPickState.portalLabel}&rdquo; deve chegar
+          </span>
+          {onCancelPickPortalDestination && (
+            <button
+              type="button"
+              onClick={onCancelPickPortalDestination}
+              className="px-2.5 py-1 rounded-lg bg-stone-800 hover:bg-stone-700 text-stone-200 font-semibold cursor-pointer"
+            >
+              Cancelar
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 🌀 Aviso flutuante discreto de Portal (sem bloquear a tela — pressione Enter para entrar) */}
       {activePortalPrompt && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md p-6 bg-[#10141d] border border-cyan-500/60 rounded-2xl shadow-2xl text-center space-y-4 animate-in fade-in zoom-in-95 duration-200">
-            <div className="w-14 h-14 mx-auto rounded-full bg-cyan-950/80 border border-cyan-400 flex items-center justify-center text-cyan-300 shadow-[0_0_20px_rgba(6,182,212,0.4)]">
-              <DoorOpen className="w-7 h-7 animate-pulse" />
-            </div>
-            <div>
-              <h3 className="text-lg font-bold text-cyan-200">Área de Transferência / Portal</h3>
-              <p className="text-sm text-stone-300 mt-1">
-                <span className="font-semibold text-white">{activePortalPrompt.miniName}</span> pisou no portal{' '}
-                <span className="font-semibold text-cyan-300">"{activePortalPrompt.portal.label || 'Portal'}"</span>!
-              </p>
-              <div className="mt-3 p-3 bg-[#182030] rounded-xl border border-cyan-900/60 text-xs text-stone-300">
-                <span>Destino: </span>
-                <span className="font-semibold text-cyan-300">
-                  {activePortalPrompt.portal.targetMapName || activePortalPrompt.portal.targetMap || 'Cenário de Destino'}
-                </span>
-                <span className="text-stone-400 ml-2">
-                  (Chegada em X: {activePortalPrompt.portal.targetX ?? 0}, Z: {activePortalPrompt.portal.targetZ ?? 0})
-                </span>
-              </div>
-            </div>
-            <div className="flex items-center justify-center gap-3 pt-2">
-              <button
-                type="button"
-                onClick={onCancelPortalTeleport}
-                className="px-4 py-2 bg-stone-800 hover:bg-stone-700 text-stone-300 text-xs font-semibold rounded-xl cursor-pointer transition-colors"
-              >
-                Ficar Aqui
-              </button>
-              <button
-                type="button"
-                onClick={onConfirmPortalTeleport}
-                className="px-5 py-2 bg-cyan-600 hover:bg-cyan-500 text-stone-950 text-xs font-bold rounded-xl shadow-lg shadow-cyan-600/30 cursor-pointer transition-colors flex items-center gap-1.5"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>Entrar no Portal</span>
-              </button>
-            </div>
+        <div className="pointer-events-auto fixed top-20 left-1/2 -translate-x-1/2 z-[90] flex items-center gap-2.5 px-4 py-2 bg-[#0e1522]/95 border border-cyan-400/70 rounded-2xl shadow-[0_8px_30px_rgba(6,182,212,0.28)] backdrop-blur-md text-xs text-stone-100">
+          <DoorOpen className="w-4 h-4 text-cyan-300 shrink-0 animate-pulse" />
+          <div className="flex items-center gap-1.5 whitespace-nowrap">
+            <span>Pressione</span>
+            <kbd className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/70 text-cyan-200 font-mono font-bold text-[11px]">
+              Enter
+            </kbd>
+            <span>para entrar em</span>
+            <span className="font-bold text-cyan-200 max-w-[200px] truncate">
+              {activePortalPrompt.portal.targetMapName ||
+                activePortalPrompt.portal.label ||
+                activePortalPrompt.portal.targetMap ||
+                'Portal'}
+            </span>
           </div>
+          <button
+            type="button"
+            onClick={onConfirmPortalTeleport}
+            className="px-3 py-1 bg-cyan-500 hover:bg-cyan-400 text-stone-950 font-bold rounded-lg cursor-pointer transition-colors"
+          >
+            Entrar
+          </button>
+          <button
+            type="button"
+            onClick={onCancelPortalTeleport}
+            title="Fechar aviso"
+            className="p-1 text-stone-400 hover:text-white rounded-lg cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 

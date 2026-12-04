@@ -120,6 +120,8 @@ interface TabletopViewportProps {
   followCameraMode?: FollowCameraMode;
   playerPhotoMode?: boolean;
   photoCommand?: { seq: number } | null;
+  portalPickMode?: boolean;
+  onPickPortalCell?: (x: number, z: number) => void;
   attackEffect?: AttackEffectEvent | null;
   onTriggerAttack?: (attackerId: string, target: { targetId?: string; x: number; z: number }) => void;
   cameraCommand: { preset: CameraPreset; seq: number } | null;
@@ -412,6 +414,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   followCameraMode = 'none',
   playerPhotoMode = false,
   photoCommand = null,
+  portalPickMode = false,
+  onPickPortalCell,
   attackEffect = null,
   onTriggerAttack,
   cameraCommand,
@@ -454,6 +458,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     selectedAnnotationId,
     followCameraMode,
     playerPhotoMode,
+    portalPickMode,
+    onPickPortalCell,
     onTriggerAttack,
     onSelectMini,
     onSelectMinis,
@@ -489,6 +495,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     selectedAnnotationId,
     followCameraMode,
     playerPhotoMode,
+    portalPickMode,
+    onPickPortalCell,
     onTriggerAttack,
     onSelectMini,
     onSelectMinis,
@@ -3435,6 +3443,17 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (propsRef.current.toolMode === 'sculpt' && propsRef.current.role === 'gm') return;
       if (propsRef.current.toolMode === 'measure') return;
 
+      // Modo de seleção visual da casa de chegada de um portal no mapa destino
+      if (propsRef.current.portalPickMode && propsRef.current.onPickPortalCell) {
+        updateMouseFromEvent(e);
+        const pickedCell = raycastGridCell(true);
+        if (pickedCell) {
+          propsRef.current.onPickPortalCell(pickedCell.x, pickedCell.z);
+          audioSynth.playPortalTeleport();
+        }
+        return;
+      }
+
       updateMouseFromEvent(e);
       _raycaster.setFromCamera(_mouse, camera);
 
@@ -4571,7 +4590,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           distToCam <= tileCullDist && _cullFrustum.intersectsSphere(_cullSphere);
         a.group.visible = annVisible;
         if (annVisible && a.crystalMesh) {
-          a.crystalMesh.position.y = 0.82 + Math.sin(elapsed * 2.4 + annIdx) * 0.065;
+          const baseY = typeof a.crystalMesh.userData.baseY === 'number' ? a.crystalMesh.userData.baseY : 0.82;
+          a.crystalMesh.position.y = baseY + Math.sin(elapsed * 2.4 + annIdx) * 0.065;
           a.crystalMesh.rotation.y = elapsed * 1.1 + annIdx;
         }
       });

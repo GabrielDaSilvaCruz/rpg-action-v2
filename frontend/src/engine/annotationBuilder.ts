@@ -220,11 +220,11 @@ export function createAnnotationVisual(
     group.add(beam, leftB, rightB);
     labelY = 0.72;
   } else if (ann.kind === 'portal') {
-    // Portal / Área de Transferência 3D
-    const portalRadius = Math.max(0.48, (ann.radius || 1) * 0.48) * TILE_SIZE;
+    // Portal / Área de Transferência 3D escalonado proporcionalmente ao raio
+    const portalRadius = Math.max(0.5, ann.radius || 1) * TILE_SIZE;
 
     // Anel externo com brilho e runas
-    const ringGeo = new THREE.RingGeometry(portalRadius * 0.76, portalRadius, 32);
+    const ringGeo = new THREE.RingGeometry(portalRadius * 0.78, portalRadius, 36);
     ringGeo.rotateX(-Math.PI / 2);
     const portalEdgeMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(ann.color || '#38bdf8'),
@@ -239,7 +239,7 @@ export function createAnnotationVisual(
     group.add(ringMesh);
 
     // Disco interno do vórtice do portal
-    const vortexGeo = new THREE.CircleGeometry(portalRadius * 0.75, 32);
+    const vortexGeo = new THREE.CircleGeometry(portalRadius * 0.77, 36);
     vortexGeo.rotateX(-Math.PI / 2);
     const vortexMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(ann.color || '#0284c7'),
@@ -253,9 +253,10 @@ export function createAnnotationVisual(
     vortex.position.y = 0.035;
     group.add(vortex);
 
-    // Arco vertical translúcido simbolizando o portal / porta
-    const arcRadius = portalRadius * 0.7;
-    const arcGeo = new THREE.TorusGeometry(arcRadius, 0.035, 12, 24, Math.PI);
+    // Arco vertical translúcido escalonado junto com o portal
+    const arcRadius = portalRadius * 0.78;
+    const arcTube = Math.max(0.035, portalRadius * 0.055);
+    const arcGeo = new THREE.TorusGeometry(arcRadius, arcTube, 12, 28, Math.PI);
     const arcMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(ann.color || '#38bdf8'),
       emissive: new THREE.Color(ann.color || '#38bdf8'),
@@ -267,9 +268,10 @@ export function createAnnotationVisual(
     arcMesh.position.y = 0.04;
     group.add(arcMesh);
 
-    // Gema / Cristal arcano flutuante no topo do portal
+    // Gema / Cristal arcano flutuante proporcional no topo do arco
+    const crystalRadius = Math.max(0.16, Math.min(0.45, portalRadius * 0.18));
     crystalMesh = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.18, 0),
+      new THREE.OctahedronGeometry(crystalRadius, 0),
       new THREE.MeshStandardMaterial({
         color: new THREE.Color(ann.color || '#38bdf8'),
         emissive: new THREE.Color(ann.color || '#38bdf8'),
@@ -278,10 +280,12 @@ export function createAnnotationVisual(
         metalness: 0.4,
       })
     );
-    crystalMesh.position.y = arcRadius + 0.15;
+    const crystalBaseY = arcRadius + crystalRadius + 0.14;
+    crystalMesh.position.y = crystalBaseY;
+    crystalMesh.userData.baseY = crystalBaseY;
     group.add(crystalMesh);
 
-    labelY = arcRadius + 0.55;
+    labelY = crystalBaseY + crystalRadius + 0.36;
   }
 
   const portalLabel =
