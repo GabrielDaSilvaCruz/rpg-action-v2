@@ -45,6 +45,7 @@ export function NpcTalkBox({ npcName, aiEnabled, onSay, onClose }: NpcTalkBoxPro
       </div>
       <div className="flex gap-2">
         <input
+          id="npc-talk-input"
           ref={inputRef}
           value={text}
           maxLength={200}
@@ -59,6 +60,9 @@ export function NpcTalkBox({ npcName, aiEnabled, onSay, onClose }: NpcTalkBoxPro
         >
           Falar
         </button>
+      </div>
+      <div className="mt-1 px-1 text-[10px] text-amber-200/55">
+        Fale naturalmente. Exemplos: pedir para seguir, descansar, entrar no grupo ou ir embora.
       </div>
     </form>
   );

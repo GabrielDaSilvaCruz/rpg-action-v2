@@ -20,6 +20,8 @@ interface BoardContextMenuProps {
   onSelectMini: (id: string) => void;
   onOpenSheet?: (mini: MiniatureData) => void;
   onDeleteMini: (id: string) => void;
+  /** Só o mestre remove miniaturas. */
+  canDeleteMini?: boolean;
   onDeleteAnnotation: (id: string) => void;
   onClose: () => void;
 }
@@ -37,6 +39,7 @@ export const BoardContextMenu: React.FC<BoardContextMenuProps> = ({
   onSelectMini,
   onOpenSheet,
   onDeleteMini,
+  canDeleteMini = true,
   onDeleteAnnotation,
   onClose,
 }) => {
@@ -232,7 +235,7 @@ export const BoardContextMenu: React.FC<BoardContextMenuProps> = ({
         </>
       )}
 
-      {(mini || annotation) && (
+      {((mini && canDeleteMini) || (!mini && annotation)) && (
         <div className="mt-1 pt-1 border-t border-stone-800">
           <button
             type="button"

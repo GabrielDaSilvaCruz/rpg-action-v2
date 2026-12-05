@@ -25,6 +25,9 @@ export interface MiniatureData {
   recruitedByUserId?: string;
   recruitedByName?: string;
   recruitedPlayerMiniId?: string;
+  pose?: 'standing' | 'lying';
+  restingOnId?: string | null;
+  restingSlot?: number | null;
   [key: string]: unknown;
 }
 

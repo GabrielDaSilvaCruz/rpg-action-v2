@@ -21,14 +21,10 @@ export interface NpcProfile {
 
 const has = (text: string, words: string[]) => words.some((w) => text.includes(w));
 
-export function profileOf(mini: MiniatureData): NpcProfile {
-  const name = String(mini.name || '').toLowerCase();
+const identityText = (mini: MiniatureData) => {
   const sheet = (mini.sheet || {}) as Record<string, unknown>;
-  // O resumo configurado pelo Mestre também governa o comportamento. Assim,
-  // "arqueira covarde", "morto-vivo" etc. funcionam mesmo com um modelo 3D
-  // ou nome genérico.
-  const text = [
-    name,
+  return [
+    mini.name,
     mini.assetId,
     mini.assetName,
     mini.aiDescription,
@@ -38,6 +34,40 @@ export function profileOf(mini: MiniatureData): NpcProfile {
   ]
     .map((value) => String(value || '').toLowerCase())
     .join(' ');
+};
+
+export interface NpcSocialProfile {
+  feminine: boolean;
+  jealous: boolean;
+  traits: string[];
+}
+
+/** Personalidade social deduzida do resumo, ficha, nome e modelo. */
+export function socialProfileOf(mini: MiniatureData): NpcSocialProfile {
+  const text = identityText(mini);
+  const feminine = has(text, [
+    'female', 'feminina', 'mulher', 'elfa', 'bruxa', 'rainha', 'duquesa', 'princesa',
+    'dama', 'garota', 'moça', 'moca', 'baronesa', 'condessa', 'countess', 'feiticeira',
+  ]);
+  const explicitlyJealous = has(text, ['ciument', 'possessiv']);
+  const notJealous = has(text, ['sem ciúme', 'sem ciume', 'não sente ciúme', 'nao sente ciume', 'desapegad']);
+  const traits: string[] = [];
+  if (feminine) traits.push('feminina');
+  if (explicitlyJealous || (feminine && !notJealous)) traits.push('ciumenta quando recebe interesse romântico');
+  if (has(text, ['romântic', 'romantic', 'sedutor', 'sedutora', 'apaixonad'])) traits.push('romântica');
+  if (has(text, ['tímid', 'timid', 'reservad', 'quieta', 'quieto'])) traits.push('tímida e reservada');
+  if (has(text, ['leal', 'protetor', 'protetora', 'guarda-costas'])) traits.push('leal e protetora');
+  if (has(text, ['curios', 'fofoqueir', 'investigador'])) traits.push('curiosa');
+  if (has(text, ['agressiv', 'hostil', 'cruel', 'impaciente'])) traits.push('agressiva');
+  if (has(text, ['gentil', 'amigável', 'amigavel', 'pacifista', 'calma', 'calmo'])) traits.push('gentil');
+  return { feminine, jealous: explicitlyJealous || (feminine && !notJealous), traits };
+}
+
+export function profileOf(mini: MiniatureData): NpcProfile {
+  // O resumo configurado pelo Mestre também governa o comportamento. Assim,
+  // "arqueira covarde", "morto-vivo" etc. funcionam mesmo com um modelo 3D
+  // ou nome genérico.
+  const text = identityText(mini);
   const cowardly = has(text, ['goblin', 'kobold', 'gnoll', 'rato', 'rat ']);
   const undead = has(text, [
     'esquelet', 'skeleton', 'zumbi', 'zombie', 'morto', 'undead', 'draugr', 'lich', 'cursed', 'fantasma', 'ghost',
@@ -68,7 +98,18 @@ export type SpeechSituation =
   | 'greet'
   | 'growl'
   | 'chatter'
-  | 'trip';
+  | 'trip'
+  | 'missing'
+  | 'reunion'
+  | 'command'
+  | 'report'
+  | 'obey'
+  | 'arrest'
+  | 'arrested'
+  | 'halt'
+  | 'jailed'
+  | 'inspect'
+  | 'cleared';
 
 type Lines = Partial<Record<SpeechSituation, string[]>>;
 
@@ -92,6 +133,17 @@ const DEFAULT: Lines = {
     'Ontem ouvi barulhos lá embaixo...',
   ],
   trip: ['Vou dar uma volta...', 'Já volto.', 'Hora de patrulhar.'],
+  missing: ['Faz tempo que não vejo... vou procurar.', 'Onde será que foi parar?', 'Sinto falta de alguém por aqui.'],
+  reunion: ['Aí está você! Estava te procurando.', 'Finalmente te encontrei!', 'Que bom te ver de novo!'],
+  command: ['Guardas! Revistem cada canto! Há um intruso por aqui!', 'Espalhem-se e procurem em todo lugar!', 'Ninguém descansa até acharmos o ladrão!'],
+  report: ['Nada por aqui, chefe.', 'Revistei tudo, nenhum sinal dele.', 'Meu setor está limpo, senhor.'],
+  obey: ['Sim, senhor!', 'Às ordens, chefe!', 'Agora mesmo!'],
+  arrest: ['Você está preso!', 'Parado! Em nome da lei, está preso!', 'Mãos para cima! Vem com a gente.'],
+  arrested: ['Me soltem! Sou inocente!', 'Tá bom, tá bom... eu vou.', 'Vocês vão se arrepender disso!'],
+  halt: ['Parado!', 'Não se mexa!', 'Nem pense em fugir!'],
+  jailed: ['Preso entregue na cela, chefe.', 'Está trancado, senhor.', 'Ele não sai daqui tão cedo.'],
+  inspect: ['Você aí! Parado. Revista da guarda.', 'Alto lá! Quem é você e o que faz aqui?', 'Parado! Estamos procurando um ladrão.'],
+  cleared: ['Pode seguir.', 'Está limpo. Circulando!', 'Tudo certo, pode ir.'],
 };
 
 const GOBLIN: Lines = {
@@ -106,6 +158,15 @@ const GOBLIN: Lines = {
   growl: ['Hehehe...', 'Brilhante? Tem brilhante?', 'Intruso!'],
   greet: ['Hehe... que quer?', 'Tem brilhante pra trocar?', 'Não roubei nada! Juro!'],
   chatter: ['Hehe, roubei um queijo.', 'Brilhante é bom.', 'Chefe é chato.', 'Hehehe...'],
+  missing: ['Cadê? Cadê? Vou achar!', 'Sumiu... hehe, vou caçar!'],
+  reunion: ['Achei! Hehe!', 'Hehehe, voltou!'],
+  command: ['Irmãos! Procurem! Procurem tudo!', 'Cheirem cada buraco! Rápido!'],
+  report: ['Nada, chefe... nada mesmo.', 'Hehe... não achei.'],
+  obey: ['Sim chefe! Sim!', 'Hehe, vai!'],
+  arrest: ['Pegamos! Hehe!', 'Amarra! Amarra!'],
+  arrested: ['Solta! Solta goblin!', 'Não roubei! Juro!'],
+  halt: ['Para! Para!', 'Hehe, não foge!'],
+  jailed: ['Trancado, chefe! Hehe!'],
 };
 
 const UNDEAD: Lines = {
@@ -119,6 +180,15 @@ const UNDEAD: Lines = {
   growl: ['...vivos...', 'Hrrrr...', '...sangue quente...'],
   greet: ['...você... respira...', 'Hrrr... saia...'],
   chatter: ['...frio...', '...silêncio...', 'Hrrr...'],
+  missing: ['...onde... está...', '...falta... alguém...'],
+  reunion: ['...você... voltou...', '...achei...'],
+  command: ['...levantem... procurem... o vivo...', '...encontrem... o intruso...'],
+  report: ['...nada... mestre...', '...vazio...'],
+  obey: ['...sim... mestre...'],
+  arrest: ['...você... vem... conosco...'],
+  arrested: ['...hrrr... solte...'],
+  halt: ['...parado...'],
+  jailed: ['...preso... na cripta...'],
 };
 
 export function pickLine(mini: MiniatureData, situation: SpeechSituation): string | undefined {

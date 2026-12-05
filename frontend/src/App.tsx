@@ -1812,6 +1812,9 @@ export default function App() {
         z,
         rotationY: typeof rotationY === 'number' ? rotationY : existing.rotationY,
         sceneId: miniSceneId,
+        ...(existing.pose === 'lying'
+          ? { pose: 'standing' as const, restingOnId: null, restingSlot: null }
+          : {}),
       };
 
       if (
@@ -1841,6 +1844,12 @@ export default function App() {
         };
       });
       sendWs({ type: 'mini:move', payload: { id, x, z, rotationY, sceneId: miniSceneId } });
+      if (existing.pose === 'lying') {
+        sendWs({
+          type: 'mini:update',
+          payload: { id, patch: { pose: 'standing', restingOnId: null, restingSlot: null } },
+        });
+      }
 
       // Verificação de Portal / Área de Transferência ao pisar dentro do raio do portal
       const targetSceneAnns =
@@ -1979,6 +1988,8 @@ export default function App() {
 
   const handleDeleteMini = useCallback(
     (id: string) => {
+      // Só o mestre remove miniaturas; jogador não apaga nem o próprio personagem.
+      if (role !== 'gm') return;
       const existing = roomStateRef.current.miniatures[id];
       if (role === 'gm' && existing) {
         recordHistory({
@@ -3656,6 +3667,125 @@ export default function App() {
     return () => window.removeEventListener('keydown', onPortalKeyDown);
   }, [activePortalPrompt, handleExecutePortalTeleport]);
 
+  // No modo Interagir, Enter inicia a conversa com o NPC mais próximo. Usa
+  // captura para ter prioridade sobre o Enter de pegar/soltar miniaturas no
+  // viewport. Se houver portal ativo, o portal continua tendo prioridade.
+  useEffect(() => {
+    if (inLobby || role !== 'player' || toolMode !== 'interact') return;
+    const onTalkKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || e.repeat || activePortalPrompt) return;
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLInputElement ||
+        active instanceof HTMLTextAreaElement ||
+        active instanceof HTMLSelectElement ||
+        (active instanceof HTMLElement && active.isContentEditable)
+      ) {
+        return;
+      }
+
+      // No modo Interagir, Enter fica reservado para conversa (não pega ou
+      // solta miniaturas por acidente quando não há NPC próximo).
+      e.preventDefault();
+      e.stopImmediatePropagation();
+
+      if (npcTalk) {
+        document.getElementById('npc-talk-input')?.focus();
+        return;
+      }
+
+      const state = roomStateRef.current;
+      const sceneId = viewSceneIdRef.current;
+      const humanMinis = Object.fromEntries(
+        Object.entries(state.miniatures || {}).filter(([, mini]) => !mini.aiControlled)
+      );
+      const playerMini = findPlayerControlledMini(humanMinis);
+      if (!playerMini || (playerMini.sceneId || 'scene-default') !== sceneId) return;
+
+      // Enter também interage com camas. Se já estiver deitado, levanta;
+      // caso contrário usa a cama reconhecida mais próxima.
+      if (playerMini.pose === 'lying') {
+        handleUpdateMini(playerMini.id, {
+          pose: 'standing',
+          restingOnId: null,
+          restingSlot: null,
+        });
+        return;
+      }
+      const nearestBed = Object.values(state.miniatures || {})
+        .filter((mini) => {
+          if (!mini.isPropOnly || (mini.sceneId || 'scene-default') !== sceneId) return false;
+          const identity = `${mini.name || ''} ${mini.assetId || ''} ${mini.assetName || ''} ${mini.aiDescription || ''}`
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase();
+          return /(^|[^a-z])(cama|bed|leito)([^a-z]|$)/.test(identity);
+        })
+        .map((bed) => ({
+          bed,
+          distance: Math.hypot(bed.x - playerMini.x, bed.z - playerMini.z),
+        }))
+        .filter(({ bed, distance }) => distance <= Math.max(3, (bed.footprint || 1) / 2 + 1.5))
+        .sort((a, b) => a.distance - b.distance)[0]?.bed;
+      if (nearestBed) {
+        const bedIdentity = `${nearestBed.name || ''} ${nearestBed.assetId || ''} ${nearestBed.assetName || ''}`
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+        const capacity = /(casal|double|queen|king)/.test(bedIdentity) ? 2 : 1;
+        const occupiedSlots = new Set(
+          Object.values(state.miniatures || {})
+            .filter(
+              (mini) =>
+                mini.id !== playerMini.id &&
+                mini.pose === 'lying' &&
+                mini.restingOnId === nearestBed.id
+            )
+            .map((mini) => Number(mini.restingSlot) || 0)
+        );
+        const slot = Array.from({ length: capacity }, (_, index) => index).find(
+          (index) => !occupiedSlots.has(index)
+        );
+        if (slot === undefined) return;
+        const sideOffset = capacity === 2 ? (slot === 0 ? -0.3 : 0.3) : 0;
+        const bedRotation = nearestBed.rotationY || 0;
+        handleUpdateMini(playerMini.id, {
+          x: nearestBed.x + Math.cos(bedRotation) * sideOffset,
+          z: nearestBed.z - Math.sin(bedRotation) * sideOffset,
+          rotationY: bedRotation,
+          pose: 'lying',
+          restingOnId: nearestBed.id,
+          restingSlot: slot,
+        });
+        return;
+      }
+
+      const nearestNpc = Object.values(state.miniatures || {})
+        .filter(
+          (mini) =>
+            mini.id !== playerMini.id &&
+            !mini.isPropOnly &&
+            (mini.sceneId || 'scene-default') === sceneId &&
+            (mini.aiControlled || mini.sheet?.isMonster || mini.ownerName === '__GM__')
+        )
+        .map((mini) => ({
+          mini,
+          distance: Math.hypot(mini.x - playerMini.x, mini.z - playerMini.z),
+        }))
+        .filter((candidate) => candidate.distance <= 4.5)
+        .sort((a, b) => a.distance - b.distance)[0]?.mini;
+      if (!nearestNpc) return;
+
+      setNpcTalk({ npcId: nearestNpc.id, playerMiniId: playerMini.id });
+      sendWs({
+        type: 'npc:interact',
+        payload: { npcId: nearestNpc.id, playerMiniId: playerMini.id },
+      });
+    };
+    window.addEventListener('keydown', onTalkKeyDown, true);
+    return () => window.removeEventListener('keydown', onTalkKeyDown, true);
+  }, [activePortalPrompt, findPlayerControlledMini, handleUpdateMini, inLobby, npcTalk, role, sendWs, toolMode]);
+
   const handleClearCharacters = useCallback(() => {
     const curr = roomStateRef.current;
     const nextMinis: Record<string, MiniatureData> = {};
@@ -4143,6 +4273,16 @@ export default function App() {
         );
       })()}
 
+      {!inLobby && role === 'player' && toolMode === 'interact' && !npcTalk && !activePortalPrompt && (
+        <div className="pointer-events-none fixed top-20 left-1/2 z-30 -translate-x-1/2 rounded-xl border border-amber-600/60 bg-[#1b1510]/90 px-3 py-1.5 text-xs text-amber-100 shadow-lg backdrop-blur">
+          Aproxime-se de um personagem ou cama e pressione{' '}
+          <kbd className="rounded border border-amber-500/60 bg-amber-900/40 px-1.5 py-0.5 font-mono font-bold">
+            Enter
+          </kbd>{' '}
+          para conversar
+        </div>
+      )}
+
       {!inLobby && role === 'gm' && (selectedMiniIds.length > 1 || copiedGroup) && (
         <div className="fixed left-1/2 top-16 z-40 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-full border border-emerald-500/70 bg-[#101620]/95 px-3 py-1.5 text-xs text-stone-100 shadow-xl">
           {selectedMiniIds.length > 1 && (
@@ -4261,6 +4401,7 @@ export default function App() {
           }}
           onOpenSheet={(m) => setSheetMiniId(m.id)}
           onDeleteMini={handleDeleteMini}
+          canDeleteMini={role === 'gm'}
           onDeleteAnnotation={handleDeleteAnnotation}
           onClose={() => setContextMenu(null)}
         />

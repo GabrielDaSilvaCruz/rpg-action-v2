@@ -165,6 +165,7 @@ interface MiniVisualEntry {
   idleGestureStyle: number;
   idleBreathOffset: number;
   talkBlend: number;
+  pose: 'standing' | 'lying';
   conversationPartnerId?: string;
   ambientFacingY?: number;
   interactionFacingY?: number;
@@ -2385,6 +2386,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       if (mini.showBase && !mini.isPropOnly && mini.format !== 'image') {
         const base = createMiniBase(mini.footprint, mini.color, mini.baseStyle || 'rune');
+        base.userData.isMiniBase = true;
         containerGroup.add(base);
       }
 
@@ -2554,6 +2556,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           existing.targetY = targetY;
           existing.targetRotY = mini.rotationY;
           existing.isCharacter = isCharacter;
+          existing.pose = mini.pose === 'lying' ? 'lying' : 'standing';
           if (moved) {
             existing.manualFacingOverride = false;
             if (existing.isCharacter) {
@@ -2603,6 +2606,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             idleGestureStyle: Math.abs(idHash) % 3,
             idleBreathOffset: (Math.abs(idHash) % 628) / 100,
             talkBlend: 0,
+            pose: mini.pose === 'lying' ? 'lying' : 'standing',
             manualFacingOverride: false,
             signature: visualSig,
             selectionRing,
@@ -4380,7 +4384,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             if (propsRef.current.role === 'gm') audioSynth.playCursorMove();
             return;
           } else if (e.key === 'Delete' || e.key === 'Backspace') {
-            if (propsRef.current.role === 'gm' || mini.ownerName === propsRef.current.userName) {
+            if (propsRef.current.role === 'gm') {
               e.preventDefault();
               propsRef.current.onDeleteMini(mini.id);
               propsRef.current.onSelectMini(null);
@@ -4917,7 +4921,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         // Personagens de jogador so giram e conversam ao clicar para interagir
         // (activeNpcInteraction abaixo).
         const availableActors = Array.from(miniEntries.entries()).filter(([id, entry]) => {
-          if (!entry.isCharacter || !isNpcActor(id)) return false;
+          if (!entry.isCharacter || entry.pose === 'lying' || !isNpcActor(id)) return false;
           const moveDistance = Math.hypot(
             entry.targetX - entry.group.position.x,
             entry.targetZ - entry.group.position.z
@@ -5079,7 +5083,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           }
 
           if (isVisible) {
-            const isWalking = dist > 0.035 || entry.walkHoldTimer > 0;
+            const isLying = entry.pose === 'lying';
+            const isWalking = !isLying && (dist > 0.035 || entry.walkHoldTimer > 0);
+            // Base e sombra pertencem à miniatura em pé; na cama pareciam
+            // uma peça solta no colchão.
+            for (const child of entry.group.children) {
+              if (child.userData.isMiniBase || child.userData.isShadow) {
+                child.visible = !isLying;
+              }
+            }
             entry.walkBlend = THREE.MathUtils.damp(entry.walkBlend, isWalking ? 1 : 0, 11, dt);
             if (entry.walkBlend > 0.005) {
               entry.walkPhase += dt * 11.5;
@@ -5090,7 +5102,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             const partner = entry.conversationPartnerId
               ? miniEntries.get(entry.conversationPartnerId)
               : undefined;
-            const isConversing = Boolean(partner) && !isWalking;
+            const isConversing = Boolean(partner) && !isWalking && !isLying;
             const TALK_TURN = 2.8;
             const pairTime =
               elapsed + (partner ? (entry.idleBreathOffset + partner.idleBreathOffset) * 1.7 : 0);
@@ -5116,11 +5128,39 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               const visual = entry.animVisual;
               const b = entry.walkBlend;
 
-              // Movimento sempre cancela o gesto ambiente imediatamente.
-              if (isWalking || b > 0.08) {
+              if (isLying) {
                 entry.idleElapsed = 0;
                 entry.idleGestureElapsed = 0;
-                visual.position.y = 0;
+                entry.talkBlend = 0;
+                visual.rotation.set(-Math.PI / 2, 0, 0);
+                let lyingOffset = visual.userData.lyingOffset as
+                  | { x: number; y: number; z: number }
+                  | undefined;
+                if (!lyingOffset) {
+                  // Mede o modelo já deitado e compensa o centro real, em vez
+                  // de presumir onde está o pivô (cada GLB usa um diferente).
+                  visual.position.set(0, 0, 0);
+                  visual.updateWorldMatrix(true, true);
+                  const lyingBox = new THREE.Box3().setFromObject(visual);
+                  const worldCenter = lyingBox.getCenter(new THREE.Vector3());
+                  const lyingSize = lyingBox.getSize(new THREE.Vector3());
+                  const localCenter = entry.group.worldToLocal(worldCenter.clone());
+                  const mattressTop = 0.48;
+                  lyingOffset = {
+                    x: -localCenter.x,
+                    y: mattressTop + lyingSize.y / 2 - localCenter.y,
+                    z: -localCenter.z,
+                  };
+                  visual.userData.lyingOffset = lyingOffset;
+                }
+                visual.position.x = THREE.MathUtils.damp(visual.position.x, lyingOffset.x, 12, dt);
+                visual.position.y = THREE.MathUtils.damp(visual.position.y, lyingOffset.y, 12, dt);
+                visual.position.z = THREE.MathUtils.damp(visual.position.z, lyingOffset.z, 12, dt);
+              // Movimento sempre cancela o gesto ambiente imediatamente.
+              } else if (isWalking || b > 0.08) {
+                entry.idleElapsed = 0;
+                entry.idleGestureElapsed = 0;
+                visual.position.set(0, 0, 0);
 
                 // Procedural stride for characters without a skeletal Walk clip.
                 if (!entry.animControl?.hasWalkClip && b > 0.003) {
@@ -5136,7 +5176,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 entry.idleGestureElapsed = 0;
 
                 // Respiracao base, sempre presente quando parado.
-                visual.position.y = 0;
+                visual.position.set(0, 0, 0);
                 visual.rotation.set(
                   Math.sin(elapsed * 1.55 + entry.idleBreathOffset) * 0.006,
                   0,

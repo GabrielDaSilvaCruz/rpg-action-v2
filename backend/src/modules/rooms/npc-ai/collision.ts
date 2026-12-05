@@ -42,6 +42,18 @@ function miniCoversCell(mini: MiniatureData, x: number, z: number): boolean {
   return x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ;
 }
 
+/**
+ * Distancia em casas (contando diagonal como 1) de uma casa ate a area que o
+ * objeto ocupa. 0 = em cima dele; 1 = encostado (inclusive na quina).
+ */
+export function cellsToMiniArea(mini: MiniatureData, x: number, z: number): number {
+  const { width, depth } = getMiniCollisionDimensions(mini);
+  const b = getMiniGridBounds(mini.x, mini.z, width, depth, mini.rotationY);
+  const dx = x < b.minX ? b.minX - x : x > b.maxX ? x - b.maxX : 0;
+  const dz = z < b.minZ ? b.minZ - z : z > b.maxZ ? z - b.maxZ : 0;
+  return Math.max(dx, dz);
+}
+
 function hasMiniCollision(mini: MiniatureData): boolean {
   return mini.collision !== false;
 }

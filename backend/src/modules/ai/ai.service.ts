@@ -9,6 +9,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { request as httpsRequest } from 'node:https';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { PrismaService } from '../../infra/database/prisma.service';
 import {
   AI_PROVIDERS,
@@ -40,6 +41,8 @@ interface CallOptions {
   maxTokens?: number;
   timeoutMs?: number;
   noRetry?: boolean;
+  /** Pede ao provedor compativel para nao "pensar" antes de responder (falas curtas). */
+  disableThinking?: boolean;
 }
 
 interface GeminiResponse {
@@ -181,6 +184,22 @@ const TASK_GUIDANCE: Record<AiTask, string> = {
     'Ajude a criar ou atualizar a ficha de personagem em português. Sempre inclua ao final o bloco JSON com "type": "character-sheet" para o jogador ou mestre aplicar direto na ficha com um clique. Identifique sugestões de regras como sugestões.',
 };
 
+/**
+ * Diagnóstico: se o servidor travar (loop de eventos parado), as respostas da
+ * IA chegam atrasadas e estouram o tempo mesmo com o provedor rápido.
+ */
+const loopDelay = monitorEventLoopDelay({ resolution: 20 });
+loopDelay.enable();
+setInterval(() => {
+  const maxMs = loopDelay.max / 1e6;
+  if (maxMs > 300) {
+    console.warn(
+      `[AI] servidor travado por até ${Math.round(maxMs)}ms nos últimos 30s (p99 ${Math.round(loopDelay.percentile(99) / 1e6)}ms)`
+    );
+  }
+  loopDelay.reset();
+}, 30000).unref();
+
 @Injectable()
 export class AiService {
   constructor(private readonly prisma: PrismaService) {}
@@ -309,16 +328,76 @@ export class AiService {
     userPrompt: string,
     opts: { maxTokens?: number; timeoutMs?: number } = {}
   ): Promise<string | null> {
-    const credential = await this.prisma.aiProviderCredential.findFirst({
+    const credentials = await this.prisma.aiProviderCredential.findMany({
       where: { userId },
       orderBy: { updatedAt: 'desc' },
     });
-    if (!credential) return null;
-    return this.callProvider(
-      credential,
-      [{ role: 'user', content: userPrompt }],
-      systemPrompt,
-      { maxTokens: opts.maxTokens ?? 500, timeoutMs: opts.timeoutMs ?? 15000, noRetry: true }
+    if (!credentials.length) return null;
+    const now = Date.now();
+    const available = credentials.filter((c) => {
+      const cd = this.quickLineCooldown.get(`${userId}:${c.provider}`);
+      return !cd || cd.until <= now;
+    });
+    // Todos os provedores estao no limite: nem tenta (a fala pronta assume).
+    if (!available.length) return null;
+
+    let lastError: unknown;
+    for (const credential of available) {
+      const key = `${userId}:${credential.provider}`;
+      // Provedores compativeis (kafox, groq, openrouter...) costumam servir modelos de
+      // raciocinio, que gastam tokens "pensando" antes de responder: da folga para eles.
+      const compatible = ['kafox', 'groq', 'openrouter', 'openai-compatible'].includes(
+        credential.provider
+      );
+      const requested = opts.maxTokens ?? 500;
+      const startedAt = Date.now();
+      try {
+        const text = await this.callProvider(
+          credential,
+          [{ role: 'user', content: userPrompt }],
+          systemPrompt,
+          {
+            maxTokens: compatible ? Math.max(requested, 1500) : requested,
+            timeoutMs: opts.timeoutMs ?? 15000,
+            noRetry: true,
+            // Kafox aceita thinking: disabled (testado): responde em ~2s sem raciocinio.
+            disableThinking: credential.provider === 'kafox',
+          }
+        );
+        this.quickLineCooldown.delete(key);
+        console.log(`[AI] fala rapida ok em ${credential.provider} (${Date.now() - startedAt}ms)`);
+        return text;
+      } catch (err) {
+        lastError = err;
+        if (!this.isLimitError(err)) {
+          // Outro erro (modelo invalido, resposta vazia, tempo esgotado): tenta o proximo provedor.
+          const message = err instanceof Error ? err.message : String(err);
+          console.warn(
+            `[AI] Fala rapida falhou em ${credential.provider} após ${Date.now() - startedAt}ms: ${message.slice(0, 120)}`
+          );
+          continue;
+        }
+        // Limite/cota esgotada: pausa esse provedor (60s, 2min, 4min... ate 15min) e tenta o proximo.
+        const strikes = (this.quickLineCooldown.get(key)?.strikes ?? 0) + 1;
+        const waitMs = Math.min(60_000 * 2 ** (strikes - 1), 15 * 60_000);
+        this.quickLineCooldown.set(key, { until: Date.now() + waitMs, strikes });
+        console.warn(
+          `[AI] Provedor ${credential.provider} no limite; falas rapidas pausadas nele por ${Math.round(waitMs / 1000)}s.`
+        );
+      }
+    }
+    // Todos os disponiveis bateram no limite agora.
+    if (this.isLimitError(lastError)) return null;
+    throw lastError;
+  }
+
+  /** Pausa por provedor quando a cota/limite de requisicoes esgota (so para quickLine). */
+  private quickLineCooldown = new Map<string, { until: number; strikes: number }>();
+
+  private isLimitError(err: unknown): boolean {
+    const message = err instanceof Error ? err.message : String(err ?? '');
+    return /HTTP (429|402)\b|quota|rate.?limit|too many requests|insufficient|exceeded|no limite/i.test(
+      message
     );
   }
 
@@ -591,6 +670,7 @@ export class AiService {
         model,
         messages: this.formatOpenAiMessages(messages, systemPrompt),
         max_tokens: opts.maxTokens ?? 12000,
+        ...(opts.disableThinking ? { thinking: { type: 'disabled' } } : {}),
       },
       opts
     ) as OpenAiResponse;

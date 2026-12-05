@@ -141,6 +141,9 @@ export interface MiniatureData {
   recruitedByUserId?: string; // Conta que recrutou este personagem pelo diálogo
   recruitedByName?: string; // Nome exibido do recrutador / grupo
   recruitedPlayerMiniId?: string; // Personagem que o recrutado segue continuamente
+  pose?: 'standing' | 'lying'; // Postura sincronizada (ex.: deitado em uma cama)
+  restingOnId?: string | null; // Objeto de cenário usado para descansar
+  restingSlot?: number | null; // Vaga lateral em camas com mais de um lugar
 }
 
 export interface RoomUser {

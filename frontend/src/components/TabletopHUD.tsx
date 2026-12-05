@@ -3722,14 +3722,16 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             <span>Salvar na Biblioteca</span>
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={() => onDeleteMini(selectedMini.id)}
-                            title="Remover miniatura"
-                            className="p-1.5 text-rose-400 hover:text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-lg cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {role === 'gm' && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteMini(selectedMini.id)}
+                              title="Remover miniatura"
+                              className="p-1.5 text-rose-400 hover:text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-lg cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     ) : (
@@ -4289,7 +4291,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         }`}
                       >
                         <MousePointer className="w-3.5 h-3.5" />
-                        <span>Mover</span>
+                        <span>Interagir (Enter)</span>
                       </button>
                       <button
                         type="button"
@@ -7163,12 +7165,12 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                     placeholder={
                       importDraft.isPropOnly
                         ? 'Ex.: Casa medieval de pedra com porta na frente, mesa grande de madeira, árvore alta...'
-                        : 'Ex.: Guerreiro humano com espada longa e escudo, arqueira elfa com capa verde...'
+                        : 'Ex.: Arqueira elfa ciumenta, romântica e protetora. Não abandona os amigos...'
                     }
                     className="w-full px-3 py-2 text-xs bg-[#0b0e14] border border-stone-700 rounded-lg text-stone-100 placeholder:text-stone-500 focus:border-amber-400 focus:outline-none resize-none"
                   />
                   <span className="block text-[10px] text-stone-400">
-                    A IA usa esse nome e descrição para entender o objeto/personagem e posicionar ou duplicar corretamente no mapa.
+                    Para personagens, escreva aparência, personalidade e vínculos. Ex.: ciumenta, leal, tímida ou “não sente ciúme”.
                   </span>
                 </label>
 

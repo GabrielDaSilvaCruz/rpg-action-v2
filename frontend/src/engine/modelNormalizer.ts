@@ -855,6 +855,9 @@ export function normalizeAndDimensionModel(
   inner.position.y += baseOffsetY - scaledBox.min.y;
 
   wrapper.add(inner);
+  // Usado por posturas que giram o modelo em torno do pivô dos pés. Ao
+  // deitar, metade desta altura compensa o corpo para mantê-lo centralizado.
+  wrapper.userData.normalizedHeight = scaledSize.y;
   if (animControl) {
     wrapper.userData.animControl = animControl;
   }
