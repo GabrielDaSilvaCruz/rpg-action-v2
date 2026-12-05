@@ -20,11 +20,19 @@ const FOOTSTEP_MIN_INTERVAL_MS: Record<FootstepSize, number> = {
 
 const DOOR_OPEN_URL = '/sfx/door-open.mp3?v=1';
 
+/** Vozes CC0 dos NPCs (ver public/sfx/voices/CREDITOS.md). */
+export type NpcVoiceKind = 'goblin' | 'undead' | 'monster' | 'human';
+const VOICE_COUNTS: Record<NpcVoiceKind, number> = { goblin: 15, undead: 24, monster: 18, human: 6 };
+const VOICE_GAIN = 0.55;
+
 // Volume baixo: o arquivo ja foi reduzido em 6 dB e aqui reduz mais.
 const DOOR_GAIN = 0.4;
 
 class AudioSynth {
   private ctx: AudioContext | null = null;
+  private voiceBuffers = new Map<string, AudioBuffer>();
+  private voiceLoading = new Map<string, Promise<AudioBuffer | null>>();
+  private lastVoiceIndex: Partial<Record<NpcVoiceKind, number>> = {};
   private doorBuffer: AudioBuffer | null = null;
   private doorLoading: Promise<AudioBuffer | null> | null = null;
   private footstepBuffers: Partial<Record<FootstepSize, AudioBuffer>> = {};
@@ -223,6 +231,56 @@ class AudioSynth {
       osc.start(now + idx * 0.045);
       osc.stop(now + idx * 0.045 + 0.3);
     });
+  }
+
+  /**
+   * Gemido/risada/grunhido de um NPC da IA, sorteado da pasta do tipo dele
+   * (sem repetir o ultimo) e com leve variacao de tom.
+   */
+  public playNpcVoice(kind: NpcVoiceKind) {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const count = VOICE_COUNTS[kind];
+    if (!count) return;
+    let index = 1 + Math.floor(Math.random() * count);
+    if (count > 1 && index === this.lastVoiceIndex[kind]) index = (index % count) + 1;
+    this.lastVoiceIndex[kind] = index;
+    const url = `/sfx/voices/${kind}/${index}.mp3`;
+
+    const play = (buf: AudioBuffer) => {
+      if (this.muted) return;
+      const source = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      source.buffer = buf;
+      source.playbackRate.value = 0.92 + Math.random() * 0.16;
+      gain.gain.value = VOICE_GAIN;
+      source.connect(gain);
+      gain.connect(ctx.destination);
+      source.start(ctx.currentTime);
+    };
+
+    const cached = this.voiceBuffers.get(url);
+    if (cached) {
+      play(cached);
+      return;
+    }
+    let task = this.voiceLoading.get(url);
+    if (!task) {
+      task = fetch(url)
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.arrayBuffer();
+        })
+        .then((arr) => ctx.decodeAudioData(arr))
+        .then((decoded) => {
+          this.voiceBuffers.set(url, decoded);
+          return decoded;
+        })
+        .catch(() => null)
+        .finally(() => this.voiceLoading.delete(url));
+      this.voiceLoading.set(url, task);
+    }
+    void task.then((buf) => buf && play(buf));
   }
 
   /** Carrega o som de porta antes de ser usado (sem tocar). */

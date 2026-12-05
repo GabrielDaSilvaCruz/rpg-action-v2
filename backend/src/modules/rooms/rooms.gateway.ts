@@ -6,8 +6,25 @@ import {
 } from '@nestjs/websockets';
 import { WebSocket, WebSocketServer } from 'ws';
 import { IncomingMessage } from 'http';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { IRoomRepository, ROOM_REPOSITORY_TOKEN, RoomEntity } from '../../core/contracts/room.repository.interface';
+import { JwtService } from '@nestjs/jwt';
+import { NpcAiController, NpcAiSpeech } from './npc-ai/npc-ai.controller';
+import { NpcDialogueService } from './npc-ai/npc-dialogue.service';
+import { pickLine, SpeechSituation, voiceFor } from './npc-ai/npc-personality';
+import { canMiniOccupy } from './npc-ai/collision';
+import type { MiniatureData, RoomScene, RoomState } from './npc-ai/npc-ai.types';
+import { limitNpcSpeech } from './npc-ai/npc-speech-policy';
+
+const NPC_AI_TICK_MS = 150;
+/** Falas da IA (sem jogador falando) que podem virar fala gerada pela IA generativa. */
+const LLM_AMBIENT_SITUATIONS = new Set<SpeechSituation>([
+  'greet', 'growl', 'chatter', 'attacked', 'spotted', 'giveUp', 'flee', 'callHelp', 'trip',
+]);
+/** Intervalo minimo entre falas geradas "sozinhas" por mesa (economiza a chave do jogador). */
+const LLM_AMBIENT_GAP_MS = 8000;
+/** Quanto tempo o NPC fica parado conversando depois que o jogador fala com ele. */
+const NPC_TALK_HOLD_MS = 25000;
 
 interface RoomUser {
   id: string;
@@ -25,22 +42,155 @@ interface ClientSession {
   ws: WebSocket;
   roomId: string;
   user: RoomUser;
+  /** Conta logada no assistente de IA (nunca vai para user:list). */
+  aiUserId?: string;
+  /** Conversa com NPC em andamento (uma por vez) e quando pode falar de novo. */
+  npcTalkBusy?: boolean;
+  npcTalkNextAt?: number;
 }
 
 @Injectable()
 @WebSocketGateway({ path: '/ws' })
-export class RoomsGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class RoomsGateway
+  implements OnGatewayConnection, OnGatewayDisconnect, OnModuleInit, OnModuleDestroy
+{
   @WsServer()
   server: WebSocketServer;
 
   private liveRooms = new Map<string, RoomEntity & { users: RoomUser[] }>();
   private roomClients = new Map<string, Set<ClientSession>>();
   private saveTimers = new Map<string, NodeJS.Timeout>();
+  /** IA dos personagens com "IA ativa", uma por mesa com gente conectada. */
+  private npcAi = new Map<string, NpcAiController>();
+  private npcAiInterval: NodeJS.Timeout | null = null;
+  /** Fala gerada "sozinha" em andamento / proxima liberada, por mesa. */
+  private ambientLlmBusy = new Set<string>();
+  private ambientLlmNextAt = new Map<string, number>();
 
   constructor(
     @Inject(ROOM_REPOSITORY_TOKEN)
     private readonly roomRepository: IRoomRepository,
+    private readonly jwtService: JwtService,
+    private readonly npcDialogue: NpcDialogueService,
   ) {}
+
+  onModuleInit() {
+    this.npcAiInterval = setInterval(() => this.tickNpcAi(), NPC_AI_TICK_MS);
+  }
+
+  onModuleDestroy() {
+    if (this.npcAiInterval) clearInterval(this.npcAiInterval);
+    this.npcAiInterval = null;
+  }
+
+  private getNpcAi(roomId: string): NpcAiController {
+    let controller = this.npcAi.get(roomId);
+    if (!controller) {
+      controller = new NpcAiController();
+      this.npcAi.set(roomId, controller);
+    }
+    return controller;
+  }
+
+  /** Mesmos mapas que o frontend usa (effectiveScenes em App.tsx). */
+  private getEffectiveScenes(room: RoomEntity): Record<string, RoomScene> {
+    if (room.scenes && Object.keys(room.scenes).length > 0) {
+      return room.scenes as Record<string, RoomScene>;
+    }
+    const id = room.activeSceneId || 'scene-default';
+    return {
+      [id]: {
+        id,
+        cols: room.cols,
+        rows: room.rows,
+        tiles: room.tiles || {},
+        annotations: room.annotations || {},
+      },
+    };
+  }
+
+  /**
+   * Move os personagens com IA ativa. Roda no servidor, entao funciona com
+   * qualquer pessoa conectada (Mestre ou so jogadores).
+   */
+  private tickNpcAi() {
+    for (const [roomId, clients] of this.roomClients.entries()) {
+      if (!clients || clients.size === 0) {
+        this.npcAi.delete(roomId);
+        continue;
+      }
+      const room = this.liveRooms.get(roomId);
+      if (!room) continue;
+      const miniatures = room.miniatures || {};
+      if (!Object.values(miniatures).some((m: any) => m?.aiControlled)) continue;
+
+      const scenes = this.getEffectiveScenes(room);
+      const state: RoomState = {
+        cols: room.cols,
+        rows: room.rows,
+        tiles: room.tiles || {},
+        annotations: room.annotations || {},
+        miniatures,
+        scenes,
+      };
+
+      const controller = this.getNpcAi(roomId);
+      let moves: ReturnType<NpcAiController['tick']>;
+      try {
+        moves = controller.tick(state, scenes, canMiniOccupy);
+      } catch (err) {
+        console.error(`IA dos NPCs falhou na mesa '${roomId}':`, err);
+        continue;
+      }
+
+      // Ataques da IA (so em grupo): mesmo efeito visual do ataque de jogador.
+      for (const atk of controller.drainAttacks()) {
+        this.broadcast(roomId, {
+          type: 'attack:triggered',
+          payload: {
+            sceneId: atk.sceneId,
+            effect: {
+              id: `atk-ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              fromX: atk.fromX,
+              fromZ: atk.fromZ,
+              toX: atk.toX,
+              toZ: atk.toZ,
+              color: atk.color || '#dc2626',
+              attackerName: atk.attackerName,
+              attackerId: atk.attackerId,
+              targetName: atk.targetName,
+              targetId: atk.targetId,
+              sceneId: atk.sceneId,
+              timestamp: Date.now(),
+            },
+          },
+        });
+      }
+
+      // Falas da IA: balao em cima do personagem para quem estiver no mapa.
+      for (const line of controller.drainSpeech()) {
+        this.deliverAmbientSpeech(roomId, room, line);
+      }
+
+      if (moves.length === 0) continue;
+
+      for (const mv of moves) {
+        const mini = miniatures[mv.id];
+        if (!mini) continue;
+        mini.x = mv.x;
+        mini.z = mv.z;
+        mini.rotationY = mv.rotationY;
+        mini.sceneId = mv.sceneId;
+        this.broadcast(roomId, {
+          type: 'mini:moved',
+          payload: { id: mv.id, x: mv.x, z: mv.z, rotationY: mv.rotationY, sceneId: mv.sceneId },
+        });
+      }
+      // Nao reinicia um salvamento ja agendado: com a IA andando sem parar, o
+      // debounce normal nunca chegaria a gravar.
+      if (!this.saveTimers.has(roomId)) this.schedulePersistToPostgres(roomId);
+    }
+  }
 
   private schedulePersistToPostgres(roomId: string) {
     const existing = this.saveTimers.get(roomId);
@@ -657,6 +807,29 @@ export class RoomsGateway implements OnGatewayConnection, OnGatewayDisconnect {
           break;
         }
 
+        case 'ai:auth': {
+          const token = typeof msg.payload?.token === 'string' ? msg.payload.token : '';
+          if (!token) {
+            session.aiUserId = undefined;
+            break;
+          }
+          this.jwtService
+            .verifyAsync<{ sub?: string }>(token)
+            .then((payload) => {
+              session.aiUserId = payload?.sub || undefined;
+            })
+            .catch(() => {
+              session.aiUserId = undefined;
+            });
+          break;
+        }
+
+        case 'npc:interact':
+        case 'npc:talk': {
+          void this.handleNpcConversation(session, room, msg.type, msg.payload || {});
+          break;
+        }
+
         case 'attack:trigger': {
           if (msg.payload?.effect) {
             const targetSceneId =
@@ -668,6 +841,18 @@ export class RoomsGateway implements OnGatewayConnection, OnGatewayDisconnect {
             this.broadcast(room.roomId, {
               type: 'attack:triggered',
               payload: { effect: msg.payload.effect, sceneId: targetSceneId },
+            });
+            // IA: quem perceber o ataque de um jogador corre atras dele.
+            const fx = msg.payload.effect;
+            this.getNpcAi(room.roomId).notifyAttack({
+              attackerId: fx.attackerId,
+              attackerName: fx.attackerName,
+              targetId: fx.targetId,
+              fromX: fx.fromX,
+              fromZ: fx.fromZ,
+              toX: fx.toX,
+              toZ: fx.toZ,
+              sceneId: targetSceneId,
             });
           }
           break;
@@ -1067,6 +1252,277 @@ export class RoomsGateway implements OnGatewayConnection, OnGatewayDisconnect {
       set.set(s.user.id, s.user);
     }
     return Array.from(set.values());
+  }
+
+  private sceneOfMini(room: RoomEntity, mini: MiniatureData): { id: string; scene?: RoomScene } {
+    const scenes = this.getEffectiveScenes(room);
+    const id = mini.sceneId || Object.keys(scenes)[0] || 'scene-default';
+    return { id, scene: scenes[id] };
+  }
+
+  private broadcastSpeech(
+    roomId: string,
+    speech: { miniId: string; text: string; sceneId: string; shout?: boolean; voice?: string },
+    enforceNpcLimit = true,
+  ) {
+    this.broadcast(roomId, {
+      type: 'npc:say',
+      payload: {
+        id: `say-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        miniId: speech.miniId,
+        text: enforceNpcLimit ? limitNpcSpeech(speech.text) : speech.text,
+        sceneId: speech.sceneId,
+        shout: Boolean(speech.shout),
+        voice: speech.voice,
+      },
+    });
+  }
+
+  /**
+   * Conta que paga a fala gerada: o jogador dono de quem esta na conversa,
+   * senao o Mestre, senao qualquer um logado na mesa.
+   */
+  private pickSponsor(roomId: string, other?: MiniatureData): string | undefined {
+    const sessions = [...(this.roomClients.get(roomId) || [])].filter((c) => c.aiUserId);
+    if (sessions.length === 0) return undefined;
+    const ownerName = String(other?.ownerName || '').toLowerCase();
+    const owner = ownerName ? sessions.find((c) => c.user.name.toLowerCase() === ownerName) : undefined;
+    const gm = sessions.find((c) => c.user.role === 'gm');
+    return (owner || gm || sessions[0]).aiUserId;
+  }
+
+  private isPlayerMini(mini?: MiniatureData) {
+    return Boolean(mini && !mini.isPropOnly && !mini.aiControlled && !mini.sheet?.isMonster && mini.ownerName !== '__GM__');
+  }
+
+  private npcMovementCommand(
+    text: string
+  ): 'follow' | 'stop-follow' | 'recruit' | 'dismiss' | undefined {
+    const normalized = text
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    if (
+      /\b(saia do meu grupo|deixe meu grupo|abandone meu grupo|voce esta dispensado|esta dispensado|dispenso voce)\b/.test(
+        normalized
+      )
+    ) {
+      return 'dismiss';
+    }
+    if (
+      /\b(quero te recrutar|quero recrutar voce|junte[- ]?se ao meu grupo|entre para o meu grupo|entre para meu grupo|venha para o meu grupo|venha para meu grupo|seja meu companheiro|seja minha companheira|junte[- ]?se a mim)\b/.test(
+        normalized
+      )
+    ) {
+      return 'recruit';
+    }
+    if (
+      /\b(nao me siga|pare de me seguir|pare de seguir|deixe de me seguir|fique aqui|fica aqui|espere aqui|espera aqui)\b/.test(
+        normalized
+      )
+    ) {
+      return 'stop-follow';
+    }
+    if (
+      /\b(me siga|me segue|siga[- ]?me|venha comigo|vem comigo|me acompanhe|acompanhe[- ]?me|ande comigo|anda comigo|va atras de mim|fique comigo|fica comigo)\b/.test(
+        normalized
+      )
+    ) {
+      return 'follow';
+    }
+    return undefined;
+  }
+
+  /**
+   * Fala da IA dos NPCs. Algumas situacoes viram fala gerada pela IA do
+   * jogador (com limite por mesa); o resto, e qualquer falha, usa a fala pronta.
+   */
+  private deliverAmbientSpeech(roomId: string, room: RoomEntity, line: NpcAiSpeech) {
+    const speaker = room.miniatures?.[line.miniId] as MiniatureData | undefined;
+    const other = line.otherId ? (room.miniatures?.[line.otherId] as MiniatureData | undefined) : undefined;
+    const now = Date.now();
+    const sponsor = speaker ? this.pickSponsor(roomId, other) : undefined;
+    const canUpgrade =
+      speaker &&
+      sponsor &&
+      LLM_AMBIENT_SITUATIONS.has(line.situation) &&
+      !this.ambientLlmBusy.has(roomId) &&
+      now >= (this.ambientLlmNextAt.get(roomId) || 0);
+
+    if (!canUpgrade) {
+      const finalText = limitNpcSpeech(line.text);
+      this.broadcastSpeech(roomId, { ...line, text: finalText });
+      if (speaker) this.npcDialogue.remember(roomId, speaker, other, speaker.name, finalText);
+      return;
+    }
+
+    this.ambientLlmBusy.add(roomId);
+    this.ambientLlmNextAt.set(roomId, now + LLM_AMBIENT_GAP_MS);
+    const { scene } = this.sceneOfMini(room, speaker!);
+    this.npcDialogue
+      .generate({
+        roomId,
+        userId: sponsor!,
+        speaker: speaker!,
+        other,
+        otherIsPlayer: this.isPlayerMini(other),
+        scene,
+        situation: line.situation,
+        // Briga pede resposta rapida; papo pode esperar um pouco mais.
+        timeoutMs: line.shout ? 5000 : 9000,
+      })
+      .then((text) => {
+        const finalText = limitNpcSpeech(text || line.text);
+        // O personagem pode ter trocado de mapa enquanto a IA pensava.
+        const current = room.miniatures?.[line.miniId] as MiniatureData | undefined;
+        if (!current) return;
+        this.broadcastSpeech(roomId, { ...line, text: finalText, sceneId: this.sceneOfMini(room, current).id });
+        this.npcDialogue.remember(roomId, current, other, current.name, finalText);
+      })
+      .finally(() => this.ambientLlmBusy.delete(roomId));
+  }
+
+  /** Jogador clicou num NPC (npc:interact) ou falou com ele (npc:talk). */
+  private async handleNpcConversation(
+    session: ClientSession,
+    room: RoomEntity,
+    kind: 'npc:interact' | 'npc:talk',
+    payload: { npcId?: string; playerMiniId?: string; text?: string }
+  ) {
+    const npc = payload.npcId ? (room.miniatures?.[payload.npcId] as MiniatureData | undefined) : undefined;
+    const player = payload.playerMiniId
+      ? (room.miniatures?.[payload.playerMiniId] as MiniatureData | undefined)
+      : undefined;
+    if (!npc || !player || npc.id === player.id || npc.isPropOnly) return;
+    const npcScene = this.sceneOfMini(room, npc);
+    const playerScene = this.sceneOfMini(room, player);
+    if (npcScene.id !== playerScene.id || Math.hypot(npc.x - player.x, npc.z - player.z) > 5) return;
+
+    // So fala pelo proprio personagem (o Mestre fala por qualquer um).
+    const isGm = session.user.role === 'gm';
+    const ownerName = String(player.ownerName || '').toLowerCase();
+    if (!isGm && ownerName && ownerName !== session.user.name.toLowerCase()) return;
+
+    const now = Date.now();
+    if (session.npcTalkBusy || now < (session.npcTalkNextAt || 0)) return;
+    session.npcTalkBusy = true;
+    session.npcTalkNextAt = now + 1500;
+
+    try {
+      const text = kind === 'npc:talk' ? String(payload.text || '').replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+      if (kind === 'npc:talk' && !text) return;
+      const movementCommand = text ? this.npcMovementCommand(text) : undefined;
+
+      if (npc.aiControlled && !movementCommand) {
+        this.getNpcAi(room.roomId).holdForConversation(npc.id, player.id, NPC_TALK_HOLD_MS);
+      }
+      if (text) {
+        this.broadcastSpeech(room.roomId, { miniId: player.id, text, sceneId: playerScene.id }, false);
+        this.npcDialogue.remember(room.roomId, npc, player, player.name, text);
+      }
+
+      let worldAction: string | undefined;
+      let commandFallback: string | undefined;
+      if (movementCommand) {
+        const controller = this.getNpcAi(room.roomId);
+        const belongsToOther = Boolean(
+          npc.recruitedByUserId && npc.recruitedByUserId !== session.user.id && !isGm
+        );
+        let applied = false;
+        if (!belongsToOther && movementCommand === 'recruit') {
+          npc.aiControlled = true;
+          npc.recruitedByUserId = session.user.id;
+          npc.recruitedByName = session.user.name;
+          npc.recruitedPlayerMiniId = player.id;
+          applied = controller.followByOrder(npc, player.id, npcScene.id);
+          this.broadcast(room.roomId, {
+            type: 'mini:updated',
+            payload: { id: npc.id, mini: npc },
+          });
+          this.schedulePersistToPostgres(room.roomId);
+        } else if (!belongsToOther && movementCommand === 'dismiss') {
+          applied = controller.stopFollowingByOrder(npc.id, player.id);
+          if (applied) {
+            delete npc.recruitedByUserId;
+            delete npc.recruitedByName;
+            delete npc.recruitedPlayerMiniId;
+            this.broadcast(room.roomId, {
+              type: 'mini:updated',
+              payload: { id: npc.id, mini: npc },
+            });
+            this.schedulePersistToPostgres(room.roomId);
+          }
+        } else if (!belongsToOther && npc.aiControlled) {
+          applied =
+            movementCommand === 'follow'
+              ? controller.followByOrder(npc, player.id, npcScene.id)
+              : controller.stopFollowingByOrder(npc.id, player.id);
+        }
+
+        if (belongsToOther) {
+          worldAction = `A ordem não foi executada: você já pertence ao grupo de ${npc.recruitedByName || 'outro jogador'}.`;
+          commandFallback = `Já faço parte do grupo de ${npc.recruitedByName || 'outro aventureiro'}.`;
+        } else if (applied && movementCommand === 'recruit') {
+          worldAction = `Você entrou no grupo de ${player.name} e passou a segui-lo continuamente.`;
+          commandFallback = `Aceito. Agora faço parte do seu grupo, ${player.name}.`;
+        } else if (applied && movementCommand === 'dismiss') {
+          worldAction = `Você saiu do grupo de ${player.name}, parou de segui-lo e ficou no local atual.`;
+          commandFallback = 'Entendido. Deixarei o grupo e ficarei aqui.';
+        } else if (applied && movementCommand === 'follow') {
+          worldAction = `Você começou a seguir ${player.name} e continuará seguindo até ele mandar parar.`;
+          commandFallback = `Certo, ${player.name}. Vou seguir você.`;
+        } else if (applied) {
+          worldAction = `Você parou de seguir ${player.name} e ficou no local atual.`;
+          commandFallback = 'Certo. Vou esperar aqui.';
+        } else {
+          worldAction = npc.aiControlled
+            ? 'A ordem não foi executada porque você está ocupado em combate.'
+            : 'A ordem não foi executada. Para seguir sem recrutamento, o controle de IA precisa estar ligado.';
+          commandFallback = npc.aiControlled
+            ? 'Agora não posso; estou em combate.'
+            : 'Ative meu controle de IA para eu seguir você.';
+        }
+      }
+
+      const isMonster = Boolean(npc.sheet?.isMonster);
+      const fallbackSituation: SpeechSituation = isMonster ? 'growl' : text ? 'chatter' : 'greet';
+      const userId = session.aiUserId;
+      const useLlm = Boolean(userId && (await this.npcDialogue.canGenerate(userId)));
+
+      let line: string | null = null;
+      if (useLlm) {
+        // "..." enquanto a IA pensa; a resposta substitui o balao.
+        this.broadcastSpeech(room.roomId, { miniId: npc.id, text: '…', sceneId: npcScene.id });
+        line = await this.npcDialogue.generate({
+          roomId: room.roomId,
+          userId: userId!,
+          speaker: npc,
+          other: player,
+          otherIsPlayer: true,
+          scene: npcScene.scene,
+          situation: text ? 'playerTalk' : 'playerGreet',
+          playerText: text || undefined,
+          worldAction,
+          timeoutMs: 15000,
+        });
+      }
+      line = limitNpcSpeech(line || commandFallback || pickLine(npc, fallbackSituation) || '...');
+
+      const current = room.miniatures?.[npc.id] as MiniatureData | undefined;
+      if (!current) return;
+      this.broadcastSpeech(room.roomId, {
+        miniId: npc.id,
+        text: line,
+        sceneId: this.sceneOfMini(room, current).id,
+        voice: voiceFor(current, isMonster ? 'growl' : 'greet'),
+      });
+      this.npcDialogue.remember(room.roomId, current, player, current.name, line);
+      if (current.aiControlled && !movementCommand) {
+        this.getNpcAi(room.roomId).holdForConversation(current.id, player.id, NPC_TALK_HOLD_MS);
+      }
+    } finally {
+      session.npcTalkBusy = false;
+    }
   }
 
   private send(client: WebSocket, message: any) {

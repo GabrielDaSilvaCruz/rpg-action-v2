@@ -9,10 +9,15 @@ import { STORAGE_SERVICE_TOKEN } from '../../core/contracts/storage.service.inte
 import { PrismaRoomRepository } from '../../infra/database/prisma-room.repository';
 import { LocalStorageService } from '../../infra/storage/local-storage.service';
 import { PrismaService } from '../../infra/database/prisma.service';
+import { AuthModule } from '../auth/auth.module';
+import { AiModule } from '../ai/ai.module';
+import { NpcDialogueService } from './npc-ai/npc-dialogue.service';
 
 @Module({
+  imports: [AuthModule, AiModule],
   controllers: [RoomsController],
   providers: [
+    NpcDialogueService,
     CreateRoomUseCase,
     ListRoomsUseCase,
     GetRoomByIdUseCase,

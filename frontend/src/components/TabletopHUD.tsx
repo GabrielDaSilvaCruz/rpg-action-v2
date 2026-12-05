@@ -59,6 +59,7 @@ import {
   Volume2,
   VolumeX,
   X,
+  Bot,
 } from 'lucide-react';
 import {
   BlockedMovementLogEntry,
@@ -3560,6 +3561,71 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                                 </option>
                               ))}
                           </select>
+
+                          {role === 'gm' && !selectedMini.isPropOnly && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateMini(selectedMini.id, {
+                                  aiControlled: !selectedMini.aiControlled,
+                                })
+                              }
+                              title={
+                                selectedMini.aiControlled
+                                  ? 'IA ativa: este personagem anda, conversa e reage a jogadores sozinho. Clique para desligar.'
+                                  : 'Ativar IA: o personagem passa a andar pelo mapa sozinho, como se fosse um jogador.'
+                              }
+                              className={`flex items-center gap-1 px-2 py-1 text-xs rounded-lg border transition-colors ${
+                                selectedMini.aiControlled
+                                  ? 'bg-emerald-900/50 border-emerald-500 text-emerald-200'
+                                  : 'bg-[#181d27] border-stone-700 text-stone-300 hover:border-stone-500'
+                              }`}
+                            >
+                              <Bot className="w-3.5 h-3.5" />
+                              {selectedMini.aiControlled ? 'IA ativa' : 'IA'}
+                            </button>
+                          )}
+                          {role === 'gm' && !selectedMini.isPropOnly && selectedMini.aiControlled && (
+                            <span
+                              title="Limite fixo aplicado pelo servidor a cada fala automática"
+                              className="flex items-center gap-1 px-2 py-1 text-[10px] rounded-lg border border-stone-700 bg-[#10141c] text-stone-400"
+                            >
+                              <Lock className="w-3 h-3" />
+                              100 caracteres
+                            </span>
+                          )}
+                          {!selectedMini.isPropOnly && selectedMini.recruitedByName && (
+                            <span
+                              title={`Recrutado para o grupo de ${selectedMini.recruitedByName}`}
+                              className="flex items-center gap-1 px-2 py-1 text-[10px] rounded-lg border border-sky-600/70 bg-sky-950/50 text-sky-200"
+                            >
+                              <Users className="w-3 h-3" />
+                              Grupo: {selectedMini.recruitedByName}
+                            </span>
+                          )}
+                          {role === 'gm' && !selectedMini.isPropOnly && selectedMini.aiControlled && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateMini(selectedMini.id, {
+                                  aiUsePortals: !selectedMini.aiUsePortals,
+                                })
+                              }
+                              title={
+                                selectedMini.aiUsePortals
+                                  ? 'Portais ativos: de vez em quando entra num portal, passa um tempo no outro mapa e volta para onde estava. Clique para desligar.'
+                                  : 'Permitir que a IA viaje sozinha por portais, visite o outro mapa e depois volte para onde estava. (Seguir/perseguir um jogador atravessa portais mesmo sem isso.)'
+                              }
+                              className={`flex items-center gap-1 px-2 py-1 text-xs rounded-lg border transition-colors ${
+                                selectedMini.aiUsePortals
+                                  ? 'bg-violet-900/50 border-violet-500 text-violet-200'
+                                  : 'bg-[#181d27] border-stone-700 text-stone-300 hover:border-stone-500'
+                              }`}
+                            >
+                              <DoorOpen className="w-3.5 h-3.5" />
+                              Portais
+                            </button>
+                          )}
 
                           <button
                             type="button"

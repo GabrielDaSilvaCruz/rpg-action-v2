@@ -381,6 +381,11 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
         ''
   );
   const [account, setAccount] = useState<AiAccount | null>(null);
+  // Avisa a mesa (App.tsx) que a conta mudou: o servidor passa a usar o
+  // provedor de IA desta conta nas falas dos NPCs.
+  useEffect(() => {
+    window.dispatchEvent(new Event('rpg-ai-auth-changed'));
+  }, [token]);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');

@@ -35,6 +35,13 @@ interface OpenAiResponse {
   }>;
 }
 
+/** Ajustes para chamadas curtas (falas de NPC): poucas palavras, sem esperar muito. */
+interface CallOptions {
+  maxTokens?: number;
+  timeoutMs?: number;
+  noRetry?: boolean;
+}
+
 interface GeminiResponse {
   candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
 }
@@ -282,15 +289,54 @@ export class AiService {
       content,
       ...(imageDataUrl ? { imageDataUrl } : {}),
     }));
-    const apiKey = this.decryptApiKey(credential.encryptedApiKey);
+    return { content: await this.callProvider(credential, messages, systemPrompt) };
+  }
 
-    switch (dto.provider as AiProvider) {
+  /** Usuario tem alguma chave de IA configurada? */
+  async hasAnyProvider(userId: string): Promise<boolean> {
+    const count = await this.prisma.aiProviderCredential.count({ where: { userId } });
+    return count > 0;
+  }
+
+  /**
+   * Gera um texto curto (ex.: fala de NPC) com o provedor que o usuario usou
+   * por ultimo. Sem novas tentativas e com tempo limite curto: quem chama
+   * tem uma fala pronta como reserva. Devolve null se o usuario nao tem chave.
+   */
+  async quickLine(
+    userId: string,
+    systemPrompt: string,
+    userPrompt: string,
+    opts: { maxTokens?: number; timeoutMs?: number } = {}
+  ): Promise<string | null> {
+    const credential = await this.prisma.aiProviderCredential.findFirst({
+      where: { userId },
+      orderBy: { updatedAt: 'desc' },
+    });
+    if (!credential) return null;
+    return this.callProvider(
+      credential,
+      [{ role: 'user', content: userPrompt }],
+      systemPrompt,
+      { maxTokens: opts.maxTokens ?? 500, timeoutMs: opts.timeoutMs ?? 15000, noRetry: true }
+    );
+  }
+
+  private async callProvider(
+    credential: { provider: string; encryptedApiKey: string; model: string; baseUrl: string | null },
+    messages: ProviderMessage[],
+    systemPrompt: string,
+    opts: CallOptions = {}
+  ): Promise<string> {
+    const apiKey = this.decryptApiKey(credential.encryptedApiKey);
+    const provider = credential.provider as AiProvider;
+    switch (provider) {
       case 'openai':
-        return { content: await this.callOpenAi(apiKey, credential.model, messages, systemPrompt) };
+        return this.callOpenAi(apiKey, credential.model, messages, systemPrompt, opts);
       case 'gemini':
-        return { content: await this.callGemini(apiKey, credential.model, messages, systemPrompt) };
+        return this.callGemini(apiKey, credential.model, messages, systemPrompt, opts);
       case 'anthropic':
-        return { content: await this.callAnthropic(apiKey, credential.model, messages, systemPrompt) };
+        return this.callAnthropic(apiKey, credential.model, messages, systemPrompt, opts);
       case 'groq':
       case 'openrouter':
       case 'kafox':
@@ -300,20 +346,14 @@ export class AiService {
           openrouter: 'https://openrouter.ai/api/v1',
           kafox: 'https://api.kafox.dev/v1',
         };
-        const targetUrl = credential.baseUrl || fallbackUrls[dto.provider as AiProvider];
+        const targetUrl = credential.baseUrl || fallbackUrls[provider];
         if (!targetUrl) {
           throw new BadRequestException('Configure o endereço HTTPS do provedor compatível.');
         }
-        return {
-          content: await this.callOpenAiCompatible(
-            apiKey,
-            credential.model,
-            targetUrl,
-            messages,
-            systemPrompt
-          ),
-        };
+        return this.callOpenAiCompatible(apiKey, credential.model, targetUrl, messages, systemPrompt, opts);
       }
+      default:
+        throw new BadRequestException('Provedor de IA inválido.');
     }
   }
 
@@ -439,7 +479,8 @@ export class AiService {
     apiKey: string,
     model: string,
     messages: ProviderMessage[],
-    systemPrompt: string
+    systemPrompt: string,
+    opts: CallOptions = {}
   ): Promise<string> {
     const hasImage = messages.some((m) => Boolean(m.imageDataUrl));
     const data = await this.postJson(
@@ -448,8 +489,9 @@ export class AiService {
       {
         model,
         messages: this.formatOpenAiMessages(messages, systemPrompt),
-        max_tokens: 4000,
-      }
+        max_tokens: opts.maxTokens ?? 4000,
+      },
+      opts
     ) as OpenAiResponse;
     return this.extractOpenAiText(data, hasImage);
   }
@@ -458,7 +500,8 @@ export class AiService {
     apiKey: string,
     model: string,
     messages: ProviderMessage[],
-    systemPrompt: string
+    systemPrompt: string,
+    opts: CallOptions = {}
   ): Promise<string> {
     const normalizedModel = model.trim().replace(/^models\//i, '').toLowerCase().replace(/\s+/g, '-');
     const safeModel = encodeURIComponent(normalizedModel);
@@ -478,8 +521,9 @@ export class AiService {
             parts,
           };
         }),
-        generationConfig: { maxOutputTokens: 4000 },
-      }
+        generationConfig: { maxOutputTokens: opts.maxTokens ?? 4000 },
+      },
+      opts
     ) as GeminiResponse;
     return this.requireText(
       data.candidates?.[0]?.content?.parts
@@ -493,7 +537,8 @@ export class AiService {
     apiKey: string,
     model: string,
     messages: ProviderMessage[],
-    systemPrompt: string
+    systemPrompt: string,
+    opts: CallOptions = {}
   ): Promise<string> {
     const formattedMessages = messages.map((message) => {
       const img = this.parseImageDataUrl(message.imageDataUrl);
@@ -517,7 +562,8 @@ export class AiService {
         'x-api-key': apiKey,
         'anthropic-version': '2023-06-01',
       },
-      { model, max_tokens: 4000, system: systemPrompt, messages: formattedMessages }
+      { model, max_tokens: opts.maxTokens ?? 4000, system: systemPrompt, messages: formattedMessages },
+      opts
     ) as AnthropicResponse;
     return this.requireText(
       data.content
@@ -533,7 +579,8 @@ export class AiService {
     model: string,
     baseUrl: string,
     messages: ProviderMessage[],
-    systemPrompt: string
+    systemPrompt: string,
+    opts: CallOptions = {}
   ): Promise<string> {
     const hasImage = messages.some((m) => Boolean(m.imageDataUrl));
     const endpoint = this.buildOpenAiCompatibleUrl(baseUrl);
@@ -543,23 +590,29 @@ export class AiService {
       {
         model,
         messages: this.formatOpenAiMessages(messages, systemPrompt),
-        max_tokens: 12000,
-      }
+        max_tokens: opts.maxTokens ?? 12000,
+      },
+      opts
     ) as OpenAiResponse;
     return this.extractOpenAiText(data, hasImage);
   }
 
-  private async postJson(url: string, headers: Record<string, string>, body: unknown): Promise<unknown> {
+  private async postJson(
+    url: string,
+    headers: Record<string, string>,
+    body: unknown,
+    opts: CallOptions = {}
+  ): Promise<unknown> {
     let response: Response;
     try {
-      const retryDelays = [2000, 5000, 9000];
+      const retryDelays = opts.noRetry ? [] : [2000, 5000, 9000];
       for (let attempt = 0; ; attempt += 1) {
         response = await fetch(url, {
           method: 'POST',
           headers: { 'content-type': 'application/json', ...headers },
           body: JSON.stringify(body),
           redirect: 'error',
-          signal: AbortSignal.timeout(90000),
+          signal: AbortSignal.timeout(opts.timeoutMs ?? 90000),
         });
         const transient = [429, 500, 502, 503, 504].includes(response.status);
         if (!transient || attempt >= retryDelays.length) break;
@@ -596,7 +649,8 @@ export class AiService {
   private async postCustomJson(
     url: URL,
     headers: Record<string, string>,
-    body: unknown
+    body: unknown,
+    opts: CallOptions = {}
   ): Promise<unknown> {
     let addresses: Array<{ address: string; family: number }>;
     try {
@@ -680,8 +734,9 @@ export class AiService {
           });
         }
       );
-      request.setTimeout(90000, () =>
-        request.destroy(new Error('tempo esgotado (90s)'))
+      const timeoutMs = opts.timeoutMs ?? 90000;
+      request.setTimeout(timeoutMs, () =>
+        request.destroy(new Error(`tempo esgotado (${Math.round(timeoutMs / 1000)}s)`))
       );
       request.on('error', (err: NodeJS.ErrnoException) => {
         console.error('[AI] Falha em postCustomJson:', url.href, err?.code, err?.message);

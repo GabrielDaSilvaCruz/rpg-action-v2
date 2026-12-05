@@ -9,6 +9,7 @@ import {
 } from './services/firestoreSync';
 import {
   AttackEffectEvent,
+  NpcSpeechEvent,
   BlockedMovementLogEntry,
   CharacterSheet,
   ClientMessage,
@@ -73,6 +74,7 @@ import { BoardContextMenu, ClipboardBoardItem } from './components/BoardContextM
 import { CharacterSheetModal } from './components/CharacterSheetModal';
 import { VoiceVideoDock } from './components/VoiceVideoDock';
 import { DoorTransitionOverlay, DoorTransitionState } from './components/DoorTransitionOverlay';
+import { NpcTalkBox } from './components/NpcTalkBox';
 import {
   clearUnusedModelCache,
   loadAndParseAsset,
@@ -176,6 +178,18 @@ function savePlayerCameraCookie(mode: FollowCameraMode) {
   document.cookie = `${PLAYER_CAMERA_COOKIE}=${encodeURIComponent(mode)}; path=/; max-age=31536000; SameSite=Lax`;
 }
 
+/** Token da conta do assistente de IA (mesma chave do AIAssistantDialog). */
+const AI_SESSION_TOKEN_KEY = 'rpg-ai-session-token';
+const AI_AUTH_CHANGED_EVENT = 'rpg-ai-auth-changed';
+function readAiSessionToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  return (
+    window.localStorage.getItem(AI_SESSION_TOKEN_KEY) ||
+    window.sessionStorage.getItem(AI_SESSION_TOKEN_KEY) ||
+    null
+  );
+}
+
 function getInitialRoomFromUrl(): string {
   if (typeof window === 'undefined') return 'MESA-01';
   const params = new URLSearchParams(window.location.search);
@@ -229,6 +243,11 @@ export default function App() {
   const copiedGroupRef = useRef(copiedGroup);
   copiedGroupRef.current = copiedGroup;
   const [attackEffect, setAttackEffect] = useState<AttackEffectEvent | null>(null);
+  // Falas recentes dos NPCs com IA (baloes no viewport).
+  const [npcSpeeches, setNpcSpeeches] = useState<NpcSpeechEvent[]>([]);
+  /** NPC com quem o jogador esta conversando (clicou no modo interagir). */
+  const [npcTalk, setNpcTalk] = useState<{ npcId: string; playerMiniId: string } | null>(null);
+  const [hasAiAccount, setHasAiAccount] = useState(() => Boolean(readAiSessionToken()));
   const [pendingAttack, setPendingAttack] = useState<{
     attackerId: string;
     name: string;
@@ -454,6 +473,22 @@ export default function App() {
       ws.send(JSON.stringify(msg));
     }
   }, []);
+
+  // Conta do assistente de IA: o servidor usa o provedor dela para as falas
+  // dos NPCs. Reenvia quando a pessoa entra ou sai da conta.
+  useEffect(() => {
+    const sync = () => {
+      const token = readAiSessionToken();
+      setHasAiAccount(Boolean(token));
+      sendWs({ type: 'ai:auth', payload: { token } });
+    };
+    window.addEventListener(AI_AUTH_CHANGED_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(AI_AUTH_CHANGED_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, [sendWs]);
 
   useEffect(() => {
     webrtc.setSendWs(sendWs);
@@ -1124,6 +1159,12 @@ export default function App() {
             },
           } satisfies ClientMessage)
         );
+        ws.send(
+          JSON.stringify({
+            type: 'ai:auth',
+            payload: { token: readAiSessionToken() },
+          } satisfies ClientMessage)
+        );
       };
 
       ws.onmessage = (evt) => {
@@ -1397,6 +1438,15 @@ export default function App() {
             });
             setSelectedAnnotationId((curr) => (curr === msg.payload.id ? null : curr));
             break;
+
+          case 'npc:say': {
+            if (msg.payload.sceneId === viewSceneIdRef.current) {
+              const speech = msg.payload;
+              setNpcSpeeches((prev) => [...prev.slice(-11), speech]);
+              if (speech.voice) audioSynth.playNpcVoice(speech.voice);
+            }
+            break;
+          }
 
           case 'attack:triggered': {
             const targetSceneId = msg.payload.sceneId || msg.payload.effect?.sceneId;
@@ -2209,7 +2259,9 @@ export default function App() {
         toZ,
         color: attacker.color || '#f97316',
         attackerName: attacker.name,
+        attackerId: attacker.id,
         targetName: targetMini?.name,
+        targetId: targetMini?.id,
         sceneId: viewSceneIdRef.current,
         timestamp: Date.now(),
       };
@@ -4031,6 +4083,11 @@ export default function App() {
         portalPickMode={Boolean(portalPickState)}
         onPickPortalCell={handleConfirmPickPortalDestination}
         attackEffect={attackEffect}
+        npcSpeeches={npcSpeeches}
+        onNpcInteract={(npcId, playerMiniId) => {
+          setNpcTalk({ npcId, playerMiniId });
+          sendWs({ type: 'npc:interact', payload: { npcId, playerMiniId } });
+        }}
         onTriggerAttack={handleTriggerAttack}
         cameraCommand={cameraCommand}
         onSelectMini={(id) => {
@@ -4065,6 +4122,26 @@ export default function App() {
         }}
         onDismissContextMenu={() => setContextMenu(null)}
       />
+      {npcTalk && role === 'player' && (() => {
+        const npc = roomState.miniatures[npcTalk.npcId];
+        const me = roomState.miniatures[npcTalk.playerMiniId];
+        const near =
+          npc && me && (npc.sceneId || '') === (me.sceneId || '') && Math.hypot(npc.x - me.x, npc.z - me.z) <= 4.5;
+        if (!near || toolMode !== 'interact') return null;
+        return (
+          <NpcTalkBox
+            npcName={npc.name}
+            aiEnabled={hasAiAccount}
+            onClose={() => setNpcTalk(null)}
+            onSay={(text) =>
+              sendWs({
+                type: 'npc:talk',
+                payload: { npcId: npcTalk.npcId, playerMiniId: npcTalk.playerMiniId, text },
+              })
+            }
+          />
+        );
+      })()}
 
       {!inLobby && role === 'gm' && (selectedMiniIds.length > 1 || copiedGroup) && (
         <div className="fixed left-1/2 top-16 z-40 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-full border border-emerald-500/70 bg-[#101620]/95 px-3 py-1.5 text-xs text-stone-100 shadow-xl">

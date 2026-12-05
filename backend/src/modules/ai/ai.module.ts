@@ -9,5 +9,6 @@ import { JwtAuthGuard } from './jwt-auth.guard';
   imports: [AuthModule],
   controllers: [AiController],
   providers: [AiService, JwtAuthGuard, PrismaService],
+  exports: [AiService],
 })
 export class AiModule {}

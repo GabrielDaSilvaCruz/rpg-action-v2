@@ -136,6 +136,11 @@ export interface MiniatureData {
   collisionDepth?: number | null;
   sheet?: CharacterSheet;
   sceneId?: string; // ID do mapa/cenário em que esta miniatura se encontra
+  aiControlled?: boolean; // Personagem anda sozinho pelo mapa (IA roda no servidor: backend/src/modules/rooms/npc-ai)
+  aiUsePortals?: boolean; // Com IA ativa: entra em portais, visita o outro mapa e volta para onde estava
+  recruitedByUserId?: string; // Conta que recrutou este personagem pelo diálogo
+  recruitedByName?: string; // Nome exibido do recrutador / grupo
+  recruitedPlayerMiniId?: string; // Personagem que o recrutado segue continuamente
 }
 
 export interface RoomUser {
@@ -164,6 +169,17 @@ export interface DiceRollEvent {
   timestamp: number;
 }
 
+/** Fala de um personagem da IA (balao em cima dele). Vem do servidor como npc:say. */
+export interface NpcSpeechEvent {
+  id: string;
+  miniId: string;
+  text: string;
+  sceneId: string;
+  shout: boolean;
+  /** Pasta de vozes em /sfx/voices (goblin, undead, monster, human). */
+  voice?: 'goblin' | 'undead' | 'monster' | 'human';
+}
+
 export interface BlockedMovementLogEntry {
   id: string;
   timestamp: number;
@@ -180,7 +196,9 @@ export interface AttackEffectEvent {
   toZ: number;
   color?: string;
   attackerName?: string;
+  attackerId?: string;
   targetName?: string;
+  targetId?: string;
   sceneId?: string;
   timestamp: number;
 }
@@ -433,6 +451,12 @@ export type ClientMessage =
   | { type: 'annotation:update'; payload: { id: string; patch: Partial<MapAnnotation>; sceneId?: string } }
   | { type: 'annotation:delete'; payload: { id: string; sceneId?: string } }
   | { type: 'attack:trigger'; payload: { effect: AttackEffectEvent; sceneId?: string } }
+  /** Conta logada (token do assistente de IA): o servidor usa o provedor de IA dela nas falas dos NPCs. */
+  | { type: 'ai:auth'; payload: { token: string | null } }
+  /** Jogador puxou conversa com um NPC (clique no modo interagir). */
+  | { type: 'npc:interact'; payload: { npcId: string; playerMiniId: string } }
+  /** Jogador disse algo para o NPC; ele responde com a IA do jogador. */
+  | { type: 'npc:talk'; payload: { npcId: string; playerMiniId: string; text: string } }
   | {
       type: 'ruler:update';
       payload: {
@@ -498,6 +522,7 @@ export type ServerMessage =
   | { type: 'annotation:updated'; payload: { annotation: MapAnnotation; sceneId?: string } }
   | { type: 'annotation:deleted'; payload: { id: string; sceneId?: string } }
   | { type: 'attack:triggered'; payload: { effect: AttackEffectEvent; sceneId?: string } }
+  | { type: 'npc:say'; payload: NpcSpeechEvent }
   | { type: 'ruler:updated'; payload: { ruler: RulerMeasurement } }
   | { type: 'map:restored'; payload: any }
   | { type: 'room:preset_applied'; payload: any }

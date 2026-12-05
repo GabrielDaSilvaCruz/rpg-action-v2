@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
+  NpcSpeechEvent,
   AnnotationKind,
   AttackEffectEvent,
   BASE_THICKNESS,
@@ -125,6 +126,10 @@ interface TabletopViewportProps {
   portalPickMode?: boolean;
   onPickPortalCell?: (x: number, z: number) => void;
   attackEffect?: AttackEffectEvent | null;
+  /** Falas dos NPCs com IA: viram baloes em cima do personagem. */
+  npcSpeeches?: NpcSpeechEvent[];
+  /** Jogador clicou num NPC para conversar (modo interagir). */
+  onNpcInteract?: (npcId: string, playerMiniId: string) => void;
   onTriggerAttack?: (attackerId: string, target: { targetId?: string; x: number; z: number }) => void;
   cameraCommand: { preset: CameraPreset; seq: number } | null;
   onSelectMini: (id: string | null) => void;
@@ -431,6 +436,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   portalPickMode = false,
   onPickPortalCell,
   attackEffect = null,
+  npcSpeeches,
+  onNpcInteract,
   onTriggerAttack,
   cameraCommand,
   onSelectMini,
@@ -475,6 +482,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     portalPickMode,
     onPickPortalCell,
     onTriggerAttack,
+    onNpcInteract,
     onSelectMini,
     onSelectMinis,
     onSelectAnnotation,
@@ -512,6 +520,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     portalPickMode,
     onPickPortalCell,
     onTriggerAttack,
+    onNpcInteract,
     onSelectMini,
     onSelectMinis,
     onSelectAnnotation,
@@ -539,6 +548,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     syncDiceRolls: (rolls: DiceRollEvent[], state: RoomState) => void;
     applyCameraPreset: (preset: CameraPreset) => void;
     triggerAttackVisual: (effect: AttackEffectEvent) => void;
+    showSpeech: (speech: NpcSpeechEvent) => void;
     syncBoardBounds: (cols: number, rows: number) => void;
     updateSelectionVisuals: (selectedId: string | null, selectedIds?: string[]) => void;
     updateLayerVisuals: (layer: 'all' | 'characters' | 'props') => void;
@@ -2866,6 +2876,128 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       cameraTargetPos = new THREE.Vector3(mini.x + 3.8, surfY + 4.5, mini.z + 4.8);
     };
 
+    // Baloes de fala dos NPCs: sprite com textura de canvas preso ao grupo
+    // da miniatura (anda junto com ela e sempre olha para a camera).
+    const activeSpeeches: Array<{
+      miniId: string;
+      sprite: THREE.Sprite;
+      mat: THREE.SpriteMaterial;
+      tex: THREE.Texture;
+      baseW: number;
+      baseH: number;
+      born: number;
+      until: number;
+    }> = [];
+    const removeSpeechAt = (index: number) => {
+      const sp = activeSpeeches[index];
+      sp.sprite.parent?.remove(sp.sprite);
+      sp.tex.dispose();
+      sp.mat.dispose();
+      activeSpeeches.splice(index, 1);
+    };
+    const showSpeech = (speech: NpcSpeechEvent) => {
+      const entry = miniEntries.get(speech.miniId);
+      if (!entry || !entry.group.visible) return;
+      // Conversa com NPC em andamento: cada fala mantem os dois virados um
+      // para o outro um pouco mais.
+      if (
+        activeNpcInteraction &&
+        (speech.miniId === activeNpcInteraction.npcId || speech.miniId === activeNpcInteraction.playerId)
+      ) {
+        activeNpcInteraction.expiresAt = Math.max(activeNpcInteraction.expiresAt, performance.now() + 10000);
+      }
+      for (let i = activeSpeeches.length - 1; i >= 0; i -= 1) {
+        if (activeSpeeches[i].miniId === speech.miniId) removeSpeechAt(i);
+      }
+
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const font = `${speech.shout ? 'bold ' : ''}34px Georgia, "Times New Roman", serif`;
+      ctx.font = font;
+      const words = speech.text.split(/\s+/);
+      const maxLineW = 460;
+      const lines: string[] = [];
+      let line = '';
+      for (const word of words) {
+        const test = line ? `${line} ${word}` : word;
+        if (ctx.measureText(test).width > maxLineW && line) {
+          lines.push(line);
+          line = word;
+        } else {
+          line = test;
+        }
+      }
+      if (line) lines.push(line);
+      const padX = 26;
+      const padY = 16;
+      const lineH = 42;
+      const tail = 18;
+      const textW = Math.max(...lines.map((l) => ctx.measureText(l).width));
+      canvas.width = Math.ceil(textW + padX * 2 + 8);
+      canvas.height = Math.ceil(lines.length * lineH + padY * 2 + tail + 8);
+      ctx.font = font;
+
+      const w = canvas.width - 8;
+      const h = canvas.height - tail - 8;
+      const x0 = 4;
+      const y0 = 4;
+      const r = 18;
+      ctx.beginPath();
+      ctx.moveTo(x0 + r, y0);
+      ctx.lineTo(x0 + w - r, y0);
+      ctx.quadraticCurveTo(x0 + w, y0, x0 + w, y0 + r);
+      ctx.lineTo(x0 + w, y0 + h - r);
+      ctx.quadraticCurveTo(x0 + w, y0 + h, x0 + w - r, y0 + h);
+      ctx.lineTo(x0 + w / 2 + 14, y0 + h);
+      ctx.lineTo(x0 + w / 2, y0 + h + tail);
+      ctx.lineTo(x0 + w / 2 - 14, y0 + h);
+      ctx.lineTo(x0 + r, y0 + h);
+      ctx.quadraticCurveTo(x0, y0 + h, x0, y0 + h - r);
+      ctx.lineTo(x0, y0 + r);
+      ctx.quadraticCurveTo(x0, y0, x0 + r, y0);
+      ctx.closePath();
+      ctx.fillStyle = speech.shout ? '#fff1ee' : '#f7efd8';
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = speech.shout ? '#b91c1c' : '#4a3520';
+      ctx.stroke();
+      ctx.fillStyle = speech.shout ? '#7f1d1d' : '#2b1d10';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      lines.forEach((l, i) => {
+        ctx.fillText(l, x0 + w / 2, y0 + padY + lineH * i + lineH / 2);
+      });
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      const mat = new THREE.SpriteMaterial({
+        map: tex,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        opacity: 0,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.center.set(0.5, 0);
+      sprite.renderOrder = 999;
+
+      // Fica logo acima da cabeca do modelo.
+      const box = new THREE.Box3().setFromObject(entry.animVisual || entry.group);
+      const groupScale = entry.group.scale.y || 1;
+      const headY = box.isEmpty() ? 1.6 : box.max.y - entry.group.position.y;
+      sprite.position.set(0, (headY + 0.2) / groupScale, 0);
+      const pxToWorld = 1 / 190;
+      const baseW = (canvas.width * pxToWorld) / groupScale;
+      const baseH = (canvas.height * pxToWorld) / groupScale;
+      sprite.scale.set(baseW * 0.7, baseH * 0.7, 1);
+      entry.group.add(sprite);
+
+      const now = performance.now();
+      const duration = Math.min(6500, 2400 + speech.text.length * 55);
+      activeSpeeches.push({ miniId: speech.miniId, sprite, mat, tex, baseW, baseH, born: now, until: now + duration });
+    };
+
     const triggerAttackVisual = (effect: AttackEffectEvent) => {
       audioSynth.playAttackExplosion();
       const rs = propsRef.current.roomState;
@@ -3064,6 +3196,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       syncDiceRolls,
       applyCameraPreset,
       triggerAttackVisual,
+      showSpeech,
       syncBoardBounds,
       updateSelectionVisuals,
       updateLayerVisuals,
@@ -3764,12 +3897,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const rs = propsRef.current.roomState;
           const clickedMini = rs.miniatures[clickedId];
           const playerMini = Object.values(rs.miniatures).find(
-            (mini) => !mini.isPropOnly && canUserControlMini(mini)
+            (mini) => !mini.isPropOnly && !mini.aiControlled && canUserControlMini(mini)
           );
           const clickedIsNpc = Boolean(
             clickedMini &&
               !clickedMini.isPropOnly &&
-              (clickedMini.ownerName === '__GM__' || clickedMini.sheet?.isMonster)
+              (clickedMini.ownerName === '__GM__' ||
+                clickedMini.sheet?.isMonster ||
+                clickedMini.aiControlled)
           );
           if (clickedIsNpc && playerMini && playerMini.id !== clickedId) {
             const distance = Math.hypot(
@@ -3781,9 +3916,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 ? {
                     npcId: clickedId,
                     playerId: playerMini.id,
-                    expiresAt: performance.now() + 6000,
+                    expiresAt: performance.now() + 9000,
                   }
                 : null;
+            if (activeNpcInteraction) {
+              propsRef.current.onNpcInteract?.(clickedId, playerMini.id);
+            }
           }
         }
 
@@ -4772,7 +4910,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           return Boolean(
             mini &&
               !mini.isPropOnly &&
-              (mini.sheet?.isMonster || mini.ownerName === '__GM__')
+              (mini.sheet?.isMonster || mini.ownerName === '__GM__' || mini.aiControlled)
           );
         };
         // Conversa automatica por proximidade acontece so entre NPCs/monstros.
@@ -5114,6 +5252,24 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       });
 
       // Animação de ataques (linha + projétil + explosão no alvo)
+      // Baloes de fala: entram com um "pop" e somem suavemente.
+      if (activeSpeeches.length > 0) {
+        const nowMs = performance.now();
+        for (let i = activeSpeeches.length - 1; i >= 0; i -= 1) {
+          const sp = activeSpeeches[i];
+          const age = nowMs - sp.born;
+          const left = sp.until - nowMs;
+          if (left <= 0) {
+            removeSpeechAt(i);
+            continue;
+          }
+          const pop = Math.min(1, age / 180);
+          const s = 0.7 + 0.3 * (1 - Math.pow(1 - pop, 3));
+          sp.sprite.scale.set(sp.baseW * s, sp.baseH * s, 1);
+          sp.mat.opacity = left < 450 ? left / 450 : Math.min(1, age / 140);
+        }
+      }
+
       for (let i = activeAttacks.length - 1; i >= 0; i -= 1) {
         const atk = activeAttacks[i];
         atk.age += dt;
@@ -5716,6 +5872,21 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       sceneSyncRef.current?.capturePhoto();
     }
   }, [photoCommand]);
+
+  // Mostra cada fala nova de NPC uma unica vez.
+  const shownSpeechIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!npcSpeeches || npcSpeeches.length === 0) return;
+    const shown = shownSpeechIdsRef.current;
+    for (const speech of npcSpeeches) {
+      if (shown.has(speech.id)) continue;
+      shown.add(speech.id);
+      sceneSyncRef.current?.showSpeech(speech);
+    }
+    if (shown.size > 200) {
+      shownSpeechIdsRef.current = new Set(npcSpeeches.map((sp) => sp.id));
+    }
+  }, [npcSpeeches]);
 
   const lastAttackIdRef = useRef<string | null>(null);
   useEffect(() => {
