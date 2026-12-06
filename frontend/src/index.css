@@ -48,3 +48,19 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(217, 119, 6, 0.55);
 }
+
+/* Combate por turnos: faixa "Vez de X" entrando da esquerda e sumindo. */
+@keyframes combat-turn-banner {
+  0% { opacity: 0; transform: translateX(-40%) scaleY(0.6); }
+  15% { opacity: 1; transform: translateX(0) scaleY(1); }
+  80% { opacity: 1; transform: translateX(0) scaleY(1); }
+  100% { opacity: 0; transform: translateX(30%) scaleY(0.8); }
+}
+.combat-turn-banner {
+  animation: combat-turn-banner 2.2s ease-out forwards;
+}
+
+/* "Fim do combate!": fica mais tempo na tela. */
+.combat-finish-banner {
+  animation: combat-turn-banner 5.8s ease-out forwards;
+}

@@ -79,6 +79,10 @@ export interface SheetAttack {
   name: string;
   bonus: string;
   damage: string;
+  /** false = não rola acerto (acerta sozinho, só rola dano). Padrão: rola d20 + bônus contra a CA. */
+  needsHit?: boolean;
+  /** Alcance em casas. Vazio = corpo a corpo (1), ou 12 se o nome parece de distância. */
+  range?: number;
 }
 
 export interface CharacterSheet {
@@ -136,7 +140,11 @@ export interface MiniatureData {
   collisionDepth?: number | null;
   sheet?: CharacterSheet;
   sceneId?: string; // ID do mapa/cenário em que esta miniatura se encontra
-  aiControlled?: boolean; // Personagem anda sozinho pelo mapa (IA roda no servidor: backend/src/modules/rooms/npc-ai)
+  aiControlled?: boolean;
+  /** 0 PV em combate: salvaguardas contra a morte (D&D 5e). */
+  deathSaves?: { successes: number; failures: number; stable: boolean; dead?: boolean } | null;
+  /** Morreu em combate: vai apagando na tela até o servidor remover. */
+  dead?: boolean; // Personagem anda sozinho pelo mapa (IA roda no servidor: backend/src/modules/rooms/npc-ai)
   aiUsePortals?: boolean; // Com IA ativa: entra em portais, visita o outro mapa e volta para onde estava
   recruitedByUserId?: string; // Conta que recrutou este personagem pelo diálogo
   recruitedByName?: string; // Nome exibido do recrutador / grupo
@@ -313,6 +321,68 @@ export interface CombatState {
   turnIndex: number;
   entries: InitiativeEntry[];
   lastUpdated?: number;
+  /** Mapa onde o combate acontece (só os personagens dele entram). */
+  sceneId?: string;
+  /** 'initiative' enquanto rolam a iniciativa; 'turns' quando os turnos começaram. */
+  phase?: 'initiative' | 'turns';
+  /** Vez atual: onde começou, quanto pode andar e quantos ataques já fez. */
+  turn?: {
+    miniId: string;
+    x: number;
+    z: number;
+    moveMax: number;
+    attacks: number;
+    startedAt: number;
+    approaching?: boolean;
+    deathSaveRolled?: boolean;
+  } | null;
+  turnKey?: string;
+  /** Como o combate começou ("Guarda partiu para cima de Eldrin!"). */
+  reason?: string;
+  /** Ataque da vez: escolhido -> rola acerto -> rola dano. */
+  action?: CombatAction | null;
+  /** Última salvaguarda contra a morte / morte (para a faixa de resultado). */
+  deathEvent?: {
+    id: string;
+    miniId: string;
+    name: string;
+    kind: 'success' | 'failure' | 'stable' | 'dead' | 'revived';
+    roll?: number;
+    successes?: number;
+    failures?: number;
+    at: number;
+  } | null;
+}
+
+export interface CombatAction {
+  id: string;
+  attackerId: string;
+  attackerName: string;
+  targetId: string;
+  targetName: string;
+  attackIndex: number;
+  attackName: string;
+  bonus: number;
+  damage: string;
+  needsHit: boolean;
+  targetAc: number;
+  stage: 'hit' | 'damage' | 'done';
+  at: number;
+  hitRoll?: number;
+  hitTotal?: number;
+  hit?: boolean;
+  crit?: boolean;
+  fumble?: boolean;
+  damageRolls?: number[];
+  damageTotal?: number;
+  targetHp?: number;
+  targetMaxHp?: number;
+  downed?: boolean;
+  deathOutcome?: 'dying' | 'dead';
+  /** Golpe em quem já estava caído: tira salvaguarda(s). */
+  hitWhileDown?: boolean;
+  deathFailsAdded?: number;
+  deathFailures?: number;
 }
 
 export type SceneEnvironment =
@@ -488,7 +558,15 @@ export type ClientMessage =
   | { type: 'combat:next_turn' }
   | { type: 'combat:prev_turn' }
   | { type: 'combat:set_turn'; payload: { turnIndex: number } }
-  | { type: 'combat:end' };
+  | { type: 'combat:end' }
+  | {
+      type: 'combat:declare_attack';
+      payload: { attackerId: string; targetId: string; attackIndex?: number; attackName?: string };
+    }
+  | { type: 'combat:roll_hit' }
+  | { type: 'combat:roll_damage' }
+  | { type: 'combat:cancel_attack' }
+  | { type: 'combat:death_save' };
 
 // Server -> Client WebSocket events
 export type ServerMessage =
@@ -534,5 +612,6 @@ export type ServerMessage =
   | { type: 'music:updated'; payload: { music: MusicState | null } }
   | { type: 'music:state'; payload: any }
   | { type: 'combat:updated'; payload: { combat: CombatState | null } }
+  | { type: 'combat:finished'; payload: { text: string } }
   | { type: 'dice:rolled'; payload: { roll: DiceRollEvent } }
   | { type: 'error'; payload: { message: string } };

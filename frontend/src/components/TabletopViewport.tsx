@@ -103,6 +103,45 @@ export interface ViewportContextMenuTarget {
   gridZ: number | null;
 }
 
+/**
+ * Deixa a miniatura transparente (efeito de morrer/apagar). Na primeira vez
+ * clona os materiais dela, para não apagar junto outras miniaturas que usam
+ * o mesmo modelo.
+ */
+function applyFadeOpacity(group: THREE.Object3D, opacity: number) {
+  group.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.material) return;
+    if (!mesh.userData.fadeCloned) {
+      mesh.material = Array.isArray(mesh.material)
+        ? mesh.material.map((m) => m.clone())
+        : mesh.material.clone();
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      mesh.userData.fadeOrig = mats.map((m) => ({
+        opacity: m.opacity,
+        transparent: m.transparent,
+        depthWrite: m.depthWrite,
+      }));
+      mesh.userData.fadeCloned = true;
+    }
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const orig = mesh.userData.fadeOrig as { opacity: number; transparent: boolean; depthWrite: boolean }[];
+    mats.forEach((m, i) => {
+      const o = orig[i] || { opacity: 1, transparent: false, depthWrite: true };
+      if (opacity >= 0.999) {
+        m.opacity = o.opacity;
+        m.transparent = o.transparent;
+        m.depthWrite = o.depthWrite;
+      } else {
+        m.transparent = true;
+        m.opacity = o.opacity * opacity;
+        m.depthWrite = opacity > 0.9 && o.depthWrite;
+      }
+      m.needsUpdate = true;
+    });
+  });
+}
+
 interface TabletopViewportProps {
   roomState: RoomState | null;
   role: Role;
@@ -160,6 +199,8 @@ interface MiniVisualEntry {
   walkPhase: number;
   walkBlend: number;
   walkHoldTimer: number;
+  /** Opacidade atual (morrendo = meio apagado; morto = vai a 0 e some). */
+  fadeOpacity?: number;
   idleElapsed: number;
   idleGestureElapsed: number;
   idleGestureStyle: number;
@@ -555,6 +596,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     updateLayerVisuals: (layer: 'all' | 'characters' | 'props') => void;
     syncEnvironment: (env?: SceneEnvironment) => void;
     focusOnMini: (miniId: string) => void;
+    focusOnAction: (attackerId: string, targetId: string) => void;
     capturePhoto: () => void;
   } | null>(null);
 
@@ -1816,13 +1858,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     turnSpotLight.position.set(0, 3.8, 0);
     const turnLightTarget = new THREE.Object3D();
     turnSpotLight.target = turnLightTarget;
-    turnHighlightGroup.add(turnSpotLight);
-    turnHighlightGroup.add(turnLightTarget);
+    // Sem holofote: a vez aparece só pelo anel no chão e pela etiqueta.
 
     // Luz de preenchimento suave ao redor da miniatura
     const turnPointLight = new THREE.PointLight(0xfbbf24, 2.2, 5, 1.5);
     turnPointLight.position.set(0, 1.1, 0);
-    turnHighlightGroup.add(turnPointLight);
+
 
     // Feixe volumétrico de luz translúcido descendo do céu
     const beamGeo = new THREE.CylinderGeometry(0.22, 0.85, 3.8, 32, 1, true);
@@ -1836,7 +1877,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       depthWrite: false,
     });
     const turnBeamMesh = new THREE.Mesh(beamGeo, beamMat);
-    turnHighlightGroup.add(turnBeamMesh);
+
 
     // Anel / Halo no chão pulsante e giratório
     const turnHaloGeo = new THREE.RingGeometry(0.55, 0.72, 32);
@@ -1878,7 +1919,41 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       metalness: 0.8,
     });
     const turnGemMesh = new THREE.Mesh(gemGeo, gemMat);
-    turnHighlightGroup.add(turnGemMesh);
+
+    // Etiqueta simples "Vez de X" acima do personagem da vez.
+    const turnLabelCanvas = document.createElement('canvas');
+    turnLabelCanvas.width = 512;
+    turnLabelCanvas.height = 96;
+    const turnLabelTex = new THREE.CanvasTexture(turnLabelCanvas);
+    turnLabelTex.colorSpace = THREE.SRGBColorSpace;
+    const turnLabelMat = new THREE.SpriteMaterial({ map: turnLabelTex, transparent: true, depthTest: false });
+    const turnLabelSprite = new THREE.Sprite(turnLabelMat);
+    turnLabelSprite.renderOrder = 999;
+    turnLabelSprite.scale.set(1.0, 0.19, 1);
+    turnHighlightGroup.add(turnLabelSprite);
+    let turnLabelText = '';
+    const drawTurnLabel = (text: string) => {
+      if (text === turnLabelText) return;
+      turnLabelText = text;
+      const ctx = turnLabelCanvas.getContext('2d');
+      if (!ctx) return;
+      ctx.clearRect(0, 0, turnLabelCanvas.width, turnLabelCanvas.height);
+      ctx.font = 'bold 40px Georgia, "Times New Roman", serif';
+      const w = Math.min(500, ctx.measureText(text).width + 44);
+      const x = (turnLabelCanvas.width - w) / 2;
+      ctx.fillStyle = 'rgba(12, 14, 20, 0.82)';
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.9)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(x, 14, w, 68, 34);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fde68a';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, turnLabelCanvas.width / 2, 49, 470);
+      turnLabelTex.needsUpdate = true;
+    };
 
     scene.add(turnHighlightGroup);
 
@@ -2880,6 +2955,35 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       cameraTargetPos = new THREE.Vector3(mini.x + 3.8, surfY + 4.5, mini.z + 4.8);
     };
 
+    // Camera de batalha (estilo RPG de turno): por cima do ombro de quem ataca,
+    // olhando para o meio entre ele e o alvo.
+    const focusOnAction = (attackerId: string, targetId: string) => {
+      const rs = propsRef.current.roomState;
+      const a = rs?.miniatures[attackerId];
+      const t = rs?.miniatures[targetId];
+      if (!a || !t) {
+        if (a) focusOnMini(attackerId);
+        return;
+      }
+      const ay = getSurfaceYForCoord(rs, a.x, a.z);
+      const ty = getSurfaceYForCoord(rs, t.x, t.z);
+      let dx = t.x - a.x;
+      let dz = t.z - a.z;
+      const len = Math.hypot(dx, dz) || 1;
+      dx /= len;
+      dz /= len;
+      // Perpendicular para a camera ficar de lado (atras do ombro direito).
+      const px = -dz;
+      const pz = dx;
+      const back = Math.min(5.5, 2.6 + len * 0.35);
+      cameraTargetLook = new THREE.Vector3((a.x + t.x) / 2, (ay + ty) / 2 + 0.5, (a.z + t.z) / 2);
+      cameraTargetPos = new THREE.Vector3(
+        a.x - dx * back + px * 1.8,
+        Math.max(ay, ty) + 2.6 + len * 0.25,
+        a.z - dz * back + pz * 1.8
+      );
+    };
+
     // Baloes de fala dos NPCs: sprite com textura de canvas preso ao grupo
     // da miniatura (anda junto com ela e sempre olha para a camera).
     const activeSpeeches: Array<{
@@ -3206,6 +3310,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       updateLayerVisuals,
       syncEnvironment,
       focusOnMini,
+      focusOnAction,
       capturePhoto,
     };
 
@@ -5016,6 +5121,22 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const charMoveFactor = 1 - Math.exp(-9.5 * dt);
       let anyMiniMoved = false;
       miniEntries.forEach((entry, miniId) => {
+        // Morte em combate: caído rolando salvaguarda fica meio apagado;
+        // morto vai apagando até sumir (o servidor remove depois).
+        {
+          const md = roomMinisMap?.[miniId];
+          const dyingNow = Boolean(
+            md && typeof md.hp === 'number' && md.hp <= 0 && md.deathSaves && !md.deathSaves.stable
+          );
+          const goal = md?.dead ? 0 : dyingNow ? 0.55 : 1;
+          const cur = entry.fadeOpacity ?? 1;
+          if (cur !== goal) {
+            const step = dt * (md?.dead ? 0.42 : 1.5);
+            const nextOpacity = cur > goal ? Math.max(goal, cur - step) : Math.min(goal, cur + step);
+            entry.fadeOpacity = nextOpacity;
+            applyFadeOpacity(entry.group, nextOpacity);
+          }
+        }
         const dx = entry.targetX - entry.group.position.x;
         const dz = entry.targetZ - entry.group.position.z;
         const dist = Math.hypot(dx, dz);
@@ -5133,10 +5254,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 entry.idleGestureElapsed = 0;
                 entry.talkBlend = 0;
                 visual.rotation.set(-Math.PI / 2, 0, 0);
+                // Na cama fica em cima do colchão; caído em combate fica no chão.
+                const onBed = Boolean(propsRef.current.roomState?.miniatures[miniId]?.restingOnId);
                 let lyingOffset = visual.userData.lyingOffset as
-                  | { x: number; y: number; z: number }
+                  | { x: number; y: number; z: number; onBed?: boolean }
                   | undefined;
-                if (!lyingOffset) {
+                if (!lyingOffset || lyingOffset.onBed !== onBed) {
                   // Mede o modelo já deitado e compensa o centro real, em vez
                   // de presumir onde está o pivô (cada GLB usa um diferente).
                   visual.position.set(0, 0, 0);
@@ -5145,11 +5268,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                   const worldCenter = lyingBox.getCenter(new THREE.Vector3());
                   const lyingSize = lyingBox.getSize(new THREE.Vector3());
                   const localCenter = entry.group.worldToLocal(worldCenter.clone());
-                  const mattressTop = 0.48;
+                  const mattressTop = onBed ? 0.48 : 0.04;
                   lyingOffset = {
                     x: -localCenter.x,
                     y: mattressTop + lyingSize.y / 2 - localCenter.y,
                     z: -localCenter.z,
+                    onBed,
                   };
                   visual.userData.lyingOffset = lyingOffset;
                 }
@@ -5647,7 +5771,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       // 🌟 Atualizar Holofote, Feixe de Luz e Halo da Vez de Iniciativa
       const combat = propsRef.current.roomState?.combat;
-      if (combat && combat.active && Array.isArray(combat.entries) && combat.entries.length > 0) {
+      if (
+        combat &&
+        combat.active &&
+        combat.phase !== 'initiative' &&
+        Array.isArray(combat.entries) &&
+        combat.entries.length > 0
+      ) {
         const activeEntry = combat.entries[combat.turnIndex];
         const activeMiniId = activeEntry?.miniId || activeEntry?.id;
         const visualMini = activeMiniId ? miniEntries.get(activeMiniId) : null;
@@ -5664,8 +5794,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           // Animações suaves em tempo real
           turnHaloMesh.rotation.y += dt * 1.5;
           turnInnerHaloMesh.rotation.y -= dt * 2.2;
-          turnGemMesh.rotation.y += dt * 1.8;
-          turnGemMesh.position.y = 1.95 + Math.sin(elapsed * 4.0) * 0.08;
+          drawTurnLabel(`Vez de ${propsRef.current.roomState?.miniatures[activeMiniId]?.name || 'alguém'}`);
+          const labelScale = Math.max(1, propsRef.current.roomState?.miniatures[activeMiniId]?.scaleMultiplier || 1);
+          turnLabelSprite.position.y = 1.75 * labelScale;
 
           const pulse = 1.0 + Math.sin(elapsed * 3.6) * 0.16;
           const beamPulse = 0.26 + Math.sin(elapsed * 3.0) * 0.09;
@@ -5811,6 +5942,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       turnInnerHaloMat.dispose();
       gemGeo.dispose();
       gemMat.dispose();
+      turnLabelTex.dispose();
+      turnLabelMat.dispose();
       const tableGeometries = new Set<THREE.BufferGeometry>();
       tableGroup.traverse((object) => {
         if (object instanceof THREE.Mesh) tableGeometries.add(object.geometry);
@@ -5889,7 +6022,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   const lastCombatTurnMiniRef = useRef<string | null>(null);
   useEffect(() => {
     const combat = roomState?.combat;
-    if (combat && combat.active && Array.isArray(combat.entries) && combat.entries.length > 0) {
+    if (
+      combat &&
+      combat.active &&
+      combat.phase !== 'initiative' &&
+      Array.isArray(combat.entries) &&
+      combat.entries.length > 0
+    ) {
       const active = combat.entries[combat.turnIndex];
       const targetId = active?.miniId || active?.id;
       if (targetId && targetId !== lastCombatTurnMiniRef.current) {
@@ -5899,7 +6038,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     } else {
       lastCombatTurnMiniRef.current = null;
     }
-  }, [roomState?.combat?.turnIndex, roomState?.combat?.active]);
+  }, [roomState?.combat?.turnIndex, roomState?.combat?.active, roomState?.combat?.phase, roomState?.combat?.turnKey]);
 
   useEffect(() => {
     if (cameraCommand) {
@@ -5912,6 +6051,46 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       sceneSyncRef.current?.capturePhoto();
     }
   }, [photoCommand]);
+
+  // Combate: camera acompanha o ataque e mostra o resultado em cima do alvo.
+  const combatActionSeenRef = useRef<string>('');
+  const combatAction = roomState?.combat?.active ? roomState.combat.action : null;
+  useEffect(() => {
+    const a = combatAction;
+    if (!a) return;
+    const key = `${a.id}:${a.stage}`;
+    if (combatActionSeenRef.current === key) return;
+    const firstSight = !combatActionSeenRef.current.startsWith(`${a.id}:`);
+    combatActionSeenRef.current = key;
+    if (firstSight || a.stage === 'hit') {
+      sceneSyncRef.current?.focusOnAction(a.attackerId, a.targetId);
+    }
+    let text = '';
+    if (a.stage === 'done' && a.hit === false) {
+      text = a.fumble ? 'Falha crítica! Errou!' : `Errou! (${a.hitTotal} vs CA ${a.targetAc})`;
+    } else if (a.stage === 'damage' && a.hit) {
+      text = a.crit ? 'CRÍTICO!' : `Acertou! (${a.hitTotal} vs CA ${a.targetAc})`;
+    } else if (a.stage === 'done' && a.hitWhileDown) {
+      text =
+        a.deathOutcome === 'dead'
+          ? 'Morreu!'
+          : `-${a.deathFailsAdded || 1} salvaguarda (${a.deathFailures}/3)`;
+    } else if (a.stage === 'done' && typeof a.damageTotal === 'number') {
+      text = `-${a.damageTotal} PV${a.crit ? ' (crítico)' : ''}${
+        a.deathOutcome === 'dead' ? ' · Morreu!' : a.downed ? ' · Caiu!' : ''
+      }`;
+    }
+    if (text) {
+      sceneSyncRef.current?.showSpeech({
+        id: `cb-${key}`,
+        miniId: a.targetId,
+        text,
+        sceneId: roomState?.combat?.sceneId || '',
+        shout: true,
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [combatAction?.id, combatAction?.stage]);
 
   // Mostra cada fala nova de NPC uma unica vez.
   const shownSpeechIdsRef = useRef<Set<string>>(new Set());

@@ -44,6 +44,48 @@ export class RoomsController {
   }
 
   /**
+   * Voz dos NPCs: repassa para o serviço de voz (container `tts`, vozes
+   * neurais do Edge) e devolve o MP3. Só vozes e ajustes da lista abaixo.
+   */
+  @Get('tts')
+  async npcVoice(
+    @Query('text') text: string,
+    @Query('voice') voice: string,
+    @Query('rate') rate: string,
+    @Query('pitch') pitch: string,
+    @Res() res: any
+  ) {
+    const clean = String(text || '').trim().slice(0, 400);
+    if (!clean) throw new BadRequestException('Texto vazio');
+    const allowed = new Set([
+      'pt-BR-AntonioNeural',
+      'pt-BR-FranciscaNeural',
+      'pt-PT-DuarteNeural',
+      'pt-PT-RaquelNeural',
+    ]);
+    const v = allowed.has(voice) ? voice : 'pt-BR-AntonioNeural';
+    const r = /^[+-]\d{1,2}%$/.test(rate || '') ? rate : '+0%';
+    const p = /^[+-]\d{1,2}Hz$/.test(pitch || '') ? pitch : '+0Hz';
+    const base = process.env.TTS_URL || 'http://tts:5050';
+    const url = `${base}/tts?voice=${encodeURIComponent(v)}&rate=${encodeURIComponent(r)}&pitch=${encodeURIComponent(p)}&text=${encodeURIComponent(clean)}`;
+    let response: Response;
+    try {
+      response = await fetch(url, { signal: AbortSignal.timeout(20000) });
+    } catch {
+      res.status(503).send({ error: 'Serviço de voz indisponível' });
+      return;
+    }
+    if (!response.ok) {
+      res.status(502).send({ error: 'Falha ao gerar a voz' });
+      return;
+    }
+    const buffer = Buffer.from(await response.arrayBuffer());
+    res.header('Content-Type', 'audio/mpeg');
+    res.header('Cache-Control', 'public, max-age=86400');
+    res.send(buffer);
+  }
+
+  /**
    * Proxy para assets remotos (evita bloqueios de CORS em modelos 3D)
    */
   @Get('assets/proxy')

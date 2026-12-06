@@ -60,6 +60,9 @@ import {
   VolumeX,
   X,
   Bot,
+  Megaphone,
+  MessageSquare,
+  MessageSquareOff,
 } from 'lucide-react';
 import {
   BlockedMovementLogEntry,
@@ -119,6 +122,7 @@ import { YouTubeSyncPlayer } from './YouTubeSyncPlayer';
 import { ModelPreview3D } from './ModelPreview3D';
 import { AIAssistantDialog } from './AIAssistantDialog';
 import { apiUrl } from '../utils/backendUrl';
+import { combatMoveLeft } from '../utils/combatTurns';
 import {
   HERO_SHEET_TEMPLATES,
   MONSTER_SHEET_TEMPLATES,
@@ -196,6 +200,11 @@ interface TabletopHUDProps {
   onCapturePhoto?: () => void;
   onChangeFollowCamera?: (mode: FollowCameraMode) => void;
   onToggleMute: () => void;
+  npcVoiceOn?: boolean;
+  npcVoiceSupported?: boolean;
+  onToggleNpcVoice?: () => void;
+  showBalloons?: boolean;
+  onToggleBalloons?: () => void;
   onSwitchRole: (nextRole: Role) => void;
   onOpenSheet: (miniId: string) => void;
   onControlMusic: (payload: {
@@ -470,6 +479,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   onCapturePhoto,
   onChangeFollowCamera,
   onToggleMute,
+  npcVoiceOn,
+  npcVoiceSupported,
+  onToggleNpcVoice,
+  showBalloons,
+  onToggleBalloons,
   onSwitchRole,
   onOpenSheet,
   onControlMusic,
@@ -1671,8 +1685,13 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       e.name.toLowerCase() === userName.toLowerCase()
   );
   const playerNeedsRoll = Boolean(playerEntry && !playerEntry.hasRolled);
-  const activeCombatEntry =
-    roomState?.combat?.entries && roomState.combat.entries[roomState.combat.turnIndex];
+  const combatRolling = Boolean(roomState?.combat?.active && roomState.combat.phase === 'initiative');
+  const activeCombatEntry = combatRolling
+    ? undefined
+    : roomState?.combat?.entries && roomState.combat.entries[roomState.combat.turnIndex];
+  const combatMovesLeft = roomState ? combatMoveLeft(roomState) : null;
+  const combatAttacked = Boolean(roomState?.combat?.turn && (roomState.combat.turn.attacks || 0) >= 1);
+  const combatRolledCount = roomState?.combat?.entries?.filter((e) => e.hasRolled).length ?? 0;
   const isMyTurn = Boolean(
     roomState?.combat?.active &&
       activeCombatEntry &&
@@ -1795,6 +1814,32 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               {muted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5" />}
             </button>
 
+            {/* Voz falada dos NPCs */}
+            {npcVoiceSupported && onToggleNpcVoice && (
+              <button
+                type="button"
+                onClick={onToggleNpcVoice}
+                title={npcVoiceOn ? 'NPCs falando em voz alta (clique para só texto)' : 'NPCs só em texto (clique para ouvir a voz)'}
+                aria-label={npcVoiceOn ? 'Desligar voz dos NPCs' : 'Ligar voz dos NPCs'}
+                className={`p-1 transition-colors cursor-pointer ${npcVoiceOn ? 'text-amber-400' : 'text-stone-500'} hover:text-amber-300`}
+              >
+                <Megaphone className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            {/* Balões de fala em cima dos personagens */}
+            {onToggleBalloons && (
+              <button
+                type="button"
+                onClick={onToggleBalloons}
+                title={showBalloons ? 'Balões de fala ligados (clique para esconder)' : 'Balões de fala escondidos (clique para mostrar)'}
+                aria-label={showBalloons ? 'Esconder balões de fala' : 'Mostrar balões de fala'}
+                className={`p-1 transition-colors cursor-pointer ${showBalloons ? 'text-amber-400' : 'text-stone-500'} hover:text-amber-300`}
+              >
+                {showBalloons ? <MessageSquare className="w-3.5 h-3.5" /> : <MessageSquareOff className="w-3.5 h-3.5" />}
+              </button>
+            )}
+
             {/* Quick Help / Shortcuts */}
             <button
               type="button"
@@ -1806,16 +1851,16 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               ?
             </button>
 
-            {/* GM Ask Initiative button */}
-            {role === 'gm' && !roomState?.combat?.active && (
+            {/* Iniciar combate (mestre ou jogador) */}
+            {!roomState?.combat?.active && (
               <button
                 type="button"
                 onClick={onStartCombat}
-                title="Pedir iniciativa para todos os combatentes"
+                title="Iniciar combate por turnos com os personagens deste cenário (rola a iniciativa)"
                 className="flex items-center gap-1 px-2 py-0.5 text-xs font-semibold bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 text-stone-950 rounded-md shadow border border-amber-400/50 transition-all cursor-pointer whitespace-nowrap animate-pulse ml-0.5"
               >
                 <Swords className="w-3 h-3" />
-                <span className="hidden md:inline">Iniciativa</span>
+                <span className="hidden md:inline">Combate</span>
               </button>
             )}
           </div>
@@ -2387,226 +2432,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         </div>
       )}
 
-      {/* Combat & Initiative Tracker Bar */}
-      {roomState?.combat?.active && (
-        <div className="pointer-events-auto mx-auto mt-2 w-full max-w-4xl bg-[#12161e]/95 backdrop-blur-md border border-amber-500/50 rounded-2xl shadow-2xl p-2.5 px-4 text-stone-100 flex flex-col gap-2 transition-all">
-          {/* Top Line of Tracker: Round, Active Combatant, Action Buttons */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <span className="flex items-center gap-1.5 px-2.5 py-0.5 bg-gradient-to-r from-amber-600 to-amber-500 text-stone-950 font-bold text-xs uppercase tracking-wider rounded-md shadow-sm">
-                <Swords className="w-3.5 h-3.5" />
-                <span>Rodada {roomState.combat.round || 1}</span>
-              </span>
-
-              {/* Active combatant announcement */}
-              {activeCombatEntry ? (
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="text-stone-400">Vez de:</span>
-                  <span className="font-display font-bold text-amber-300 text-sm flex items-center gap-1">
-                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                    {activeCombatEntry.name}
-                  </span>
-                  {typeof activeCombatEntry.hp === 'number' && typeof activeCombatEntry.maxHp === 'number' && (
-                    <span className="text-[11px] font-mono text-stone-400">
-                      ({activeCombatEntry.hp}/{activeCombatEntry.maxHp} PV)
-                    </span>
-                  )}
-                </div>
-              ) : null}
-            </div>
-
-            {/* Actions for GM and Players */}
-            <div className="flex items-center gap-2 flex-wrap">
-              {/* Player roll initiative prompt: can roll for ALL unrolled characters they own */}
-              {role === 'player' &&
-                roomState.combat.entries
-                  ?.filter((e) => !e.hasRolled && isMyMini(e.miniId, e.name))
-                  .map((unrolledEntry) => (
-                    <button
-                      key={unrolledEntry.id || unrolledEntry.miniId}
-                      type="button"
-                      onClick={() => onRollInitiative(unrolledEntry.miniId)}
-                      className="flex items-center gap-1.5 px-3 py-1 text-xs font-bold bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white rounded-lg shadow-lg border border-emerald-400/40 animate-bounce cursor-pointer"
-                    >
-                      <Dices className="w-3.5 h-3.5" />
-                      <span>Rolar {unrolledEntry.name} ({unrolledEntry.bonus >= 0 ? `+${unrolledEntry.bonus}` : unrolledEntry.bonus})</span>
-                    </button>
-                  ))}
-
-              {/* Player end my turn button */}
-              {isMyTurn && (
-                <button
-                  type="button"
-                  onClick={onNextTurn}
-                  className="flex items-center gap-1.5 px-3 py-1 text-xs font-bold bg-gradient-to-r from-amber-500 to-yellow-400 hover:from-amber-400 hover:to-yellow-300 text-stone-950 rounded-lg shadow-lg border border-amber-300 animate-pulse cursor-pointer"
-                >
-                  <span>Passar Minha Vez</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              )}
-
-              {/* GM Controls */}
-              {role === 'gm' && (
-                <>
-                  {onRollMonstersInitiative && (
-                    <button
-                      type="button"
-                      onClick={onRollMonstersInitiative}
-                      title="Rolar iniciativa apenas para os Monstros e NPCs (deixa os heróis rolarem pelos jogadores)"
-                      className="flex items-center gap-1 px-2.5 py-1 text-xs bg-[#1f2633] hover:bg-[#2b3547] text-rose-300 border border-rose-500/40 rounded-lg transition-colors cursor-pointer"
-                    >
-                      <Skull className="w-3.5 h-3.5 text-rose-400" />
-                      <span className="hidden sm:inline">Rolar Monstros</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={onRollAllInitiative}
-                    title="Rolar iniciativa para todos os combatentes de uma vez"
-                    className="flex items-center gap-1 px-2.5 py-1 text-xs bg-[#1f2633] hover:bg-[#2b3547] text-amber-300 border border-amber-500/30 rounded-lg transition-colors cursor-pointer"
-                  >
-                    <Dices className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Rolar Todos</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={onPrevTurn}
-                    title="Voltar para o turno anterior"
-                    className="p-1 px-2 text-xs bg-[#1f2633] hover:bg-[#2b3547] text-stone-300 border border-stone-700 rounded-lg transition-colors cursor-pointer"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={onNextTurn}
-                    title="Avançar para o próximo combatente (destaca miniatura com feixe de luz)"
-                    className="flex items-center gap-1.5 px-3 py-1 text-xs font-bold bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 text-stone-950 rounded-lg shadow-md border border-amber-400 cursor-pointer transition-all"
-                  >
-                    <span>Próximo</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={onEndCombat}
-                    title="Encerrar combate"
-                    className="p-1 px-2 text-xs bg-red-950/40 hover:bg-red-900/60 text-red-300 border border-red-800/50 rounded-lg transition-colors cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* Bottom Line: Horizontal Queue of Combatant Badges */}
-          <div className="flex items-center gap-2 overflow-x-auto pb-1 pt-0.5 scrollbar-thin">
-            {roomState.combat.entries?.map((entry, idx) => {
-              const isActive = idx === roomState.combat!.turnIndex;
-              return (
-                <div
-                  key={entry.id || entry.miniId}
-                  onClick={() => {
-                    onSelectMini(entry.miniId);
-                    if (role === 'gm') onSetTurn(idx);
-                  }}
-                  title={`Clique para focar na miniatura de ${entry.name}${role === 'gm' ? ' (mudar turno)' : ''}`}
-                  className={`flex-shrink-0 flex items-center gap-2 px-2.5 py-1.5 rounded-xl border transition-all cursor-pointer ${
-                    isActive
-                      ? 'bg-amber-500/20 border-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.45)] ring-2 ring-amber-400/80 scale-105'
-                      : 'bg-[#181d27]/90 border-stone-800 hover:border-stone-600 opacity-80 hover:opacity-100'
-                  }`}
-                >
-                  {/* Order Index */}
-                  <span className="text-[10px] font-mono-tabular text-stone-400">
-                    {idx + 1}º
-                  </span>
-
-                  {/* Initiative Score */}
-                  <span
-                    className={`font-mono font-bold text-xs px-1.5 py-0.5 rounded ${
-                      entry.hasRolled
-                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                        : 'bg-stone-800 text-stone-400 border border-stone-700'
-                    }`}
-                  >
-                    {entry.hasRolled ? entry.initiative : '?'}
-                  </span>
-
-                  {/* Icon / Monster vs Hero */}
-                  {entry.isMonster ? (
-                    <Skull className="w-3.5 h-3.5 text-red-400 flex-shrink-0" />
-                  ) : (
-                    <Shield className="w-3.5 h-3.5 text-sky-400 flex-shrink-0" />
-                  )}
-
-                  {/* Name & HP */}
-                  <div className="flex flex-col min-w-[70px]">
-                    <span className="text-xs font-semibold text-stone-200 truncate max-w-[100px]">
-                      {entry.name}
-                    </span>
-                    {typeof entry.hp === 'number' && typeof entry.maxHp === 'number' && (
-                      <div className="w-full bg-stone-800 h-1.5 rounded-full overflow-hidden mt-0.5 border border-stone-700/50">
-                        <div
-                          className={`h-full transition-all ${
-                            entry.hp / entry.maxHp > 0.5
-                              ? 'bg-emerald-500'
-                              : entry.hp / entry.maxHp > 0.25
-                              ? 'bg-amber-500'
-                              : 'bg-red-500'
-                          }`}
-                          style={{
-                            width: `${Math.max(0, Math.min(100, (entry.hp / entry.maxHp) * 100))}%`,
-                          }}
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Roll individual button: GM can roll for anyone unrolled, Player can roll ONLY for their own unrolled character */}
-                  {!entry.hasRolled && (
-                    (() => {
-                      const canRollThis = role === 'gm' || isMyMini(entry.miniId, entry.name);
-                      if (canRollThis) {
-                        return (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onRollInitiative(entry.miniId);
-                            }}
-                            title={
-                              role === 'gm'
-                                ? `Rolar iniciativa de ${entry.name}`
-                                : `Rolar a iniciativa do seu personagem (${entry.bonus >= 0 ? `+${entry.bonus}` : entry.bonus})`
-                            }
-                            className="flex items-center gap-1 px-1.5 py-0.5 bg-amber-500/20 hover:bg-amber-500/40 border border-amber-400/50 text-amber-300 rounded text-[11px] font-semibold transition-all cursor-pointer animate-pulse"
-                          >
-                            <Dices className="w-3 h-3 text-amber-400" />
-                            <span>Rolar</span>
-                          </button>
-                        );
-                      } else {
-                        return (
-                          <span
-                            title="Apenas o dono deste personagem ou o Mestre pode rolar esta iniciativa"
-                            className="p-1 text-stone-600 cursor-not-allowed"
-                          >
-                            <Lock className="w-3 h-3" />
-                          </span>
-                        );
-                      }
-                    })()
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
 
       {/* Transient Error / Hover & Ruler Distance Readout */}
       <div className="flex flex-col items-center gap-2 pointer-events-none">

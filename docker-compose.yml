@@ -122,6 +122,14 @@ services:
   # ============================================================================
   # 🚀 Cloudflare Tunnel: Expõe a mesa publicamente na Internet (Ilimitado e Gratuito)
   # ============================================================================
+  tts:
+    build:
+      context: ./tts
+    container_name: rpg_v2_tts
+    restart: unless-stopped
+    networks:
+      - rpg_v2_network
+
   tunnel:
     image: cloudflare/cloudflared:latest
     container_name: rpg_v2_tunnel

@@ -59,6 +59,9 @@ import {
   hasMiniCollision,
   miniCoversCell,
 } from './utils/collision';
+import { combatBlockReason, controlsCombatant } from './utils/combatTurns';
+import CombatOverlay from './components/CombatOverlay';
+import { npcTts } from './utils/npcTts';
 import {
   AnnotationBrush,
   CameraPreset,
@@ -245,14 +248,28 @@ export default function App() {
   const [attackEffect, setAttackEffect] = useState<AttackEffectEvent | null>(null);
   // Falas recentes dos NPCs com IA (baloes no viewport).
   const [npcSpeeches, setNpcSpeeches] = useState<NpcSpeechEvent[]>([]);
+  /** Faixa "Fim do combate!" quando sobra só um lado. */
+  const [combatFinishedText, setCombatFinishedText] = useState<string | null>(null);
+  /** Mostrar balões de fala em cima dos personagens (opção salva no navegador). */
+  const [showBalloons, setShowBalloons] = useState(() => {
+    try {
+      return typeof localStorage === 'undefined' || localStorage.getItem('npc-balloons') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const showBalloonsRef = useRef(showBalloons);
+  showBalloonsRef.current = showBalloons;
   /** NPC com quem o jogador esta conversando (clicou no modo interagir). */
   const [npcTalk, setNpcTalk] = useState<{ npcId: string; playerMiniId: string } | null>(null);
   const [hasAiAccount, setHasAiAccount] = useState(() => Boolean(readAiSessionToken()));
+  const [npcVoiceOn, setNpcVoiceOn] = useState(() => npcTts.isEnabled);
   const [pendingAttack, setPendingAttack] = useState<{
     attackerId: string;
     name: string;
     bonus: number;
     damage: string;
+    attackIndex?: number;
   } | null>(null);
   const [sculptBrush, setSculptBrush] = useState<SculptBrush>({
     terrain: 'stone',
@@ -1442,8 +1459,33 @@ export default function App() {
           case 'npc:say': {
             if (msg.payload.sceneId === viewSceneIdRef.current) {
               const speech = msg.payload;
-              setNpcSpeeches((prev) => [...prev.slice(-11), speech]);
-              if (speech.voice) audioSynth.playNpcVoice(speech.voice);
+              // Balões de fala podem ser desligados (aí fica só a voz).
+              if (showBalloonsRef.current) setNpcSpeeches((prev) => [...prev.slice(-11), speech]);
+              const speaker = roomStateRef.current.miniatures?.[speech.miniId];
+              // Personagem de jogador (fala digitada/falada pela pessoa) não é narrado.
+              const isPlayerCharacter = Boolean(
+                speaker &&
+                  !speaker.aiControlled &&
+                  !speaker.sheet?.isMonster &&
+                  speaker.ownerName &&
+                  speaker.ownerName !== '__GM__'
+              );
+              if (isPlayerCharacter) {
+                // nada: quem falou foi a pessoa
+              } else if (npcTts.isEnabled) {
+                // Voz falada (texto do balão lido em voz alta, voz própria de cada NPC).
+                npcTts.speak({
+                  miniId: speech.miniId,
+                  hint: [speaker?.name, speaker?.sheet?.raceOrType, speaker?.sheet?.classOrRole]
+                    .filter(Boolean)
+                    .join(' '),
+                  text: speech.text,
+                  kind: speech.voice,
+                  shout: speech.shout,
+                });
+              } else if (speech.voice) {
+                audioSynth.playNpcVoice(speech.voice);
+              }
             }
             break;
           }
@@ -1488,6 +1530,11 @@ export default function App() {
               ...prev,
               recentRolls: [msg.payload.roll, ...(prev.recentRolls || [])].slice(0, 50),
             }));
+            break;
+
+          case 'combat:finished':
+            setCombatFinishedText(msg.payload.text);
+            window.setTimeout(() => setCombatFinishedText(null), 6000);
             break;
 
           case 'combat:updated':
@@ -1771,6 +1818,15 @@ export default function App() {
           existing.ownerName &&
           existing.ownerName.toLowerCase() !== userName.toLowerCase()
         ) {
+          return;
+        }
+      }
+
+      // Combate por turnos: o servidor também confere; aqui só evita o "pulo".
+      if (role !== 'gm' && (existing.x !== x || existing.z !== z)) {
+        const blocked = combatBlockReason(roomStateRef.current, existing, 'move', x, z);
+        if (blocked) {
+          showError(blocked);
           return;
         }
       }
@@ -2255,11 +2311,56 @@ export default function App() {
   );
 
   const handleTriggerAttack = useCallback(
-    (attackerId: string, target: { targetId?: string; x: number; z: number }) => {
+    (clickedAttackerId: string, target: { targetId?: string; x: number; z: number }) => {
+      // Combate por turnos: quem ataca é quem está na vez (ou quem escolheu o
+      // ataque no menu), não a miniatura que por acaso está selecionada.
+      let attackerId = clickedAttackerId;
+      const combatState = roomStateRef.current.combat;
+      if (combatState?.active && combatState.phase === 'turns' && combatState.turn) {
+        const turnMiniId = combatState.turn.miniId;
+        const turnMini = roomStateRef.current.miniatures?.[turnMiniId];
+        if (pendingAttack?.attackerId === turnMiniId || controlsCombatant(turnMini, role, userName)) {
+          attackerId = turnMiniId;
+        }
+      }
       const attacker = roomStateRef.current.miniatures?.[attackerId];
       if (!attacker) return;
+      if (role !== 'gm') {
+        const blocked = combatBlockReason(roomStateRef.current, attacker, 'attack');
+        if (blocked) {
+          showError(blocked);
+          setToolMode('interact');
+          return;
+        }
+      }
       const targetMini = target.targetId ? roomStateRef.current.miniatures?.[target.targetId] : undefined;
       if (targetMini && targetMini.id === attacker.id) return;
+
+      // Combate por turnos: o servidor resolve (acerto contra a CA, depois dano).
+      const combatNow = roomStateRef.current.combat;
+      if (
+        combatNow?.active &&
+        combatNow.phase === 'turns' &&
+        combatNow.entries?.some((e) => (e.miniId || e.id) === attacker.id)
+      ) {
+        if (!targetMini || targetMini.isPropOnly) {
+          showError('Clique em um personagem para atacar.');
+          return;
+        }
+        sendWs({
+          type: 'combat:declare_attack',
+          payload: {
+            attackerId: attacker.id,
+            targetId: targetMini.id,
+            attackIndex: pendingAttack?.attackerId === attackerId ? pendingAttack.attackIndex : undefined,
+            attackName: pendingAttack?.attackerId === attackerId ? pendingAttack.name : undefined,
+          },
+        });
+        setToolMode('interact');
+        setPendingAttack(null);
+        return;
+      }
+
       const toX = targetMini ? targetMini.x : target.x;
       const toZ = targetMini ? targetMini.z : target.z;
       const effect: AttackEffectEvent = {
@@ -2304,11 +2405,11 @@ export default function App() {
         setPendingAttack(null);
       }
     },
-    [pendingAttack, sendWs]
+    [pendingAttack, sendWs, role, userName, showError]
   );
 
   const handleStartAttackAim = useCallback(
-    (attackerId: string, attack: { name: string; bonus: number; damage: string }) => {
+    (attackerId: string, attack: { name: string; bonus: number; damage: string; attackIndex?: number }) => {
       setSheetMiniId(null);
       setSelectedMiniId(attackerId);
       setPendingAttack({ attackerId, ...attack });
@@ -4175,13 +4276,47 @@ export default function App() {
     [sendWs]
   );
 
+  const handleCombatRollHit = useCallback(() => {
+    sendWs({ type: 'combat:roll_hit' });
+  }, [sendWs]);
+
+  const handleCombatRollDamage = useCallback(() => {
+    sendWs({ type: 'combat:roll_damage' });
+  }, [sendWs]);
+
+  const handleCombatDeathSave = useCallback(() => {
+    sendWs({ type: 'combat:death_save' });
+  }, [sendWs]);
+
+  const handleCombatCancelAttack = useCallback(() => {
+    sendWs({ type: 'combat:cancel_attack' });
+  }, [sendWs]);
+
   const handleEndCombat = useCallback(() => {
     sendWs({ type: 'combat:end' });
   }, [sendWs]);
 
+  const handleToggleBalloons = () => {
+    const next = !showBalloons;
+    setShowBalloons(next);
+    try {
+      localStorage.setItem('npc-balloons', next ? '1' : '0');
+    } catch {
+      /* sem localStorage: só nesta sessão */
+    }
+    if (!next) setNpcSpeeches([]);
+  };
+
+  const handleToggleNpcVoice = () => {
+    const next = !npcVoiceOn;
+    npcTts.setEnabled(next);
+    setNpcVoiceOn(next);
+  };
+
   const handleToggleMute = () => {
     const next = !muted;
     audioSynth.muted = next;
+    npcTts.setMuted(next);
     setMuted(next);
   };
 
@@ -4362,6 +4497,35 @@ export default function App() {
         </div>
       )}
 
+      {!inLobby && combatFinishedText && (
+        <div className="pointer-events-none fixed inset-x-0 top-[36%] z-[55] flex justify-center">
+          <div className="combat-finish-banner w-full py-4 text-center bg-gradient-to-r from-transparent via-black/85 to-transparent border-y border-emerald-400/60">
+            <div className="text-[11px] uppercase tracking-[0.35em] text-emerald-300/90">Vitória</div>
+            <div className="font-display text-2xl font-bold text-emerald-100 drop-shadow-[0_0_12px_rgba(16,185,129,0.6)]">
+              {combatFinishedText}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!inLobby && (
+        <CombatOverlay
+          roomState={roomState}
+          role={role}
+          userName={userName}
+          onRollInitiative={handleRollInitiative}
+          onRollMonstersInitiative={handleRollMonstersInitiative}
+          onRollAllInitiative={handleRollAllInitiative}
+          onEndCombat={handleEndCombat}
+          onNextTurn={handleNextTurn}
+          onAimAttack={handleStartAttackAim}
+          onRollHit={handleCombatRollHit}
+          onRollDamage={handleCombatRollDamage}
+          onCancelAttack={handleCombatCancelAttack}
+          onDeathSave={handleCombatDeathSave}
+        />
+      )}
+
       {!inLobby && toolMode === 'attack' && (
         <div className="fixed left-1/2 top-16 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border border-rose-500/70 bg-rose-950/90 px-3.5 py-1.5 text-xs font-semibold text-rose-100 shadow-lg">
           <span>
@@ -4525,6 +4689,11 @@ export default function App() {
             });
           }}
           onToggleMute={handleToggleMute}
+          npcVoiceOn={npcVoiceOn}
+          npcVoiceSupported={npcTts.isSupported}
+          onToggleNpcVoice={handleToggleNpcVoice}
+          showBalloons={showBalloons}
+          onToggleBalloons={handleToggleBalloons}
           onSwitchRole={handleSwitchRole}
           onOpenSheet={(id) => setSheetMiniId(id)}
           onControlMusic={handleControlMusic}

@@ -1,6 +1,19 @@
 import type { MiniatureData, RoomState } from './npc-ai.types';
 import { cellsToMiniArea } from './collision';
 import { isHurt, NpcVoice, pickLine, profileOf, SpeechSituation, voiceFor } from './npc-personality';
+import { combatSpeedCells } from '../combat-rules';
+
+/** Combate por turnos visto pela IA. */
+export interface NpcCombatInfo {
+  sceneId: string;
+  /** Mini da vez (null enquanto rolam a iniciativa). */
+  activeId: string | null;
+  /** Identifica o turno (rodada + posição + mini); muda a cada turno. */
+  turnKey: string;
+  participantIds: string[];
+  /** Quem atacou quem neste combate (atacado -> atacantes). */
+  enemiesOf: Record<string, string[]>;
+}
 
 /** Intervalo minimo entre duas falas do mesmo personagem. */
 const MIN_SPEECH_GAP_MS = 2500;
@@ -178,6 +191,10 @@ interface Brain {
   /** Cama escolhida para o descanso autônomo. */
   restBedId?: string;
   restSlot?: number;
+  /** Quanto tempo fica deitado quando chegar na cama. */
+  restMs?: number;
+  /** Acabou de descansar: não volta para a cama antes disso. */
+  restCooldownUntil?: number;
   /** Amigos que nao deu para alcancar nesta perseguicao. */
   rallyBlocked?: Set<string>;
   lastSpokeAt: number;
@@ -290,7 +307,14 @@ const SUSPECT_RE = /(^|[^a-z])(ladr\w*|ladin\w*|thief|rogue|bandid\w*|gatun\w*|l
 const JAIL_RE = /(^|[^a-z])(cela|celas|prisao|cadeia|jaula|masmorra|calabouco|jail|cell|prison|cage)([^a-z]|$)/;
 
 /** Decisão que a IA do provedor tomou para um NPC livre ("pensar antes de agir"). */
-export type NpcDecisionAction = 'stay' | 'talk' | 'visit' | 'rest' | 'follow' | 'leave';
+export type NpcDecisionAction = 'stay' | 'talk' | 'visit' | 'rest' | 'follow' | 'leave' | 'attack';
+
+/** NPC com raiva quer briga: o servidor começa o combate por turnos. */
+export interface NpcCombatRequest {
+  npcId: string;
+  targetId: string;
+  sceneId: string;
+}
 export interface NpcDecision {
   action: NpcDecisionAction;
   targetId?: string;
@@ -483,6 +507,18 @@ export class NpcAiController {
   private pendingDecisions = new Map<string, NpcDecision>();
   /** Há IA do provedor disponível nesta mesa? Sem ela, o NPC só observa (não anda à toa). */
   private thinkingEnabled = false;
+  /** Combate por turnos em andamento (um mapa por mesa). */
+  private combat: NpcCombatInfo | null = null;
+  private combatTurn: {
+    key: string;
+    budget: number;
+    attacked: boolean;
+    targetId?: string;
+    startedAt: number;
+    done: boolean;
+  } | null = null;
+  private finishedTurns: string[] = [];
+  private combatRequests: NpcCombatRequest[] = [];
 
   reset() {
     this.brains.clear();
@@ -505,12 +541,45 @@ export class NpcAiController {
     this.pendingDecisions.clear();
   }
 
+  /** Dá para oferecer "descansar" a este NPC? (cama livre e sem ter acabado de descansar) */
+  canOfferRest(npcId: string, sceneMinis: MiniatureData[]): boolean {
+    const brain = this.brains.get(npcId);
+    if (brain && performance.now() < (brain.restCooldownUntil ?? 0)) return false;
+    const minis: Record<string, MiniatureData> = {};
+    for (const m of sceneMinis) minis[m.id] = m;
+    return sceneMinis.some((m) => isBedMini(m) && freeBedSlot(m, minis, npcId) !== undefined);
+  }
+
   /** O servidor avisa se há IA do provedor para os NPCs pensarem. */
   setThinking(enabled: boolean) {
     this.thinkingEnabled = enabled;
   }
 
+  /**
+   * Combate por turnos: no mapa do combate ninguém da IA se mexe fora da
+   * própria vez. Quem está na vez anda até o deslocamento, ataca uma vez e
+   * avisa que terminou (drainFinishedTurns).
+   */
+  setCombat(info: NpcCombatInfo | null) {
+    this.combat = info;
+    if (!info) this.combatTurn = null;
+  }
+
+  /** Turnos (turnKey) que a IA já terminou e o servidor deve passar. */
+  drainFinishedTurns(): string[] {
+    const out = this.finishedTurns;
+    this.finishedTurns = [];
+    return out;
+  }
+
   /** NPCs que precisam decidir o que fazer agora. */
+  /** NPCs que decidiram partir para a briga (o servidor inicia o combate). */
+  drainCombatRequests(): NpcCombatRequest[] {
+    const out = this.combatRequests;
+    this.combatRequests = [];
+    return out;
+  }
+
   drainThinkRequests(): string[] {
     const out = this.thinkRequests;
     this.thinkRequests = [];
@@ -1265,6 +1334,14 @@ export class NpcAiController {
         if (brain.mode === 'portal') this.setIdle(brain, now, 1000, 2000);
       }
 
+      // Combate por turnos neste mapa: fora da própria vez, fica parado.
+      const combat = this.combat;
+      const inCombatScene = Boolean(combat && combat.sceneId === sceneId);
+      if (inCombatScene && combat!.activeId !== id) {
+        brain.path = [];
+        continue;
+      }
+
       if (now < brain.nextStepAt) continue;
 
       const state = sceneStateCache.get(sceneId) || sceneState(sceneId);
@@ -1429,6 +1506,132 @@ export class NpcAiController {
         if (!stepAlongPath(true, running)) brain!.nextStepAt = now + 500;
         return 'moving';
       };
+
+      // Combate por turnos: é a vez deste NPC. Anda até o deslocamento da
+      // ficha na direção do inimigo, ataca uma vez se alcançar e passa a vez.
+      if (inCombatScene && combat) {
+        const key = combat.turnKey;
+        const myBrain = brain;
+        const pickTarget = (): MiniatureData | undefined => {
+          const alive = combat.participantIds
+            .map((pid) => minis[pid])
+            .filter(
+              (m): m is MiniatureData =>
+                !!m && m.id !== id && sceneOf(m) === sceneId && !m.isPropOnly && (m.hp ?? 1) > 0
+            );
+          const enemyIds = new Set(combat.enemiesOf[id] || []);
+          // Quem eu mesmo ataquei (ou com quem decidi brigar) também é inimigo.
+          for (const [victimId, attackers] of Object.entries(combat.enemiesOf)) {
+            if (attackers.includes(id)) enemyIds.add(victimId);
+          }
+          if (myBrain.mode === 'follow' && myBrain.followKind === 'pursue' && myBrain.followId) {
+            enemyIds.add(myBrain.followId);
+          }
+          let pool = alive.filter((m) => enemyIds.has(m.id));
+          if (!pool.length) {
+            pool = isMonsterMini(mini)
+              ? alive.filter((m) => !isMonsterMini(m))
+              : alive.filter((m) => isMonsterMini(m));
+          }
+          if (!pool.length && !isMonsterMini(mini)) {
+            // Quem atacou alguém do lado dele (NPC/jogador que não é monstro).
+            pool = alive.filter((m) =>
+              Object.entries(combat.enemiesOf).some(
+                ([victimId, attackers]) =>
+                  victimId !== m.id &&
+                  attackers.includes(m.id) &&
+                  !!minis[victimId] &&
+                  !isMonsterMini(minis[victimId])
+              )
+            );
+          }
+          return pool.sort((a, b) => dist(here, a) - dist(here, b))[0];
+        };
+
+        if (!this.combatTurn || this.combatTurn.key !== key) {
+          const target = pickTarget();
+          this.combatTurn = {
+            key,
+            budget: combatSpeedCells(mini),
+            attacked: false,
+            targetId: target?.id,
+            startedAt: now,
+            done: false,
+          };
+          brain.path = [];
+          if (target) faceTowards(target);
+          console.log(
+            `[Combate] vez de ${mini.name}: ${target ? `alvo ${target.name}` : 'sem inimigo, vai passar'}`
+          );
+          // Um instante "pensando" antes de agir, para dar para acompanhar.
+          brain.nextStepAt = now + 1100;
+          continue;
+        }
+        const turn = this.combatTurn;
+        if (turn.done) continue;
+        const finish = () => {
+          turn.done = true;
+          myBrain.path = [];
+          this.finishedTurns.push(key);
+        };
+        const target = turn.targetId ? minis[turn.targetId] : undefined;
+        if (
+          turn.attacked ||
+          !target ||
+          (target.hp ?? 1) <= 0 ||
+          sceneOf(target) !== sceneId ||
+          now - turn.startedAt > 25000
+        ) {
+          finish();
+          continue;
+        }
+        const profile = profileOf(mini);
+        if (dist(here, target) <= profile.attackRange) {
+          brain.path = [];
+          faceTowards(target);
+          turn.attacked = true;
+          this.say(brain, mini, sceneId, 'attack', now, 0.6, 0, target.id);
+          this.outAttacks.push({
+            attackerId: id,
+            attackerName: mini.name,
+            color: typeof mini.color === 'string' ? mini.color : undefined,
+            targetId: target.id,
+            targetName: target.name,
+            fromX: mini.x,
+            fromZ: mini.z,
+            toX: target.x,
+            toZ: target.z,
+            sceneId,
+          });
+          // Espera o golpe aparecer antes de passar a vez.
+          brain.nextStepAt = now + 3200;
+          continue;
+        }
+        if (turn.budget <= 0) {
+          finish();
+          continue;
+        }
+        const keep = profile.ranged ? profile.attackRange - 0.5 : ADJACENT;
+        const lastStep = brain.path[brain.path.length - 1];
+        if (!lastStep || dist(lastStep, target) > keep) {
+          brain.path = this.findPath(state, mini, here, (c) => dist(c, target) <= keep, canOccupy, minis);
+          if (!brain.path.length) {
+            // Sem caminho até encostar (cercado): chega o mais perto que der.
+            const { parents, order } = this.bfs(state, mini, here, canOccupy, minis, turn.budget);
+            let best: Cell | undefined;
+            for (const c of order) {
+              if (dist(c, target) < dist(best || here, target) - 0.01) best = c;
+            }
+            if (best) brain.path = this.rebuild(parents, best);
+          }
+        }
+        if (!stepAlongPath(false, false)) {
+          finish();
+          continue;
+        }
+        turn.budget -= 1;
+        continue;
+      }
 
       if (this.pendingRestOrders.delete(id)) {
         const freeBed = sameScene
@@ -2545,7 +2748,10 @@ export class NpcAiController {
           );
           brain.mode = 'rest';
           brain.restSlot = slot;
-          brain.until = now + rand(15000, 30000);
+          // Descanso de verdade (2-4 min): antes levantava em 15-30 s e a IA
+          // decidia deitar de novo, num sobe-e-desce sem fim.
+          brain.until = now + (brain.restMs || rand(120000, 240000));
+          brain.restMs = undefined;
           brain.path = [];
           brain.nextStepAt = now + 600;
           continue;
@@ -2588,6 +2794,7 @@ export class NpcAiController {
         );
         brain.restBedId = undefined;
         brain.restSlot = undefined;
+        brain.restCooldownUntil = now + rand(300000, 480000);
         this.setIdle(brain, now, 2500, 5000);
         continue;
       }
@@ -2839,6 +3046,7 @@ export class NpcAiController {
         return true;
       }
       case 'rest': {
+        if (now < (brain.restCooldownUntil ?? 0)) break;
         const bed =
           sameSceneTarget && isBedMini(sameSceneTarget) && freeBedSlot(sameSceneTarget, minis, mini.id) !== undefined
             ? sameSceneTarget
@@ -2850,6 +3058,7 @@ export class NpcAiController {
         brain.restBedId = bed.id;
         brain.restSlot = freeBedSlot(bed, minis, mini.id);
         brain.until = now + 30000;
+        brain.restMs = rand(120000, 240000);
         brain.path = [];
         return true;
       }
@@ -2857,6 +3066,14 @@ export class NpcAiController {
         if (!sameSceneTarget || sameSceneTarget.isPropOnly) break;
         this.startFollow(brain, mini, sceneId, sameSceneTarget.id, 'casual', now);
         brain.followUntil = now + seconds * 1000;
+        return true;
+      }
+      case 'attack': {
+        // Partir para a briga: vira combate por turnos (o servidor rola a iniciativa).
+        if (!sameSceneTarget || sameSceneTarget.isPropOnly || (sameSceneTarget.hp ?? 1) <= 0) break;
+        this.combatRequests.push({ npcId: mini.id, targetId: sameSceneTarget.id, sceneId });
+        brain.path = [];
+        this.setIdle(brain, now, 3000, 4000);
         return true;
       }
       case 'leave': {

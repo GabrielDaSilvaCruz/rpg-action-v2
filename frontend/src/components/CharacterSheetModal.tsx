@@ -677,6 +677,44 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
                     placeholder="1d8+3 Cortante"
                     className="w-40 px-2.5 py-1.5 text-xs bg-[#161b24] border border-stone-700 rounded-lg text-stone-200 disabled:opacity-70"
                   />
+                  <label
+                    className="flex items-center gap-1 text-[11px] text-stone-300 whitespace-nowrap"
+                    title="Marcado: no combate rola d20 + bônus contra a CA do alvo antes do dano. Desmarcado: acerta sozinho (ex.: Mísseis Mágicos) e só rola o dano."
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={!canEdit}
+                      checked={atk.needsHit !== false}
+                      onChange={(e) => {
+                        const next = [...sheet.attacks];
+                        next[idx] = { ...atk, needsHit: e.target.checked };
+                        setSheet({ ...sheet, attacks: next });
+                      }}
+                      className="accent-amber-500"
+                    />
+                    Pede acerto
+                  </label>
+                  <label
+                    className="flex items-center gap-1 text-[11px] text-stone-300 whitespace-nowrap"
+                    title="Alcance em casas. Vazio = corpo a corpo (1 casa), ou 12 se o nome parece de arma à distância/magia."
+                  >
+                    Alcance
+                    <input
+                      type="number"
+                      min={1}
+                      max={60}
+                      disabled={!canEdit}
+                      value={typeof atk.range === 'number' ? atk.range : ''}
+                      placeholder="1"
+                      onChange={(e) => {
+                        const next = [...sheet.attacks];
+                        const v = parseInt(e.target.value, 10);
+                        next[idx] = { ...atk, range: Number.isFinite(v) && v > 0 ? Math.min(60, v) : undefined };
+                        setSheet({ ...sheet, attacks: next });
+                      }}
+                      className="w-12 px-1.5 py-1 text-xs text-center bg-[#161b24] border border-stone-700 rounded-lg text-stone-200 disabled:opacity-70"
+                    />
+                  </label>
                   {onStartAttackAim && (
                     <button
                       type="button"

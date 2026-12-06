@@ -1,4 +1,34 @@
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+
+// Reconhecimento de voz do navegador (Chrome/Edge). Tipos mínimos, porque o
+// TypeScript não traz a definição da Web Speech API.
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  maxAlternatives: number;
+  onresult: ((event: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+function createRecognition(): SpeechRecognitionLike | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  };
+  const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+  return Ctor ? new Ctor() : null;
+}
+
+const micSupported = () =>
+  typeof window !== 'undefined' &&
+  Boolean((window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).SpeechRecognition ||
+    (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition);
 
 interface NpcTalkBoxProps {
   npcName: string;
@@ -12,6 +42,62 @@ interface NpcTalkBoxProps {
 export function NpcTalkBox({ npcName, aiEnabled, onSay, onClose }: NpcTalkBoxProps) {
   const [text, setText] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+  const [listening, setListening] = useState(false);
+  const [micError, setMicError] = useState('');
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const [canUseMic] = useState(micSupported);
+
+  // Para o microfone ao fechar a caixa.
+  useEffect(() => () => recognitionRef.current?.abort(), []);
+
+  const toggleMic = useCallback(() => {
+    if (listening) {
+      recognitionRef.current?.stop();
+      return;
+    }
+    const rec = createRecognition();
+    if (!rec) return;
+    recognitionRef.current = rec;
+    rec.lang = 'pt-BR';
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.maxAlternatives = 1;
+    let finalText = '';
+    rec.onresult = (event) => {
+      let interim = '';
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const r = event.results[i];
+        if (r.isFinal) finalText += r[0].transcript;
+        else interim += r[0].transcript;
+      }
+      setText((finalText + interim).trim());
+    };
+    rec.onerror = (event) => {
+      setMicError(
+        event.error === 'not-allowed' || event.error === 'service-not-allowed'
+          ? 'Permita o microfone no navegador.'
+          : event.error === 'no-speech'
+          ? 'Não ouvi nada. Tente de novo.'
+          : 'Microfone indisponível.'
+      );
+    };
+    rec.onend = () => {
+      setListening(false);
+      const line = finalText.trim();
+      // Terminou de falar: já manda para o NPC.
+      if (line) {
+        onSay(line.slice(0, 200));
+        setText('');
+      }
+    };
+    setMicError('');
+    setListening(true);
+    try {
+      rec.start();
+    } catch {
+      setListening(false);
+    }
+  }, [listening, onSay]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -50,9 +136,30 @@ export function NpcTalkBox({ npcName, aiEnabled, onSay, onClose }: NpcTalkBoxPro
           value={text}
           maxLength={200}
           onChange={(e) => setText(e.target.value)}
-          placeholder={aiEnabled ? 'Diga algo... (Enter)' : 'Diga algo... (entre na conta da IA para respostas criativas)'}
+          placeholder={
+            listening
+              ? 'Ouvindo… fale com o personagem'
+              : aiEnabled
+              ? 'Diga algo... (Enter) ou use o 🎤'
+              : 'Diga algo... (entre na conta da IA para respostas criativas)'
+          }
           className="flex-1 rounded-lg border border-amber-900/60 bg-black/40 px-3 py-1.5 text-sm text-amber-50 placeholder:text-amber-200/40 outline-none focus:border-amber-500"
         />
+        {canUseMic && (
+          <button
+            type="button"
+            onClick={toggleMic}
+            title={listening ? 'Ouvindo... clique para parar' : 'Falar pelo microfone'}
+            aria-label={listening ? 'Parar microfone' : 'Falar pelo microfone'}
+            className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${
+              listening
+                ? 'bg-red-600 text-white animate-pulse'
+                : 'bg-amber-900/70 text-amber-100 hover:bg-amber-800'
+            }`}
+          >
+            🎤
+          </button>
+        )}
         <button
           type="submit"
           className="rounded-lg bg-amber-700 px-3 py-1.5 text-sm font-semibold text-amber-50 hover:bg-amber-600 disabled:opacity-50"
@@ -61,6 +168,7 @@ export function NpcTalkBox({ npcName, aiEnabled, onSay, onClose }: NpcTalkBoxPro
           Falar
         </button>
       </div>
+      {micError && <div className="mt-1 px-1 text-[10px] text-rose-300">{micError}</div>}
       <div className="mt-1 px-1 text-[10px] text-amber-200/55">
         Fale naturalmente. Exemplos: pedir para seguir, descansar, entrar no grupo ou ir embora.
       </div>

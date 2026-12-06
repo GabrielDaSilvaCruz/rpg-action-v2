@@ -10,12 +10,25 @@ import { Inject, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { IRoomRepository, ROOM_REPOSITORY_TOKEN, RoomEntity } from '../../core/contracts/room.repository.interface';
 import { JwtService } from '@nestjs/jwt';
 import {
+  isHumanPlayerMini,
   isLeaderMini,
   NpcAiController,
   NpcAiSpeech,
+  NpcCombatInfo,
   SquadOrderKind,
   squadCandidates,
 } from './npc-ai/npc-ai.controller';
+import {
+  attackNeedsHit,
+  attackRangeCells,
+  combatSpeedCells,
+  gridSteps,
+  parseBonus,
+  parseDice,
+  rollD20,
+  rollDie,
+  SheetAttackLike,
+} from './combat-rules';
 import { NpcActionIntent, NpcDialogueService, ThinkOption } from './npc-ai/npc-dialogue.service';
 import { profileOf, socialProfileOf, SpeechSituation, voiceFor } from './npc-ai/npc-personality';
 import { canMiniOccupy } from './npc-ai/collision';
@@ -110,6 +123,8 @@ export class RoomsGateway
   private ambientLlmNextAt = new Map<string, number>();
   /** Memória curta compartilhada do que aconteceu em combate na mesa. */
   private battleMemory = new Map<string, BattleMemoryEvent[]>();
+  /** Quando o último combate terminou (NPC não puxa briga logo em seguida). */
+  private combatEndedAt = new Map<string, number>();
 
   constructor(
     @Inject(ROOM_REPOSITORY_TOKEN)
@@ -151,6 +166,958 @@ export class RoomsGateway
         annotations: room.annotations || {},
       },
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Combate por turnos
+  // ---------------------------------------------------------------------------
+
+  /** Mapa de um mini, igual ao que a IA usa (sem sceneId = primeiro mapa). */
+  private combatSceneOf(room: RoomEntity, mini: any): string {
+    return (
+      mini?.sceneId ||
+      Object.keys(this.getEffectiveScenes(room))[0] ||
+      room.activeSceneId ||
+      'scene-default'
+    );
+  }
+
+  /** O personagem é desta pessoa (dono pelo nome, ou nome igual ao dela)? */
+  private ownsCombatant(session: ClientSession, mini: any, entry?: any): boolean {
+    if (!mini || mini.isPropOnly || mini.sheet?.isMonster || mini.ownerName === '__GM__') return false;
+    const me = (session.user.name || '').toLowerCase();
+    const owner = String(mini.ownerName || entry?.ownerName || '').toLowerCase();
+    if (owner) return owner === me;
+    return String(mini.name || '').toLowerCase() === me;
+  }
+
+  private sendError(session: ClientSession, message: string) {
+    if (session.ws.readyState === WebSocket.OPEN) {
+      session.ws.send(JSON.stringify({ type: 'error', payload: { message } }));
+    }
+  }
+
+  private npcCombatInfo(room: RoomEntity): NpcCombatInfo | null {
+    const c = room.combat;
+    if (!c?.active || !c.sceneId) return null;
+    return {
+      sceneId: c.sceneId,
+      activeId: c.phase === 'turns' ? c.turn?.miniId ?? null : null,
+      turnKey: c.turnKey || 'initiative',
+      participantIds: (c.entries || []).map((e: any) => e.miniId || e.id),
+      enemiesOf: c.enemiesOf || {},
+    };
+  }
+
+  /** Guarda quem atacou quem: a IA escolhe o alvo do NPC por isso. */
+  private noteCombatEnemy(room: RoomEntity, attackerId?: string, targetId?: string) {
+    const c = room.combat;
+    if (!c?.active || !attackerId || !targetId || attackerId === targetId) return;
+    c.enemiesOf = c.enemiesOf || {};
+    const list: string[] = c.enemiesOf[targetId] || [];
+    if (!list.includes(attackerId)) list.push(attackerId);
+    c.enemiesOf[targetId] = list;
+  }
+
+  private broadcastCombat(room: RoomEntity) {
+    const c = room.combat;
+    if (c?.entries) {
+      // PV atualizados na barra de iniciativa.
+      for (const entry of c.entries) {
+        const mini = room.miniatures?.[entry.miniId || entry.id];
+        if (mini) {
+          entry.hp = mini.hp;
+          entry.maxHp = mini.maxHp;
+          entry.name = mini.name || entry.name;
+        }
+      }
+      c.lastUpdated = Date.now();
+    }
+    this.broadcast(room.roomId, { type: 'combat:updated', payload: { combat: c || null } });
+    this.schedulePersistToPostgres(room.roomId);
+  }
+
+  private sortInitiative(room: RoomEntity) {
+    const c = room.combat;
+    if (!c?.entries) return;
+    const activeId = c.phase === 'turns' ? c.turn?.miniId : undefined;
+    c.entries.sort((a: any, b: any) => {
+      if (a.hasRolled && !b.hasRolled) return -1;
+      if (!a.hasRolled && b.hasRolled) return 1;
+      if (b.initiative !== a.initiative) return b.initiative - a.initiative;
+      return (b.bonus || 0) - (a.bonus || 0);
+    });
+    // Reordenar não pode trocar de quem é a vez.
+    if (activeId) {
+      const idx = c.entries.findIndex((e: any) => (e.miniId || e.id) === activeId);
+      if (idx >= 0) c.turnIndex = idx;
+    }
+  }
+
+  /** Rola d20 + bônus de iniciativa e mostra no histórico de dados. */
+  private rollCombatInitiative(room: RoomEntity, entry: any, color?: string) {
+    const d20 = rollD20();
+    entry.roll = d20;
+    entry.initiative = d20 + (entry.bonus || 0);
+    entry.hasRolled = true;
+    const roll = {
+      id: Math.random().toString(36).substring(2, 9),
+      userName: `Iniciativa: ${entry.name}`,
+      color: entry.color || color || '#f59e0b',
+      die: 20,
+      result: d20,
+      modifier: entry.bonus || 0,
+      total: entry.initiative,
+      timestamp: Date.now(),
+    };
+    room.recentRolls = [roll, ...(room.recentRolls || [])].slice(0, 50);
+    this.broadcast(room.roomId, { type: 'dice:rolled', payload: { roll } });
+  }
+
+  /** Depois de cada rolagem: quando todos rolaram, começa a 1ª rodada. */
+  private afterInitiativeRoll(room: RoomEntity) {
+    const c = room.combat;
+    if (!c?.entries) return;
+    this.sortInitiative(room);
+    if (c.phase !== 'turns' && c.entries.length > 0 && c.entries.every((e: any) => e.hasRolled)) {
+      c.phase = 'turns';
+      c.round = 1;
+      c.turnIndex = 0;
+      this.beginCombatTurn(room, 1);
+      console.log(
+        `[Combate] ordem: ${c.entries.map((e: any) => `${e.name} (${e.initiative})`).join(', ')}`
+      );
+    }
+    this.broadcastCombat(room);
+  }
+
+  /**
+   * Prepara a vez de quem está em turnIndex. Pula quem morreu, saiu do mapa
+   * ou foi apagado (andando na direção `dir`).
+   */
+  private beginCombatTurn(room: RoomEntity, dir: 1 | -1) {
+    const c = room.combat;
+    if (!c?.entries?.length) return;
+    const total = c.entries.length;
+    // Ação do turno anterior não passa para o próximo.
+    c.action = null;
+    for (let tries = 0; tries < total; tries += 1) {
+      const entry = c.entries[c.turnIndex];
+      const mini = room.miniatures?.[entry?.miniId || entry?.id];
+      const canAct = this.canTakeCombatTurn(room, mini);
+      if (canAct) {
+        c.turn = {
+          miniId: mini.id,
+          x: mini.x,
+          z: mini.z,
+          moveMax: combatSpeedCells(mini),
+          attacks: 0,
+          startedAt: Date.now(),
+        };
+        c.turnKey = `${c.round}:${c.turnIndex}:${mini.id}`;
+        console.log(`[Combate] rodada ${c.round}: vez de ${mini.name}`);
+        return;
+      }
+      this.stepTurnIndex(c, dir);
+    }
+    // Ninguém consegue agir.
+    c.turn = null;
+    c.turnKey = `${c.round}:none`;
+  }
+
+  private stepTurnIndex(c: any, dir: 1 | -1) {
+    if (dir > 0) {
+      c.turnIndex += 1;
+      if (c.turnIndex >= c.entries.length) {
+        c.turnIndex = 0;
+        c.round = (c.round || 1) + 1;
+      }
+    } else if (c.turnIndex > 0) {
+      c.turnIndex -= 1;
+    } else {
+      c.turnIndex = c.entries.length - 1;
+      c.round = Math.max(1, (c.round || 1) - 1);
+    }
+  }
+
+  private advanceCombatTurn(room: RoomEntity, dir: 1 | -1) {
+    const c = room.combat;
+    if (!c?.active || !c.entries?.length) return;
+    if (c.phase !== 'turns') return;
+    this.stepTurnIndex(c, dir);
+    this.beginCombatTurn(room, dir);
+    this.broadcastCombat(room);
+  }
+
+  /** Começa o combate só com os personagens do mapa atual. */
+  private startCombat(
+    room: RoomEntity,
+    sceneId: string,
+    session: ClientSession | null,
+    opts: { reason?: string; attackerId?: string; targetId?: string } = {}
+  ): boolean {
+    const entries: any[] = [];
+    for (const mini of Object.values(room.miniatures || {}) as any[]) {
+      if (!mini?.id || mini.isPropOnly) continue;
+      if (this.combatSceneOf(room, mini) !== sceneId) continue;
+      if (typeof mini.hp === 'number' && mini.hp <= 0) continue;
+      const sheet = mini.sheet;
+      const bonus = Number.isFinite(Number(sheet?.initiativeBonus)) ? Number(sheet.initiativeBonus) : 0;
+      const isMonster = Boolean(
+        sheet?.isMonster ||
+          ['goblin', 'skeleton', 'orc', 'beholder', 'mimic', 'dragon', 'golem'].includes(mini.builtinKind)
+      );
+      entries.push({
+        id: mini.id,
+        miniId: mini.id,
+        name: mini.name || 'Combatente',
+        isMonster,
+        initiative: 0,
+        bonus,
+        roll: 0,
+        hasRolled: false,
+        color: mini.color || '#f59e0b',
+        hp: mini.hp,
+        maxHp: mini.maxHp,
+        ownerName: mini.ownerName || '',
+        side: this.combatSide(mini, { isMonster }),
+      });
+    }
+    if (entries.length < 2) {
+      if (session) this.sendError(session, 'Precisa de pelo menos dois personagens neste cenário para um combate.');
+      return false;
+    }
+    room.combat = {
+      active: true,
+      sceneId,
+      phase: 'initiative',
+      round: 1,
+      turnIndex: 0,
+      entries,
+      enemiesOf: {},
+      turn: null,
+      turnKey: 'initiative',
+      reason: opts.reason || '',
+      lastUpdated: Date.now(),
+    };
+    if (opts.attackerId && opts.targetId) this.noteCombatEnemy(room, opts.attackerId, opts.targetId);
+
+    // NPCs e monstros rolam na hora. Personagem de jogador SEMPRE espera o
+    // próprio jogador rolar (o mestre pode rolar por ele em "Rolar o que falta").
+    for (const entry of entries) {
+      const mini = room.miniatures?.[entry.miniId];
+      if (!mini || !isHumanPlayerMini(mini)) this.rollCombatInitiative(room, entry);
+    }
+    console.log(
+      `[Combate] começou em ${sceneId} com ${entries.length} personagens${opts.reason ? ` (${opts.reason})` : ''}`
+    );
+    this.afterInitiativeRoll(room);
+    return true;
+  }
+
+  /**
+   * Briga fora do combate (NPC com raiva, ataque de jogador ou de NPC): vira
+   * combate por turnos no mapa onde aconteceu.
+   */
+  private startCombatFromFight(
+    room: RoomEntity,
+    attackerId: string | undefined,
+    targetId: string | undefined,
+    byAi: boolean
+  ): boolean {
+    if (!attackerId || !targetId || attackerId === targetId) return false;
+    const attacker = room.miniatures?.[attackerId];
+    const target = room.miniatures?.[targetId];
+    if (!attacker || !target || attacker.isPropOnly || target.isPropOnly) return false;
+    const sceneId = this.combatSceneOf(room, attacker);
+    if (this.combatSceneOf(room, target) !== sceneId) return false;
+    if (room.combat?.active) {
+      // Já tem combate neste mapa: só registra quem quer brigar com quem.
+      if (room.combat.sceneId === sceneId) {
+        this.noteCombatEnemy(room, attackerId, targetId);
+        this.noteCombatEnemy(room, targetId, attackerId);
+      }
+      return false;
+    }
+    if (byAi && Date.now() - (this.combatEndedAt.get(room.roomId) || 0) < 90000) return false;
+    return this.startCombat(room, sceneId, null, {
+      reason: `${attacker.name} partiu para cima de ${target.name}!`,
+      attackerId,
+      targetId,
+    });
+  }
+
+  /** Motivo para recusar o movimento por causa do turno (ou null se pode). */
+  private combatMoveBlock(room: RoomEntity, mini: any, x: number, z: number): string | null {
+    const c = room.combat;
+    if (!c?.active || !c.sceneId || !mini) return null;
+    if (this.combatSceneOf(room, mini) !== c.sceneId) return null;
+    if (!c.entries?.some((e: any) => (e.miniId || e.id) === mini.id)) return null;
+    if (c.phase !== 'turns') return 'Em combate: espere todos rolarem a iniciativa.';
+    if (c.turn?.miniId !== mini.id) {
+      const active = c.turn ? room.miniatures?.[c.turn.miniId] : null;
+      return `Em combate: não é a sua vez${active ? ` (agora é a vez de ${active.name})` : ''}.`;
+    }
+    if (typeof mini.hp === 'number' && mini.hp <= 0) {
+      return 'Caído com 0 PV: role a salvaguarda contra a morte.';
+    }
+    if (gridSteps(c.turn, { x, z }) > c.turn.moveMax) {
+      return `Deslocamento máximo neste turno: ${c.turn.moveMax} casas.`;
+    }
+    return null;
+  }
+
+  /** Motivo para recusar o ataque por causa do turno (ou null se pode). */
+  private combatAttackBlock(room: RoomEntity, attackerId?: string): string | null {
+    const c = room.combat;
+    if (!c?.active || !c.sceneId || !attackerId) return null;
+    if (!c.entries?.some((e: any) => (e.miniId || e.id) === attackerId)) return null;
+    if (c.phase !== 'turns') return 'Em combate: espere todos rolarem a iniciativa.';
+    if (c.turn?.miniId !== attackerId) return 'Em combate: só dá para atacar na sua vez.';
+    if ((c.turn.attacks || 0) >= 1) return 'Você já atacou neste turno. Passe a vez.';
+    return null;
+  }
+
+  // ---- Ataque no combate: declara (arma + alvo) -> rola acerto -> rola dano ----
+
+  private sheetAttacksOf(mini: any): SheetAttackLike[] {
+    const list: SheetAttackLike[] = Array.isArray(mini?.sheet?.attacks)
+      ? mini.sheet.attacks.filter((a: any) => a && (a.name || a.damage))
+      : [];
+    return list.length ? list : [{ name: 'Ataque desarmado', bonus: '+2', damage: '1d4+1', range: 1 }];
+  }
+
+  /** Pessoa pode agir pelo personagem da vez (dono ou mestre)? */
+  private canControlCombatTurn(session: ClientSession, room: RoomEntity): boolean {
+    const c = room.combat;
+    if (!c?.active || !c.turn) return false;
+    if (session.user.role === 'gm') return true;
+    return this.ownsCombatant(session, room.miniatures?.[c.turn.miniId]);
+  }
+
+  private logCombatRoll(
+    room: RoomEntity,
+    label: string,
+    color: string,
+    die: number,
+    result: number,
+    modifier: number,
+    total: number
+  ) {
+    const roll = {
+      id: Math.random().toString(36).substring(2, 9),
+      userName: label,
+      color,
+      die,
+      result,
+      modifier,
+      total,
+      timestamp: Date.now(),
+    };
+    room.recentRolls = [roll, ...(room.recentRolls || [])].slice(0, 50);
+    this.broadcast(room.roomId, { type: 'dice:rolled', payload: { roll } });
+  }
+
+  private broadcastAttackVisual(room: RoomEntity, attacker: any, target: any) {
+    const sceneId = this.combatSceneOf(room, attacker);
+    this.broadcast(room.roomId, {
+      type: 'attack:triggered',
+      payload: {
+        sceneId,
+        effect: {
+          id: `atk-cb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          fromX: attacker.x,
+          fromZ: attacker.z,
+          toX: target.x,
+          toZ: target.z,
+          color: attacker.color || '#f97316',
+          attackerName: attacker.name,
+          attackerId: attacker.id,
+          targetName: target.name,
+          targetId: target.id,
+          sceneId,
+          timestamp: Date.now(),
+        },
+      },
+    });
+  }
+
+  /** Escolhe arma e alvo. Devolve o motivo se não puder. */
+  private declareCombatAttack(
+    room: RoomEntity,
+    attackerId: string,
+    targetId: string,
+    attackIndex?: number,
+    attackName?: string
+  ): string | null {
+    const c = room.combat;
+    if (!c?.active || c.phase !== 'turns' || !c.turn) return 'O combate ainda não começou.';
+    if (c.turn.miniId !== attackerId) return 'Só dá para atacar na sua vez.';
+    if ((c.turn.attacks || 0) >= 1) return 'Você já atacou neste turno. Passe a vez.';
+    if (c.action && c.action.stage !== 'done') return 'Termine o ataque em andamento primeiro.';
+    const attacker = room.miniatures?.[attackerId];
+    const target = room.miniatures?.[targetId];
+    if (!attacker) return 'Personagem não encontrado.';
+    if (typeof attacker.hp === 'number' && attacker.hp <= 0) {
+      return 'Você está caído: role a salvaguarda contra a morte.';
+    }
+    if (!target || target.isPropOnly || target.id === attacker.id) return 'Escolha um alvo válido.';
+    if (this.combatSceneOf(room, target) !== c.sceneId) return 'O alvo não está neste combate.';
+    // Caído (rolando salvaguarda ou estabilizado) ainda pode apanhar: cada
+    // golpe tira uma salvaguarda. Só quem não tem salvaguarda (morto) não.
+    if (typeof target.hp === 'number' && target.hp <= 0 && (!target.deathSaves || target.deathSaves.dead)) {
+      return `${target.name} já está fora de combate.`;
+    }
+
+    const attacks = this.sheetAttacksOf(attacker);
+    let idx = typeof attackIndex === 'number' && attacks[attackIndex] ? attackIndex : -1;
+    if (idx < 0 && attackName) idx = attacks.findIndex((a) => a.name === attackName);
+    if (idx < 0) idx = 0;
+    const atk = attacks[idx];
+    const range = attackRangeCells(atk);
+    // Criaturas grandes ocupam mais casas: desconta o "raio" delas.
+    const sizeSlack = Math.floor(((Number(target.footprint) || 1) + (Number(attacker.footprint) || 1) - 2) / 2);
+    const distance = Math.max(0, gridSteps(attacker, target) - sizeSlack);
+    if (distance > range) {
+      return `Fora de alcance: ${atk.name || 'o ataque'} alcança ${range} casa${range > 1 ? 's' : ''} e ${target.name} está a ${distance}.`;
+    }
+    const needsHit = attackNeedsHit(atk);
+    const ac = Number(target.sheet?.ac);
+    c.action = {
+      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      attackerId,
+      attackerName: attacker.name,
+      targetId,
+      targetName: target.name,
+      attackIndex: idx,
+      attackName: atk.name || 'Ataque',
+      bonus: parseBonus(atk.bonus),
+      damage: String(atk.damage || '1d4'),
+      needsHit,
+      targetAc: Number.isFinite(ac) && ac > 0 ? ac : 10,
+      stage: needsHit ? 'hit' : 'damage',
+      at: Date.now(),
+    };
+    this.noteCombatEnemy(room, attackerId, targetId);
+    console.log(`[Combate] ${attacker.name} vai usar ${c.action.attackName} em ${target.name}`);
+    this.broadcastCombat(room);
+    return null;
+  }
+
+  /** Tabuleiro de um mapa (para achar caminho), igual ao que a IA usa. */
+  private combatBoardOf(room: RoomEntity, sceneId: string): RoomState {
+    const scenes = this.getEffectiveScenes(room);
+    const scene: any = scenes[sceneId];
+    const miniatures: Record<string, MiniatureData> = {};
+    for (const m of Object.values(room.miniatures || {}) as any[]) {
+      if (m?.id && this.combatSceneOf(room, m) === sceneId) miniatures[m.id] = m;
+    }
+    return {
+      cols: Math.max(4, Math.min(32, scene?.cols || room.cols || 20)),
+      rows: Math.max(4, Math.min(32, scene?.rows || room.rows || 20)),
+      tiles: scene?.tiles || room.tiles || {},
+      annotations: scene?.annotations || room.annotations || {},
+      miniatures,
+      scenes,
+    };
+  }
+
+  private attackDistance(attacker: any, at: { x: number; z: number }, target: any): number {
+    const sizeSlack = Math.floor(((Number(target.footprint) || 1) + (Number(attacker.footprint) || 1) - 2) / 2);
+    return Math.max(0, gridSteps(at, target) - sizeSlack);
+  }
+
+  /**
+   * Ataque escolhido: se o alvo está longe, o personagem corre até ele
+   * (dentro do deslocamento que sobra no turno) e só então ataca.
+   */
+  private approachAndDeclare(
+    room: RoomEntity,
+    session: ClientSession,
+    attackerId: string,
+    targetId: string,
+    attackIndex?: number,
+    attackName?: string
+  ) {
+    const c = room.combat;
+    const attacker = room.miniatures?.[attackerId];
+    const target = room.miniatures?.[targetId];
+    const fail = (message: string) => {
+      console.log(`[Combate] ataque recusado (${attacker?.name || attackerId} -> ${target?.name || targetId}): ${message}`);
+      this.sendError(session, message);
+    };
+    if (c?.turn?.approaching) return fail('Espere o personagem chegar no alvo.');
+    if (!c?.active || c.phase !== 'turns' || !c.turn || !attacker || !target || target.isPropOnly) {
+      const error = this.declareCombatAttack(room, attackerId, targetId, attackIndex, attackName);
+      if (error) fail(error);
+      return;
+    }
+    const attacks = this.sheetAttacksOf(attacker);
+    let idx = typeof attackIndex === 'number' && attacks[attackIndex] ? attackIndex : -1;
+    if (idx < 0 && attackName) idx = attacks.findIndex((a) => a.name === attackName);
+    if (idx < 0) idx = 0;
+    const range = attackRangeCells(attacks[idx]);
+    if (
+      this.attackDistance(attacker, attacker, target) <= range ||
+      c.turn.miniId !== attackerId ||
+      (c.turn.attacks || 0) >= 1 ||
+      (c.action && c.action.stage !== 'done')
+    ) {
+      const error = this.declareCombatAttack(room, attackerId, targetId, idx);
+      if (error) fail(error);
+      return;
+    }
+
+    // Longe: procura o caminho mais curto até ficar no alcance.
+    const turn = c.turn;
+    const used = gridSteps(turn, attacker);
+    const left = Math.max(0, turn.moveMax - used);
+    const board = this.combatBoardOf(room, c.sceneId);
+    const start = { x: Math.round(attacker.x), z: Math.round(attacker.z) };
+    const key = (p: { x: number; z: number }) => `${p.x},${p.z}`;
+    const parents = new Map<string, { x: number; z: number } | null>([[key(start), null]]);
+    let frontier = [start];
+    let goal: { x: number; z: number } | null = null;
+    for (let depth = 0; depth < left && !goal; depth += 1) {
+      const next: { x: number; z: number }[] = [];
+      for (const cell of frontier) {
+        for (let dx = -1; dx <= 1 && !goal; dx += 1) {
+          for (let dz = -1; dz <= 1 && !goal; dz += 1) {
+            if (!dx && !dz) continue;
+            const n = { x: cell.x + dx, z: cell.z + dz };
+            if (parents.has(key(n))) continue;
+            if (gridSteps(turn, n) > turn.moveMax) continue;
+            if (!canMiniOccupy(board, attacker, n.x, n.z)) continue;
+            parents.set(key(n), cell);
+            if (this.attackDistance(attacker, n, target) <= range) goal = n;
+            else next.push(n);
+          }
+        }
+        if (goal) break;
+      }
+      frontier = next;
+      if (!frontier.length) break;
+    }
+    if (!goal) {
+      return fail(
+        `${target.name} está longe demais: ${attacks[idx].name || 'o ataque'} alcança ${range} casa${range > 1 ? 's' : ''} e você só pode andar mais ${left} neste turno.`
+      );
+    }
+    const path: { x: number; z: number }[] = [];
+    for (let p: { x: number; z: number } | null = goal; p && key(p) !== key(start); p = parents.get(key(p)) || null) {
+      path.unshift(p);
+    }
+
+    console.log(`[Combate] ${attacker.name} corre ${path.length} casa(s) até ${target.name} para atacar`);
+    turn.approaching = true;
+    const turnKey = c.turnKey;
+    const STEP_MS = 230;
+    path.forEach((cell, i) => {
+      setTimeout(() => {
+        const mini = room.miniatures?.[attackerId];
+        if (!mini || room.combat?.turnKey !== turnKey) return;
+        const rotationY = Math.atan2(cell.x - mini.x, cell.z - mini.z);
+        mini.x = cell.x;
+        mini.z = cell.z;
+        mini.rotationY = rotationY;
+        this.broadcast(room.roomId, {
+          type: 'mini:moved',
+          payload: { id: mini.id, x: cell.x, z: cell.z, rotationY, sceneId: mini.sceneId },
+        });
+      }, i * STEP_MS);
+    });
+    setTimeout(() => {
+      const cur = room.combat;
+      if (cur?.turn && cur.turnKey === turnKey) cur.turn.approaching = false;
+      if (!cur || cur.turnKey !== turnKey) return;
+      const mini = room.miniatures?.[attackerId];
+      const tgt = room.miniatures?.[targetId];
+      if (mini && tgt) {
+        mini.rotationY = Math.atan2(tgt.x - mini.x, tgt.z - mini.z);
+        this.broadcast(room.roomId, {
+          type: 'mini:moved',
+          payload: { id: mini.id, x: mini.x, z: mini.z, rotationY: mini.rotationY, sceneId: mini.sceneId },
+        });
+      }
+      this.schedulePersistToPostgres(room.roomId);
+      const error = this.declareCombatAttack(room, attackerId, targetId, idx);
+      if (error) fail(error);
+    }, path.length * STEP_MS + 150);
+  }
+
+  // ---- 0 PV: salvaguarda contra a morte (D&D 5e) ----
+
+  /** Jogador com 0 PV, ainda rolando salvaguardas (não estabilizado). */
+  private isDying(mini: any): boolean {
+    return Boolean(
+      mini && typeof mini.hp === 'number' && mini.hp <= 0 && mini.deathSaves && !mini.deathSaves.stable
+    );
+  }
+
+  /** Pode ter a vez: vivo no mapa do combate, ou caído rolando salvaguarda. */
+  private canTakeCombatTurn(room: RoomEntity, mini: any): boolean {
+    const c = room.combat;
+    if (!mini || !c || this.combatSceneOf(room, mini) !== c.sceneId) return false;
+    if (typeof mini.hp !== 'number' || mini.hp > 0) return true;
+    return this.isDying(mini);
+  }
+
+  private broadcastMiniPatch(room: RoomEntity, mini: any, patch: Record<string, unknown>) {
+    Object.assign(mini, patch);
+    this.broadcast(room.roomId, { type: 'mini:updated', payload: { id: mini.id, patch, mini } });
+    this.schedulePersistToPostgres(room.roomId);
+  }
+
+  /**
+   * Chegou a 0 PV. Jogador cai e passa a rolar salvaguardas (a não ser que o
+   * dano que sobrou seja >= PV máximo: morte na hora). NPC e monstro morrem.
+   */
+  private dropToZero(room: RoomEntity, target: any, overflow: number): 'dying' | 'dead' {
+    const maxHp = Number(target.maxHp) || 0;
+    if (isHumanPlayerMini(target) && !(maxHp > 0 && overflow >= maxHp)) {
+      this.broadcastMiniPatch(room, target, {
+        deathSaves: { successes: 0, failures: 0, stable: false },
+        pose: 'lying',
+        restingOnId: null,
+        restingSlot: null,
+      });
+      console.log(`[Combate] ${target.name} caiu com 0 PV: vai rolar salvaguarda contra a morte`);
+      return 'dying';
+    }
+    this.killCombatant(room, target, isHumanPlayerMini(target) ? 'dano massivo' : '0 PV');
+    return 'dead';
+  }
+
+  /** Apanhou caído: 1 falha (2 se crítico). */
+  private hitWhileDying(room: RoomEntity, target: any, crit: boolean): 'dying' | 'dead' {
+    if (!isHumanPlayerMini(target)) {
+      this.killCombatant(room, target, '0 PV');
+      return 'dead';
+    }
+    const ds = { successes: 0, failures: 0, stable: false, ...(target.deathSaves || {}) };
+    // Estabilizado que apanha volta a rolar salvaguardas.
+    ds.stable = false;
+    ds.failures = Math.min(3, ds.failures + (crit ? 2 : 1));
+    this.broadcastMiniPatch(room, target, { deathSaves: ds });
+    if (ds.failures >= 3) {
+      this.killCombatant(room, target, '3 falhas');
+      return 'dead';
+    }
+    return 'dying';
+  }
+
+  /** Morreu: some do tabuleiro (depois de um instante, para ver o golpe). */
+  private killCombatant(room: RoomEntity, mini: any, reason: string, delayMs = 3400) {
+    const id = mini.id;
+    const name = mini.name;
+    console.log(`[Combate] ${name} morreu (${reason})`);
+    // `dead` faz a miniatura ir apagando na tela até sumir.
+    this.broadcastMiniPatch(room, mini, {
+      dead: true,
+      ...(mini.deathSaves ? { deathSaves: { ...mini.deathSaves, dead: true } } : {}),
+    });
+    const c = room.combat;
+    if (c?.active) {
+      c.deathEvent = { id: `death-${Date.now()}`, miniId: id, name, kind: 'dead', at: Date.now() };
+      this.broadcastCombat(room);
+    }
+    setTimeout(() => {
+      const current = room.miniatures?.[id];
+      if (!current || (typeof current.hp === 'number' && current.hp > 0)) return; // foi curado a tempo
+      delete room.miniatures[id];
+      this.broadcast(room.roomId, { type: 'mini:deleted', payload: { id } });
+      this.removeCombatEntry(room, id);
+      this.schedulePersistToPostgres(room.roomId);
+    }, delayMs);
+  }
+
+  private removeCombatEntry(room: RoomEntity, miniId: string) {
+    const c = room.combat;
+    if (!c?.entries) return;
+    const idx = c.entries.findIndex((e: any) => (e.miniId || e.id) === miniId);
+    if (idx < 0) return;
+    const wasTurn = c.phase === 'turns' && c.turn?.miniId === miniId;
+    c.fallenSides = c.fallenSides || {};
+    c.fallenSides[miniId] = c.entries[idx].isMonster ? 'monster' : c.entries[idx].side || 'npc';
+    c.entries.splice(idx, 1);
+    if (!c.entries.length) {
+      room.combat = null;
+      this.combatEndedAt.set(room.roomId, Date.now());
+      this.getNpcAi(room.roomId).setCombat(null);
+      this.broadcast(room.roomId, { type: 'combat:updated', payload: { combat: null } });
+      return;
+    }
+    if (idx < c.turnIndex) c.turnIndex -= 1;
+    // Sobrou só um lado: o combate acaba (um instante depois, para dar tempo
+    // de ver o último golpe e a morte).
+    const summary = this.combatOverSummary(room);
+    if (summary) {
+      const combatRef = c;
+      setTimeout(() => {
+        if (room.combat !== combatRef) return;
+        this.finishCombat(room, summary);
+      }, 2500);
+    }
+    if (wasTurn) {
+      // A lista andou: turnIndex já aponta para o próximo.
+      if (c.turnIndex >= c.entries.length) {
+        c.turnIndex = 0;
+        c.round = (c.round || 1) + 1;
+      }
+      this.beginCombatTurn(room, 1);
+    } else if (c.turnIndex >= c.entries.length) {
+      c.turnIndex = 0;
+    }
+    this.broadcastCombat(room);
+  }
+
+  /** Lado de quem está no combate: monstros, jogadores ou NPCs. */
+  private combatSide(mini: any, entry?: any): 'monster' | 'player' | 'npc' {
+    if (mini?.sheet?.isMonster || entry?.isMonster) return 'monster';
+    return mini && isHumanPlayerMini(mini) ? 'player' : 'npc';
+  }
+
+  /**
+   * O combate acabou? Continua se ainda há, de pé, gente de lados que estão
+   * brigando (monstro contra não-monstro, ou lados que já se atacaram).
+   * Devolve o texto do fim, ou null se a luta continua.
+   */
+  private combatOverSummary(room: RoomEntity): string | null {
+    const c = room.combat;
+    if (!c?.active || !c.entries?.length) return null;
+    const standing = c.entries
+      .map((e: any) => ({ e, m: room.miniatures?.[e.miniId || e.id] }))
+      .filter(
+        ({ m }: any) => m && !m.dead && (typeof m.hp !== 'number' || m.hp > 0 || this.isDying(m))
+      );
+    // Quem já morreu (e foi removido) mantém o lado que tinha.
+    const sideOf = new Map<string, string>(Object.entries(c.fallenSides || {}) as [string, string][]);
+    for (const e of c.entries) {
+      const m = room.miniatures?.[e.miniId || e.id];
+      sideOf.set(e.miniId || e.id, this.combatSide(m, e));
+    }
+    // Lados que já trocaram golpes (contando quem morreu).
+    const feuding = new Set<string>();
+    for (const [victimId, attackers] of Object.entries(c.enemiesOf || {}) as [string, string[]][]) {
+      const vs = sideOf.get(victimId) || this.combatSide(room.miniatures?.[victimId]);
+      for (const a of attackers) {
+        const as = sideOf.get(a) || this.combatSide(room.miniatures?.[a]);
+        if (as !== vs) feuding.add([as, vs].sort().join('|'));
+      }
+    }
+    const sidesUp = new Set<string>(standing.map(({ m, e }: any) => this.combatSide(m, e)));
+    const up = [...sidesUp];
+    for (let i = 0; i < up.length; i += 1) {
+      for (let j = i + 1; j < up.length; j += 1) {
+        const pair = [up[i], up[j]].sort().join('|');
+        const naturalEnemies = up[i] === 'monster' || up[j] === 'monster';
+        if (naturalEnemies || feuding.has(pair)) return null;
+      }
+    }
+    // Dentro do mesmo lado, alguém ainda brigando com alguém de pé?
+    const standingIds = new Set(standing.map(({ m }: any) => m.id));
+    for (const [victimId, attackers] of Object.entries(c.enemiesOf || {}) as [string, string[]][]) {
+      if (standingIds.has(victimId) && attackers.some((a) => a !== victimId && standingIds.has(a))) {
+        if (standing.length > 1) return null;
+      }
+    }
+    const names = standing.map(({ m }: any) => m.name);
+    return names.length
+      ? `Fim do combate! De pé: ${names.slice(0, 4).join(', ')}${names.length > 4 ? '…' : ''}`
+      : 'Fim do combate! Ninguém ficou de pé.';
+  }
+
+  private finishCombat(room: RoomEntity, summary: string) {
+    if (!room.combat) return;
+    console.log(`[Combate] terminou: ${summary}`);
+    room.combat = null;
+    this.combatEndedAt.set(room.roomId, Date.now());
+    this.getNpcAi(room.roomId).setCombat(null);
+    this.broadcast(room.roomId, { type: 'combat:updated', payload: { combat: null } });
+    this.broadcast(room.roomId, { type: 'combat:finished', payload: { text: summary } });
+    this.schedulePersistToPostgres(room.roomId);
+  }
+
+  /** Salvaguarda contra a morte: d20, 10+ sucesso; 1 = 2 falhas; 20 = volta com 1 PV. */
+  private rollDeathSave(room: RoomEntity): string | null {
+    const c = room.combat;
+    if (!c?.active || c.phase !== 'turns' || !c.turn) return 'O combate não está nos turnos.';
+    const mini = room.miniatures?.[c.turn.miniId];
+    if (!this.isDying(mini)) return 'Quem está na vez não precisa rolar salvaguarda.';
+    if (c.turn.deathSaveRolled) return 'A salvaguarda deste turno já foi rolada.';
+    const d20 = rollD20();
+    const ds = { successes: 0, failures: 0, stable: false, ...(mini.deathSaves || {}) };
+    let outcome: 'success' | 'failure' | 'stable' | 'dead' | 'revived';
+    if (d20 === 20) {
+      outcome = 'revived';
+    } else if (d20 === 1) {
+      ds.failures = Math.min(3, ds.failures + 2);
+      outcome = ds.failures >= 3 ? 'dead' : 'failure';
+    } else if (d20 >= 10) {
+      ds.successes = Math.min(3, ds.successes + 1);
+      outcome = ds.successes >= 3 ? 'stable' : 'success';
+    } else {
+      ds.failures = Math.min(3, ds.failures + 1);
+      outcome = ds.failures >= 3 ? 'dead' : 'failure';
+    }
+    c.turn.deathSaveRolled = true;
+    this.logCombatRoll(room, `${mini.name} · Salvaguarda contra a Morte`, mini.color || '#a78bfa', 20, d20, 0, d20);
+    c.deathEvent = {
+      id: `ds-${Date.now()}`,
+      miniId: mini.id,
+      name: mini.name,
+      kind: outcome,
+      roll: d20,
+      successes: ds.successes,
+      failures: ds.failures,
+      at: Date.now(),
+    };
+    console.log(`[Combate] ${mini.name} salvaguarda contra a morte: ${d20} -> ${outcome} (${ds.successes}✓ ${ds.failures}✗)`);
+
+    if (outcome === 'revived') {
+      // 20 natural: recupera 1 PV, levanta e pode agir neste turno.
+      this.broadcastMiniPatch(room, mini, { hp: 1, deathSaves: null, pose: 'standing' });
+      this.broadcastCombat(room);
+      return null;
+    }
+    if (outcome === 'stable') ds.stable = true;
+    this.broadcastMiniPatch(room, mini, { deathSaves: ds });
+    if (outcome === 'dead') {
+      this.killCombatant(room, mini, '3 falhas');
+      this.broadcastCombat(room);
+      return null;
+    }
+    this.broadcastCombat(room);
+    // Caído não faz mais nada: passa a vez sozinho depois de mostrar o dado.
+    const turnKey = c.turnKey;
+    setTimeout(() => {
+      if (room.combat?.active && room.combat.turnKey === turnKey) this.advanceCombatTurn(room, 1);
+    }, 2200);
+    return null;
+  }
+
+  /** Rola d20 + bônus contra a CA do alvo. */
+  private rollCombatHit(room: RoomEntity, showVisual = true): string | null {
+    const c = room.combat;
+    const a = c?.action;
+    if (!a || a.stage !== 'hit') return 'Nenhum ataque esperando a rolagem de acerto.';
+    const attacker = room.miniatures?.[a.attackerId];
+    const target = room.miniatures?.[a.targetId];
+    if (!attacker || !target) {
+      c.action = null;
+      this.broadcastCombat(room);
+      return 'O alvo não está mais aqui.';
+    }
+    const d20 = rollD20();
+    const total = d20 + (a.bonus || 0);
+    const crit = d20 === 20;
+    const fumble = d20 === 1;
+    const hit = crit || (!fumble && total >= a.targetAc);
+    a.hitRoll = d20;
+    a.hitTotal = total;
+    a.crit = crit;
+    a.fumble = fumble;
+    a.hit = hit;
+    a.stage = hit ? 'damage' : 'done';
+    a.at = Date.now();
+    this.logCombatRoll(
+      room,
+      `${attacker.name} · ${a.attackName} · Acerto (CA ${a.targetAc})`,
+      attacker.color || '#f59e0b',
+      20,
+      d20,
+      a.bonus || 0,
+      total
+    );
+    if (showVisual) this.broadcastAttackVisual(room, attacker, target);
+    console.log(
+      `[Combate] ${attacker.name} rolou ${d20}+${a.bonus} = ${total} vs CA ${a.targetAc}: ${hit ? (crit ? 'CRÍTICO' : 'acertou') : 'errou'}`
+    );
+    if (!hit && c.turn) c.turn.attacks = (c.turn.attacks || 0) + 1;
+    this.broadcastCombat(room);
+    return null;
+  }
+
+  /** Rola o dano (crítico dobra os dados) e tira dos PV do alvo. */
+  private rollCombatDamage(room: RoomEntity, showVisual = true): string | null {
+    const c = room.combat;
+    const a = c?.action;
+    if (!a || a.stage !== 'damage') return 'Nenhum ataque esperando a rolagem de dano.';
+    const attacker = room.miniatures?.[a.attackerId];
+    const target = room.miniatures?.[a.targetId];
+    if (!attacker || !target) {
+      c.action = null;
+      this.broadcastCombat(room);
+      return 'O alvo não está mais aqui.';
+    }
+    const dice = parseDice(a.damage) || { count: 1, die: 4, modifier: 0, notation: '1d4' };
+    const count = a.crit ? dice.count * 2 : dice.count;
+    const rolls: number[] = [];
+    for (let i = 0; i < count; i += 1) rolls.push(rollDie(dice.die));
+    const sum = rolls.reduce((acc, v) => acc + v, 0);
+    const total = Math.max(1, sum + dice.modifier);
+    a.damageRolls = rolls;
+    a.damageTotal = total;
+    a.stage = 'done';
+    a.at = Date.now();
+
+    if (typeof target.hp === 'number' || typeof target.maxHp === 'number') {
+      const before = typeof target.hp === 'number' ? target.hp : Number(target.maxHp) || 0;
+      const hp = Math.max(0, before - total);
+      target.hp = hp;
+      this.broadcast(room.roomId, {
+        type: 'mini:updated',
+        payload: { id: target.id, patch: { hp }, mini: target },
+      });
+      a.targetHp = hp;
+      a.targetMaxHp = target.maxHp;
+      a.downed = hp <= 0;
+      if (before <= 0) {
+        // Já estava caído: cada golpe é uma falha na salvaguarda (crítico = 2).
+        a.hitWhileDown = true;
+        a.deathFailsAdded = a.crit ? 2 : 1;
+        a.deathOutcome = this.hitWhileDying(room, target, Boolean(a.crit));
+        a.deathFailures = Number(target.deathSaves?.failures) || 3;
+      } else if (hp <= 0) {
+        a.deathOutcome = this.dropToZero(room, target, total - before);
+      }
+    }
+    this.logCombatRoll(
+      room,
+      `${attacker.name} · ${a.attackName} · Dano${a.crit ? ' CRÍTICO' : ''}`,
+      attacker.color || '#f97316',
+      dice.die,
+      sum,
+      dice.modifier,
+      total
+    );
+    if (showVisual && !a.needsHit) this.broadcastAttackVisual(room, attacker, target);
+    console.log(
+      `[Combate] ${attacker.name} causou ${total} de dano em ${target.name}${a.downed ? ' (caiu!)' : ''}`
+    );
+    if (c.turn) c.turn.attacks = (c.turn.attacks || 0) + 1;
+    this.broadcastCombat(room);
+    return null;
+  }
+
+  /** NPC da IA atacou na vez dele: resolve sozinho com a melhor arma que alcança. */
+  private autoCombatAttack(room: RoomEntity, attackerId: string, targetId?: string) {
+    const c = room.combat;
+    if (!c?.active || c.phase !== 'turns' || c.turn?.miniId !== attackerId || !targetId) return;
+    const attacker = room.miniatures?.[attackerId];
+    const target = room.miniatures?.[targetId];
+    if (!attacker || !target) return;
+    const attacks = this.sheetAttacksOf(attacker);
+    const distance = gridSteps(attacker, target);
+    let idx = attacks.findIndex((a) => attackRangeCells(a) >= distance);
+    if (idx < 0) idx = 0;
+    const error = this.declareCombatAttack(room, attackerId, targetId, idx);
+    if (error) {
+      console.log(`[Combate] ${attacker.name} não conseguiu atacar: ${error}`);
+      return;
+    }
+    if (c.action?.stage === 'hit') this.rollCombatHit(room, false);
+    if (c.action?.stage === 'damage') this.rollCombatDamage(room, false);
   }
 
   private rememberBattle(roomId: string, event: Omit<BattleMemoryEvent, 'at'>) {
@@ -294,6 +1261,8 @@ export class RoomsGateway
       const controller = this.getNpcAi(roomId);
       // Sem IA do provedor na mesa, os NPCs não andam à toa: só observam.
       controller.setThinking(Boolean(this.pickSponsor(roomId)));
+      // Combate por turnos: a IA só age na vez dela.
+      controller.setCombat(this.npcCombatInfo(room));
       let moves: ReturnType<NpcAiController['tick']>;
       try {
         moves = controller.tick(state, scenes, canMiniOccupy);
@@ -311,7 +1280,35 @@ export class RoomsGateway
       }
       this.pumpThinking(roomId, room, controller);
 
+      // NPC terminou a vez dele: passa para o próximo da iniciativa.
+      for (const turnKey of controller.drainFinishedTurns()) {
+        if (room.combat?.active && room.combat.turnKey === turnKey) {
+          this.advanceCombatTurn(room, 1);
+        }
+      }
+      // Quem estava na vez morreu ou sumiu do mapa: pula.
+      const turnNow = room.combat?.active && room.combat.phase === 'turns' ? room.combat.turn : null;
+      if (turnNow) {
+        const activeMini = room.miniatures?.[turnNow.miniId];
+        if (!this.canTakeCombatTurn(room, activeMini) && !turnNow.approaching) {
+          this.advanceCombatTurn(room, 1);
+        }
+      }
+
+      // NPC com raiva decidiu brigar: começa o combate por turnos.
+      for (const req of controller.drainCombatRequests()) {
+        const npc = room.miniatures?.[req.npcId];
+        if (this.startCombatFromFight(room, req.npcId, req.targetId, true)) {
+          console.log(`[Combate] ${npc?.name || req.npcId} ficou com raiva e começou um combate`);
+        }
+      }
+
       for (const atk of controller.drainAttacks()) {
+        // NPC atacou fora do combate (perseguição): vira combate por turnos.
+        if (!room.combat?.active) this.startCombatFromFight(room, atk.attackerId, atk.targetId, true);
+        this.noteCombatEnemy(room, atk.attackerId, atk.targetId);
+        // Na vez dele no combate: rola acerto e dano de verdade.
+        this.autoCombatAttack(room, atk.attackerId, atk.targetId);
         this.rememberBattle(roomId, {
           sceneId: atk.sceneId,
           attackerId: atk.attackerId,
@@ -689,6 +1686,27 @@ export class RoomsGateway
                 break;
               }
             }
+            // Combate por turnos: jogador só anda na própria vez e até o deslocamento.
+            if (existing && !isGm && typeof x === 'number' && typeof z === 'number') {
+              const blocked = this.combatMoveBlock(room, existing, x, z);
+              if (blocked) {
+                this.sendError(session, blocked);
+                // Devolve a miniatura para onde estava na tela de quem tentou.
+                session.ws.send(
+                  JSON.stringify({
+                    type: 'mini:moved',
+                    payload: {
+                      id,
+                      x: existing.x,
+                      z: existing.z,
+                      rotationY: existing.rotationY,
+                      sceneId: existing.sceneId,
+                    },
+                  })
+                );
+                break;
+              }
+            }
             if (!room.miniatures[id]) {
               room.miniatures[id] = {
                 id,
@@ -735,10 +1753,17 @@ export class RoomsGateway
         case 'mini:update': {
           const { id, patch } = msg.payload || {};
           if (id && room.miniatures[id]) {
-            room.miniatures[id] = { ...room.miniatures[id], ...patch };
+            const healed = { ...(patch || {}) };
+            // Curado acima de 0 PV: zera as salvaguardas e levanta.
+            if (typeof healed.hp === 'number' && healed.hp > 0 && room.miniatures[id].deathSaves) {
+              healed.deathSaves = null;
+              if (!room.miniatures[id].restingOnId) healed.pose = 'standing';
+            }
+            if (typeof healed.hp === 'number' && healed.hp > 0 && room.miniatures[id].dead) healed.dead = false;
+            room.miniatures[id] = { ...room.miniatures[id], ...healed };
             this.broadcast(room.roomId, {
               type: 'mini:updated',
-              payload: { id, patch, mini: room.miniatures[id] },
+              payload: { id, patch: healed, mini: room.miniatures[id] },
             });
             this.schedulePersistToPostgres(room.roomId);
           }
@@ -765,7 +1790,13 @@ export class RoomsGateway
           if (id && room.miniatures[id]) {
             if (sheet) room.miniatures[id].sheet = sheet;
             if (name !== undefined) room.miniatures[id].name = name;
-            if (hp !== undefined) room.miniatures[id].hp = hp;
+            if (hp !== undefined) {
+              room.miniatures[id].hp = hp;
+              if (typeof hp === 'number' && hp > 0 && room.miniatures[id].deathSaves) {
+                room.miniatures[id].deathSaves = null;
+                if (!room.miniatures[id].restingOnId) room.miniatures[id].pose = 'standing';
+              }
+            }
             if (maxHp !== undefined) room.miniatures[id].maxHp = maxHp;
             if (ownerName !== undefined) room.miniatures[id].ownerName = ownerName;
             this.broadcast(room.roomId, {
@@ -1019,6 +2050,24 @@ export class RoomsGateway
 
         case 'attack:trigger': {
           if (msg.payload?.effect) {
+            // Combate por turnos: um ataque por turno, só na própria vez.
+            const atkId = msg.payload.effect.attackerId;
+            if (session.user.role !== 'gm') {
+              const blocked = this.combatAttackBlock(room, atkId);
+              if (blocked) {
+                this.sendError(session, blocked);
+                break;
+              }
+            }
+            if (room.combat?.active && room.combat.turn && room.combat.turn.miniId === atkId) {
+              room.combat.turn.attacks = (room.combat.turn.attacks || 0) + 1;
+              this.broadcastCombat(room);
+            }
+            this.noteCombatEnemy(room, atkId, msg.payload.effect.targetId);
+            // Ataque fora do combate: começa o combate por turnos no mapa.
+            if (!room.combat?.active) {
+              this.startCombatFromFight(room, atkId, msg.payload.effect.targetId, false);
+            }
             const targetSceneId =
               msg.payload.sceneId ||
               msg.payload.effect.sceneId ||
@@ -1189,47 +2238,21 @@ export class RoomsGateway
         }
 
         case 'combat:start': {
-          const entries: any[] = [];
-          for (const mini of Object.values(room.miniatures || {})) {
-            if (mini && mini.id && !mini.isPropOnly) {
-              const sheet = (mini as any).sheet;
-              const bonus = Number.isFinite(sheet?.initiativeBonus)
-                ? Number(sheet.initiativeBonus)
-                : 0;
-              const isMonster = Boolean(
-                sheet?.isMonster ||
-                  ['goblin', 'skeleton', 'orc', 'beholder', 'mimic', 'dragon', 'golem'].includes(
-                    (mini as any).builtinKind
-                  )
-              );
-              entries.push({
-                id: mini.id,
-                miniId: mini.id,
-                name: mini.name || 'Combatente',
-                isMonster,
-                initiative: 0,
-                bonus,
-                roll: 0,
-                hasRolled: false,
-                color: (mini as any).color || '#f59e0b',
-                hp: (mini as any).hp,
-                maxHp: (mini as any).maxHp,
-                ownerName: (mini as any).ownerName || '',
-              });
+          if (room.combat?.active) break;
+          let combatScene =
+            msg.payload?.sceneId || session.user.currentSceneId || room.activeSceneId || 'scene-default';
+          let reason = 'O mestre iniciou o combate';
+          if (session.user.role !== 'gm') {
+            // Jogador puxa o combate no mapa onde está o personagem dele.
+            const mine = (Object.values(room.miniatures || {}) as any[]).find((m) => this.ownsCombatant(session, m));
+            if (!mine) {
+              this.sendError(session, 'Você precisa de um personagem no tabuleiro para iniciar um combate.');
+              break;
             }
+            combatScene = this.combatSceneOf(room, mine);
+            reason = `${mine.name} iniciou o combate`;
           }
-          room.combat = {
-            active: true,
-            round: 1,
-            turnIndex: 0,
-            entries,
-            lastUpdated: Date.now(),
-          };
-          this.broadcast(room.roomId, {
-            type: 'combat:updated',
-            payload: { combat: room.combat },
-          });
-          this.schedulePersistToPostgres(room.roomId);
+          this.startCombat(room, combatScene, session, { reason });
           break;
         }
 
@@ -1237,58 +2260,16 @@ export class RoomsGateway
           if (!room.combat || !room.combat.entries) break;
           const miniId = msg.payload?.miniId;
           const entry = room.combat.entries.find((e: any) => e.miniId === miniId || e.id === miniId);
-          if (entry) {
-            const isGm = session.user.role === 'gm';
-            const mini = room.miniatures?.[entry.miniId || entry.id];
-            const isOwner =
-              !entry.isMonster &&
-              ((entry.ownerName && entry.ownerName.toLowerCase() === session.user.name.toLowerCase()) ||
-               (mini?.ownerName && mini.ownerName.toLowerCase() === session.user.name.toLowerCase()) ||
-               (!mini?.ownerName && !isGm && mini?.name?.toLowerCase() === session.user.name.toLowerCase()));
-
-            if (!isGm && !isOwner) {
-              session.ws.send(JSON.stringify({
-                type: 'error',
-                payload: { message: 'Você só pode rolar a iniciativa do seu próprio personagem!' }
-              }));
-              break;
-            }
-
-            const d20 = 1 + Math.floor(Math.random() * 20);
-            entry.roll = d20;
-            entry.initiative = d20 + (entry.bonus || 0);
-            entry.hasRolled = true;
-
-            const roll = {
-              id: Math.random().toString(36).substring(2, 9),
-              userName: `Iniciativa: ${entry.name}`,
-              color: entry.color || session.user.color || '#f59e0b',
-              die: 20,
-              result: d20,
-              modifier: entry.bonus || 0,
-              total: entry.initiative,
-              timestamp: Date.now(),
-            };
-            room.recentRolls = [roll, ...(room.recentRolls || [])].slice(0, 50);
-            this.broadcast(room.roomId, {
-              type: 'dice:rolled',
-              payload: { roll },
-            });
-
-            // Reordenar decrescente: rolados primeiro por iniciativa, não rolados depois
-            room.combat.entries.sort((a: any, b: any) => {
-              if (a.hasRolled && !b.hasRolled) return -1;
-              if (!a.hasRolled && b.hasRolled) return 1;
-              if (b.initiative !== a.initiative) return b.initiative - a.initiative;
-              return (b.bonus || 0) - (a.bonus || 0);
-            });
-
-            this.broadcast(room.roomId, {
-              type: 'combat:updated',
-              payload: { combat: room.combat },
-            });
-            this.schedulePersistToPostgres(room.roomId);
+          if (!entry) break;
+          if (entry.hasRolled) break;
+          const isGm = session.user.role === 'gm';
+          const mini = room.miniatures?.[entry.miniId || entry.id];
+          if (!isGm && !this.ownsCombatant(session, mini, entry)) {
+            this.sendError(session, 'Você só pode rolar a iniciativa do seu próprio personagem!');
+            break;
           }
+          this.rollCombatInitiative(room, entry, session.user.color);
+          this.afterInitiativeRoll(room);
           break;
         }
 
@@ -1296,118 +2277,113 @@ export class RoomsGateway
           if (!room.combat || !room.combat.entries) break;
           if (session.user.role !== 'gm') break;
           for (const entry of room.combat.entries) {
-            if (entry.isMonster && !entry.hasRolled) {
-              const d20 = 1 + Math.floor(Math.random() * 20);
-              entry.roll = d20;
-              entry.initiative = d20 + (entry.bonus || 0);
-              entry.hasRolled = true;
+            const mini = room.miniatures?.[entry.miniId || entry.id];
+            if (!entry.hasRolled && (entry.isMonster || !mini || !isHumanPlayerMini(mini))) {
+              this.rollCombatInitiative(room, entry);
             }
           }
-          room.combat.entries.sort((a: any, b: any) => {
-            if (a.hasRolled && !b.hasRolled) return -1;
-            if (!a.hasRolled && b.hasRolled) return 1;
-            if (b.initiative !== a.initiative) return b.initiative - a.initiative;
-            return (b.bonus || 0) - (a.bonus || 0);
-          });
-          this.broadcast(room.roomId, {
-            type: 'combat:updated',
-            payload: { combat: room.combat },
-          });
-          this.schedulePersistToPostgres(room.roomId);
+          this.afterInitiativeRoll(room);
           break;
         }
 
         case 'combat:roll_all': {
           if (!room.combat || !room.combat.entries) break;
+          if (session.user.role !== 'gm') break;
+          // Quem já rolou mantém o resultado; o mestre rola o que falta.
           for (const entry of room.combat.entries) {
-            const d20 = 1 + Math.floor(Math.random() * 20);
-            entry.roll = d20;
-            entry.initiative = d20 + (entry.bonus || 0);
-            entry.hasRolled = true;
+            if (!entry.hasRolled) this.rollCombatInitiative(room, entry);
           }
-          // Reordenar decrescente por iniciativa
-          room.combat.entries.sort((a: any, b: any) => {
-            if (b.initiative !== a.initiative) return b.initiative - a.initiative;
-            return (b.bonus || 0) - (a.bonus || 0);
-          });
-          room.combat.turnIndex = 0;
-
-          const roll = {
-            id: Math.random().toString(36).substring(2, 9),
-            userName: `${session.user.name} rolou Iniciativa Geral`,
-            color: session.user.color || '#f59e0b',
-            die: 20,
-            result: room.combat.entries[0]?.roll || 10,
-            modifier: room.combat.entries[0]?.bonus || 0,
-            total: room.combat.entries[0]?.initiative || 10,
-            timestamp: Date.now(),
-          };
-          room.recentRolls = [roll, ...(room.recentRolls || [])].slice(0, 50);
-          this.broadcast(room.roomId, {
-            type: 'dice:rolled',
-            payload: { roll },
-          });
-
-          this.broadcast(room.roomId, {
-            type: 'combat:updated',
-            payload: { combat: room.combat },
-          });
-          this.schedulePersistToPostgres(room.roomId);
+          this.afterInitiativeRoll(room);
           break;
         }
 
         case 'combat:next_turn': {
-          if (room.combat && room.combat.entries && room.combat.entries.length > 0) {
-            const nextIdx = room.combat.turnIndex + 1;
-            if (nextIdx >= room.combat.entries.length) {
-              room.combat.turnIndex = 0;
-              room.combat.round = (room.combat.round || 1) + 1;
-            } else {
-              room.combat.turnIndex = nextIdx;
-            }
-            this.broadcast(room.roomId, {
-              type: 'combat:updated',
-              payload: { combat: room.combat },
-            });
-            this.schedulePersistToPostgres(room.roomId);
+          const c = room.combat;
+          if (!c?.active || !c.entries?.length || c.phase !== 'turns') break;
+          const isGm = session.user.role === 'gm';
+          const activeMini = c.turn ? room.miniatures?.[c.turn.miniId] : null;
+          const activeEntry = c.entries[c.turnIndex];
+          if (!isGm && !this.ownsCombatant(session, activeMini, activeEntry)) {
+            this.sendError(session, 'Só quem está na vez (ou o mestre) pode passar o turno.');
+            break;
           }
+          this.advanceCombatTurn(room, 1);
           break;
         }
 
         case 'combat:prev_turn': {
-          if (room.combat && room.combat.entries && room.combat.entries.length > 0) {
-            if (room.combat.turnIndex > 0) {
-              room.combat.turnIndex -= 1;
-            } else {
-              room.combat.turnIndex = room.combat.entries.length - 1;
-              room.combat.round = Math.max(1, (room.combat.round || 1) - 1);
-            }
-            this.broadcast(room.roomId, {
-              type: 'combat:updated',
-              payload: { combat: room.combat },
-            });
-            this.schedulePersistToPostgres(room.roomId);
-          }
+          if (session.user.role !== 'gm') break;
+          this.advanceCombatTurn(room, -1);
           break;
         }
 
         case 'combat:set_turn': {
-          if (room.combat && typeof msg.payload?.turnIndex === 'number') {
-            room.combat.turnIndex = Math.max(
-              0,
-              Math.min(room.combat.entries.length - 1, msg.payload.turnIndex)
-            );
-            this.broadcast(room.roomId, {
-              type: 'combat:updated',
-              payload: { combat: room.combat },
-            });
-            this.schedulePersistToPostgres(room.roomId);
+          const c = room.combat;
+          if (session.user.role !== 'gm') break;
+          if (!c?.active || c.phase !== 'turns' || typeof msg.payload?.turnIndex !== 'number') break;
+          c.turnIndex = Math.max(0, Math.min(c.entries.length - 1, Math.round(msg.payload.turnIndex)));
+          this.beginCombatTurn(room, 1);
+          this.broadcastCombat(room);
+          break;
+        }
+
+        case 'combat:declare_attack': {
+          if (!this.canControlCombatTurn(session, room)) {
+            this.sendError(session, 'Não é a sua vez.');
+            break;
+          }
+          const p = msg.payload || {};
+          this.approachAndDeclare(
+            room,
+            session,
+            String(p.attackerId || room.combat?.turn?.miniId || ''),
+            String(p.targetId || ''),
+            typeof p.attackIndex === 'number' ? p.attackIndex : undefined,
+            typeof p.attackName === 'string' ? p.attackName : undefined
+          );
+          break;
+        }
+
+        case 'combat:roll_hit': {
+          if (!this.canControlCombatTurn(session, room)) break;
+          const error = this.rollCombatHit(room);
+          if (error) this.sendError(session, error);
+          break;
+        }
+
+        case 'combat:roll_damage': {
+          if (!this.canControlCombatTurn(session, room)) break;
+          const error = this.rollCombatDamage(room);
+          if (error) this.sendError(session, error);
+          break;
+        }
+
+        case 'combat:death_save': {
+          if (!this.canControlCombatTurn(session, room)) {
+            this.sendError(session, 'Não é a sua vez.');
+            break;
+          }
+          const error = this.rollDeathSave(room);
+          if (error) this.sendError(session, error);
+          break;
+        }
+
+        case 'combat:cancel_attack': {
+          if (!this.canControlCombatTurn(session, room)) break;
+          const c = room.combat;
+          // Só antes de rolar: depois do dado rolado não tem volta.
+          if (c?.action && c.action.stage === 'hit') {
+            c.action = null;
+            this.broadcastCombat(room);
           }
           break;
         }
 
         case 'combat:end': {
+          if (session.user.role !== 'gm') break;
           room.combat = null;
+          this.combatEndedAt.set(room.roomId, Date.now());
+          this.getNpcAi(room.roomId).setCombat(null);
           this.broadcast(room.roomId, {
             type: 'combat:updated',
             payload: { combat: null },
@@ -1538,7 +2514,8 @@ export class RoomsGateway
       })
       .slice(0, 10)
       .map((m, i) => ({ code: `O${i + 1}`, id: m.id, label: `${m.name} (${distLabel(m)})` }));
-    const hasBed = near.some((m) => m.isPropOnly && /(^|[^a-z])(cama|bed|leito)([^a-z]|$)/i.test(`${m.name} ${m.assetId || ''}`));
+    // Só oferece descansar se há cama livre e o NPC não acabou de levantar.
+    const hasBed = controller.canOfferRest(npc.id, near);
     const annotations = (sceneInfo.scene?.annotations || room.annotations || {}) as Record<string, { kind?: string }>;
     const canLeave = Boolean(npc.aiUsePortals) && Object.values(annotations).some((a) => a?.kind === 'portal');
     const battles = this.recentBattles(roomId, sceneInfo.id, npc.id, '').map(
