@@ -5,11 +5,13 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { clone as cloneSkinnedObject } from 'three/addons/utils/SkeletonUtils.js';
+import { createAutoRig } from './autoRig';
 import {
   FootprintSize,
   MiniFinish,
   ModelDimensionsInfo,
   ModelFormat,
+  RigConfig,
   TILE_SIZE,
 } from '../types/vtt';
 import { apiUrl } from '../utils/backendUrl';
@@ -633,10 +635,27 @@ export async function loadAndParseAsset(
 export interface MiniAnimationControl {
   mixer: THREE.AnimationMixer;
   hasWalkClip: boolean;
+  hasRunClip: boolean;
   hasTalkClip: boolean;
+  hasAlertClip: boolean;
+  hasAttackClip: boolean;
+  hasHitClip: boolean;
+  hasDeathClip: boolean;
   isWalking: boolean;
   isTalking: boolean;
   setWalking: (walking: boolean) => void;
+  /** Com andar ativo, troca para o clip de corrida (se houver). */
+  setRunning: (running: boolean) => void;
+  /** Casas/s reais: ajusta a velocidade do clip para os pes nao escorregarem. */
+  setLocomotionSpeed: (cellsPerSec: number) => void;
+  /** Postura de combate/alerta enquanto parado (se houver clip). */
+  setAlert: (alert: boolean) => void;
+  /** Toca um clip de ataque aleatorio uma vez. Devolve false se nao ha clip. */
+  playAttack: () => boolean;
+  /** Toca o clip de dano uma vez. */
+  playHit: () => boolean;
+  /** Cai e fica no chao (clip de morte); false levanta de novo. */
+  setDead: (dead: boolean) => void;
   /** Usa o clip de conversa do GLB (se houver) enquanto parado. */
   setTalking: (talking: boolean) => void;
 }
@@ -655,6 +674,10 @@ export function normalizeAndDimensionModel(
     color: string;
     isPropOnly?: boolean;
     enableWalkAnimation?: boolean;
+    /** Cria um esqueleto humanoide automatico (pernas/bracos andando) para modelos sem animacao. */
+    autoRig?: boolean;
+    /** Pontos de juntas mapeados manualmente pelo usuario (estilo Mixamo/Meshy). */
+    rigConfig?: RigConfig | null;
     resinBump?: THREE.Texture;
     stoneMap?: THREE.Texture;
     stoneBump?: THREE.Texture;
@@ -663,33 +686,63 @@ export function normalizeAndDimensionModel(
   const wrapper = new THREE.Group();
   const inner = cloneSkinnedObject(rawObject);
 
-  // If GLB contains skeletal animations (e.g. KayKit Heroes / Draugr), set up live Idle + Walk mixer
+  // Se o GLB tem animacoes de esqueleto (Meshy, Mixamo, KayKit...), monta um mixer com
+  // idle, andar, correr, alerta, conversa, ataque, dano e morte, achando os clipes pelo nome.
   const clips = rawObject.userData?.animations as THREE.AnimationClip[] | undefined;
   let animControl: MiniAnimationControl | undefined;
   if (clips && clips.length > 0) {
-    const idleClip =
-      clips.find((c) => c.name === 'Idle') ||
-      clips.find((c) => /^idle/i.test(c.name)) ||
-      clips.find((c) => /idle|breath|stand/i.test(c.name)) ||
-      clips[0];
+    const used = new Set<THREE.AnimationClip>();
+    const pick = (...patterns: RegExp[]): THREE.AnimationClip | null => {
+      for (const re of patterns) {
+        const found = clips.find((c) => !used.has(c) && re.test(c.name));
+        if (found) {
+          used.add(found);
+          return found;
+        }
+      }
+      return null;
+    };
+    const pickAll = (re: RegExp): THREE.AnimationClip[] => {
+      const found = clips.filter((c) => !used.has(c) && re.test(c.name));
+      found.forEach((c) => used.add(c));
+      return found;
+    };
+
+    // Ordem importa: o que e especifico sai antes do que e generico.
+    const deathClip = pick(/death|die|dead|dying|collapse|knock.?down|morre|morte|morto|cair|queda/i);
+    const hitClip = pick(/hit.?react|get.?hit|take.?hit|hurt|damage|flinch|stagger|impact|dano|atingid/i);
+    const attackClips = pickAll(/attack|slash|strike|punch|kick|swing|combo|stab|shoot|cast|atac|golpe|soco|chute/i);
+    const talkClip = pick(/talk|convers|chat|speak|discuss|explain|gestur|fal(a|ar)/i);
+    const alertClip = pick(/alert|combat.?idle|battle.?idle|fight.?idle|fighting|stance|guard|ready|alerta|guarda/i);
+    const runClip = pick(/^running/i, /run|sprint|jog|corr(er|e|endo)/i);
     const walkClip =
-      clips.find((c) => /^walking_a$/i.test(c.name)) ||
-      clips.find((c) => /walk/i.test(c.name)) ||
-      clips.find((c) => /run|jog|sprint|stride|march|move/i.test(c.name)) ||
-      null;
-    const talkClip =
-      clips.find(
-        (c) =>
-          c !== idleClip &&
-          c !== walkClip &&
-          /talk|convers|chat|speak|discuss|explain|gestur/i.test(c.name)
-      ) || null;
+      pick(/^walking_a$/i) ||
+      pick(/walk|andando|caminh/i) ||
+      pick(/stride|march|move/i);
+    const idleClip =
+      pick(/^idle$/i) ||
+      pick(/^idle/i) ||
+      pick(/idle|breath|stand|respir|parado/i) ||
+      clips.find((c) => !used.has(c)) ||
+      clips[0];
 
     if (idleClip || walkClip) {
       const mixer = new THREE.AnimationMixer(inner);
-      const idleAction = idleClip ? mixer.clipAction(idleClip) : null;
-      const walkAction = walkClip ? mixer.clipAction(walkClip) : null;
-      const talkAction = talkClip ? mixer.clipAction(talkClip) : null;
+      const actionOf = (clip: THREE.AnimationClip | null) => (clip ? mixer.clipAction(clip) : null);
+      const idleAction = actionOf(idleClip);
+      const walkAction = actionOf(walkClip);
+      const runAction = actionOf(runClip);
+      const alertAction = actionOf(alertClip);
+      const talkAction = actionOf(talkClip);
+      const hitAction = actionOf(hitClip);
+      const deathAction = actionOf(deathClip);
+      const attackActions = attackClips.map((c) => mixer.clipAction(c));
+
+      for (const a of [hitAction, deathAction, ...attackActions]) {
+        if (!a) continue;
+        a.setLoop(THREE.LoopOnce, 1);
+        a.clampWhenFinished = true;
+      }
 
       if (idleAction) {
         idleAction.play();
@@ -703,14 +756,27 @@ export function normalizeAndDimensionModel(
       if (options.isPropOnly || options.enableWalkAnimation === false) {
         mixer.stopAllAction();
       } else {
-        if (walkAction) {
-          walkAction.timeScale = 1.35;
-        }
         let walkingState = false;
+        let runningState = false;
+        let alertState = false;
         let talkingState = false;
+        let deadState = false;
+        let oneShot: THREE.AnimationAction | null = null;
         let currentAction: THREE.AnimationAction | null = idleAction;
-        const resolveAction = () => {
-          if (walkingState && walkAction) return walkAction;
+
+        let walkScale = 1;
+        let runScale = 1;
+        const speedOf = (a: THREE.AnimationAction | null) =>
+          a === walkAction ? 1.35 * walkScale : a === runAction ? runScale : 1;
+        const resolveAction = (): THREE.AnimationAction | null => {
+          if (deadState && deathAction) return deathAction;
+          if (oneShot) return oneShot;
+          if (walkingState) {
+            if (runningState && runAction) return runAction;
+            if (walkAction) return walkAction;
+            if (runAction) return runAction;
+          }
+          if (alertState && alertAction) return alertAction;
           if (talkingState && talkAction) return talkAction;
           return idleAction;
         };
@@ -718,21 +784,37 @@ export function normalizeAndDimensionModel(
           const next = resolveAction();
           if (next === currentAction) return;
           if (next) {
-            next
-              .reset()
-              .setEffectiveTimeScale(next === walkAction ? 1.35 : 1)
-              .setEffectiveWeight(1)
-              .play();
+            next.reset().setEffectiveTimeScale(speedOf(next)).setEffectiveWeight(1).play();
             if (currentAction) currentAction.crossFadeTo(next, duration, false);
           } else if (currentAction) {
             currentAction.fadeOut(duration);
           }
           currentAction = next;
         };
+        mixer.addEventListener('finished', (e) => {
+          const finished = (e as unknown as { action: THREE.AnimationAction }).action;
+          if (finished === oneShot) {
+            oneShot = null;
+            transition(0.2);
+          }
+        });
+        const playOnce = (action: THREE.AnimationAction | null, fade: number) => {
+          if (!action || deadState) return false;
+          oneShot = action;
+          if (currentAction === action) action.reset().play();
+          transition(fade);
+          return true;
+        };
+
         animControl = {
           mixer,
           hasWalkClip: Boolean(walkAction),
+          hasRunClip: Boolean(runAction),
           hasTalkClip: Boolean(talkAction),
+          hasAlertClip: Boolean(alertAction),
+          hasAttackClip: attackActions.length > 0,
+          hasHitClip: Boolean(hitAction),
+          hasDeathClip: Boolean(deathAction),
           get isWalking() {
             return walkingState;
           },
@@ -744,10 +826,44 @@ export function normalizeAndDimensionModel(
             walkingState = walking;
             transition(walking ? 0.14 : 0.18);
           },
+          setRunning(running: boolean) {
+            if (running === runningState) return;
+            runningState = running;
+            if (walkingState) transition(0.16);
+          },
+          setLocomotionSpeed(cellsPerSec: number) {
+            if (!(cellsPerSec > 0.3)) return;
+            walkScale = Math.min(1.6, Math.max(0.6, cellsPerSec / 2.3));
+            runScale = Math.min(1.5, Math.max(0.7, cellsPerSec / 3.8));
+            if (currentAction === walkAction || currentAction === runAction) {
+              currentAction?.setEffectiveTimeScale(speedOf(currentAction));
+            }
+          },
+          setAlert(alert: boolean) {
+            if (alert === alertState) return;
+            alertState = alert;
+            transition(0.25);
+          },
           setTalking(talking: boolean) {
             if (talking === talkingState) return;
             talkingState = talking;
             transition(0.3);
+          },
+          playAttack() {
+            if (attackActions.length === 0) return false;
+            const action = attackActions[Math.floor(Math.random() * attackActions.length)];
+            return playOnce(action, 0.1);
+          },
+          playHit() {
+            // Nao interrompe um ataque em andamento.
+            if (oneShot && attackActions.includes(oneShot)) return false;
+            return playOnce(hitAction, 0.08);
+          },
+          setDead(dead: boolean) {
+            if (dead === deadState) return;
+            deadState = dead;
+            if (dead) oneShot = null;
+            transition(dead ? 0.15 : 0.3);
           },
         };
       }
@@ -766,6 +882,29 @@ export function normalizeAndDimensionModel(
   }
   if (rotZRad !== 0) {
     inner.rotation.z = rotZRad;
+  }
+
+  // Modelo estatico (sem clipes) ou rig mapeado manualmente pelo usuario:
+  // aplica o esqueleto humanoide de 17 ossos.
+  const hasManualRig = Boolean(options.rigConfig?.enabled);
+  const wantRig = Boolean(options.autoRig || hasManualRig);
+  if (
+    (hasManualRig || !animControl) &&
+    wantRig &&
+    !options.isPropOnly &&
+    options.enableWalkAnimation !== false
+  ) {
+    try {
+      const invRot = new THREE.Quaternion()
+        .setFromEuler(new THREE.Euler(rotXRad, rotYRad, rotZRad, 'XYZ'))
+        .invert();
+      const up = new THREE.Vector3(0, 1, 0).applyQuaternion(invRot);
+      const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(invRot);
+      const rigged = createAutoRig(inner, up, forward, options.rigConfig ?? undefined);
+      if (rigged) animControl = rigged;
+    } catch (err) {
+      console.warn('[autoRig] falhou, usando movimento procedural simples:', err);
+    }
   }
 
   // Apply finish material if requested or if mesh lacks textured PBR material

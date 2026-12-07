@@ -8,7 +8,7 @@ export type AiProviderId =
   | 'openrouter'
   | 'kafox'
   | 'openai-compatible';
-export type AiTaskId = 'session' | 'scenario' | 'character-sheet';
+export type AiTaskId = 'session' | 'scenario' | 'character-sheet' | 'rig-map';
 export type AiChatRole = 'user' | 'assistant';
 
 export interface AiChatMessage {

@@ -51,6 +51,8 @@ import {
   Sparkles,
   Square,
   Swords,
+  Gamepad2,
+  Bone,
   Trash2,
   Undo2,
   Upload,
@@ -101,6 +103,7 @@ import {
   clearUnusedModelCache,
 } from '../engine/modelNormalizer';
 import { uploadImageFileAsTazoAsset } from '../engine/tazoTokenBuilder';
+import { RigMapperModal } from './RigMapperModal';
 import {
   CATALOG_BY_ID,
   CURATED_3D_CATALOG,
@@ -113,6 +116,7 @@ import {
   saveCatalogOverride,
 } from '../utils/assetCatalog';
 import { MEASURE_RULES, calculateGridDistance } from '../utils/distanceRules';
+import { shouldUseHumanoidRig } from '../utils/humanoidRig';
 import {
   RPG_MUSIC_PRESETS,
   RpgMusicTrack,
@@ -147,7 +151,7 @@ interface TabletopHUDProps {
   onGoogleSignOut: () => void;
   onSaveCloud: () => void;
   onLoadCloud: () => void;
-  toolMode: 'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack';
+  toolMode: 'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack' | 'game';
   sculptBrush: SculptBrush;
   showCollisionAreas: boolean;
   onPaintTile?: (cell: import('../types/vtt').TileCell) => void;
@@ -172,7 +176,7 @@ interface TabletopHUDProps {
   redoLabel?: string;
   onUndo: () => void;
   onRedo: () => void;
-  onSetToolMode: (mode: 'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack') => void;
+  onSetToolMode: (mode: 'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack' | 'game') => void;
   onSetSculptBrush: (brush: SculptBrush) => void;
   onSetShowCollisionAreas: (show: boolean) => void;
   onSetAnnotationBrush: (brush: AnnotationBrush) => void;
@@ -586,6 +590,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [diceModifier, setDiceModifier] = useState<number>(0);
   const [showDiceLog, setShowDiceLog] = useState(false);
   const [showAIAssistant, setShowAIAssistant] = useState(false);
+  const [rigMapperMiniId, setRigMapperMiniId] = useState<string | null>(null);
 
   // Modais de Cenários e Biblioteca Pessoal
   const [showSaveScenarioModal, setShowSaveScenarioModal] = useState(false);
@@ -1941,9 +1946,41 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
         {/* Top-Right: Camera Presets & Compact Smart Dice Roller */}
         <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
+          {/* Alternância principal: mesa tática ou exploração livre */}
+          <div className="flex items-center p-0.5 bg-[#12161e]/95 border border-stone-700/60 rounded-xl shadow-sm text-xs">
+            <button
+              type="button"
+              onClick={() => onSetToolMode('interact')}
+              aria-pressed={toolMode !== 'game'}
+              title="Modo Tabuleiro: seleção e movimentação tática"
+              className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                toolMode !== 'game'
+                  ? 'bg-amber-500/25 text-amber-300 font-semibold'
+                  : 'text-stone-300 hover:text-white hover:bg-[#1f2633]'
+              }`}
+            >
+              Tabuleiro
+            </button>
+            <span className="h-4 w-px bg-stone-700/80" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => onSetToolMode('game')}
+              aria-pressed={toolMode === 'game'}
+              title="Modo Game: WASD para andar, Shift para correr, mova o mouse para olhar (clique direito trava 360° e Esc solta)"
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                toolMode === 'game'
+                  ? 'bg-emerald-500/25 text-emerald-300 font-semibold'
+                  : 'text-stone-300 hover:text-white hover:bg-[#1f2633]'
+              }`}
+            >
+              <Gamepad2 className="w-3.5 h-3.5" />
+              Game
+            </button>
+          </div>
+
           {/* Segmented Camera Presets */}
           <div className="flex items-center p-0.5 bg-[#12161e]/95 border border-stone-700/60 rounded-xl shadow-sm text-xs">
-            {(role === 'gm' || playerPhotoMode) && (
+            {(role === 'gm' || playerPhotoMode) && toolMode !== 'game' && (
               <>
                 <button
                   type="button"
@@ -1967,9 +2004,17 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               <>
                 <button
                   type="button"
-                  onClick={() => onChangeFollowCamera('shoulder')}
+                  onClick={() =>
+                    onChangeFollowCamera(
+                      toolMode !== 'game' && followCameraMode === 'shoulder' ? 'none' : 'shoulder'
+                    )
+                  }
                   aria-pressed={followCameraMode === 'shoulder'}
-                  title="Câmera acompanhando pelo ombro do personagem (use WASD para andar e Q/E para girar)"
+                  title={
+                    toolMode === 'game'
+                      ? 'Câmera no ombro: WASD para andar, Shift para correr e mouse direito para olhar'
+                      : 'Câmera no ombro (3ª pessoa) seguindo o personagem selecionado (clique novamente para voltar à câmera livre)'
+                  }
                   className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
                     followCameraMode === 'shoulder'
                       ? 'bg-amber-500/25 text-amber-300 font-semibold'
@@ -1980,9 +2025,19 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onChangeFollowCamera('first-person')}
+                  onClick={() =>
+                    onChangeFollowCamera(
+                      toolMode !== 'game' && followCameraMode === 'first-person'
+                        ? 'none'
+                        : 'first-person'
+                    )
+                  }
                   aria-pressed={followCameraMode === 'first-person'}
-                  title="Câmera em 1ª Pessoa pelos olhos do personagem (WASD para andar, Q/E para girar, arraste o mouse para olhar ao redor)"
+                  title={
+                    toolMode === 'game'
+                      ? 'Câmera em 1ª pessoa: WASD para andar, Shift para correr e mouse direito para olhar'
+                      : 'Câmera em 1ª pessoa pelos olhos do personagem (clique novamente para voltar à câmera livre)'
+                  }
                   className={`px-2 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                     followCameraMode === 'first-person'
                       ? 'bg-amber-500/25 text-amber-300 font-semibold'
@@ -2177,6 +2232,16 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
             )}
           </div>
         </div>
+
+        {toolMode === 'game' && (
+          <div className="pointer-events-none fixed bottom-5 left-1/2 z-30 -translate-x-1/2 rounded-xl border border-emerald-500/30 bg-[#10151d]/90 px-4 py-2 text-center text-[11px] text-stone-200 shadow-xl backdrop-blur">
+            <span className="font-semibold text-emerald-300">WASD</span> andar
+            <span className="mx-2 text-stone-600">|</span>
+            <span className="font-semibold text-emerald-300">Shift</span> correr
+            <span className="mx-2 text-stone-600">|</span>
+            <span className="font-semibold text-emerald-300">Mouse direito</span> olhar
+          </div>
+        )}
       </div>
 
       {/* Painel transparente de atalhos na lateral esquerda (não bloqueia cliques no mapa) */}
@@ -3408,6 +3473,25 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             >
                               <Bot className="w-3.5 h-3.5" />
                               {selectedMini.aiControlled ? 'IA ativa' : 'IA'}
+                            </button>
+                          )}
+                          {role === 'gm' && !selectedMini.isPropOnly && (
+                            <button
+                              type="button"
+                              onClick={() => setRigMapperMiniId(selectedMini.id)}
+                              title="Abrir editor visual de Rig / Esqueleto 3D (estilo Mixamo/Meshy): posicione as juntas sobre o modelo e teste andar, correr e atacar"
+                              className={`flex items-center gap-1 px-2 py-1 text-xs rounded-lg border transition-colors cursor-pointer ${
+                                shouldUseHumanoidRig(selectedMini)
+                                  ? 'bg-sky-900/50 border-sky-500 text-sky-200'
+                                  : 'bg-[#181d27] border-stone-700 text-stone-300 hover:border-stone-500'
+                              }`}
+                            >
+                              <Bone className="w-3.5 h-3.5" />
+                              {selectedMini.rigConfig?.enabled
+                                ? 'Rig mapeado'
+                                : shouldUseHumanoidRig(selectedMini)
+                                  ? 'Rig humanoide'
+                                  : 'Mapear Rig'}
                             </button>
                           )}
                           {role === 'gm' && !selectedMini.isPropOnly && selectedMini.aiControlled && (
@@ -7241,6 +7325,14 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           onApplySheet={onApplyAiSheet}
           canUndo={canUndo}
           onUndo={onUndo}
+        />
+      )}
+
+      {rigMapperMiniId && roomState?.miniatures[rigMapperMiniId] && (
+        <RigMapperModal
+          mini={roomState.miniatures[rigMapperMiniId]}
+          onSave={(patch) => onUpdateMini(rigMapperMiniId, patch)}
+          onClose={() => setRigMapperMiniId(null)}
         />
       )}
     </>

@@ -7,9 +7,9 @@ const FOOTSTEP_URLS: Record<FootstepSize, string> = {
 };
 
 const FOOTSTEP_GAIN: Record<FootstepSize, number> = {
-  small: 0.48,
-  medium: 0.58,
-  large: 0.72,
+  small: 0.22,
+  medium: 0.28,
+  large: 0.36,
 };
 
 const FOOTSTEP_MIN_INTERVAL_MS: Record<FootstepSize, number> = {

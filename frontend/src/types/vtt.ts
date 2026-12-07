@@ -110,6 +110,56 @@ export interface CharacterSheet {
   aiContext?: string;
 }
 
+export interface RigPoint {
+  /** Posicao lateral normalizada pela altura do modelo (+esquerda, -direita). */
+  x: number;
+  /** Altura normalizada [0..1] (0 = pes, 1 = topo da cabeca). */
+  y: number;
+  /** Profundidade normalizada pela altura do modelo (+frente, -costas). */
+  z: number;
+}
+
+export interface RigAccessoryLine {
+  enabled: boolean;
+  base: RigPoint;
+  tip: RigPoint;
+  /** Raio de captura normalizado pela altura do modelo (ex.: 0.08..0.25). */
+  radius?: number;
+}
+
+export interface RigConfig {
+  enabled: boolean;
+  chin: RigPoint;
+  chest: RigPoint;
+  groin: RigPoint;
+  shoulderL: RigPoint;
+  elbowL: RigPoint;
+  wristL: RigPoint;
+  /** Centro da palma esquerda. Opcional para manter rigs antigos compativeis. */
+  handL?: RigPoint;
+  /** Ponta dos dedos da mao esquerda. */
+  fingerL?: RigPoint;
+  shoulderR: RigPoint;
+  elbowR: RigPoint;
+  wristR: RigPoint;
+  /** Centro da palma direita. Opcional para manter rigs antigos compativeis. */
+  handR?: RigPoint;
+  /** Ponta dos dedos da mao direita. */
+  fingerR?: RigPoint;
+  kneeL: RigPoint;
+  ankleL: RigPoint;
+  toeL?: RigPoint;
+  kneeR: RigPoint;
+  ankleR: RigPoint;
+  toeR?: RigPoint;
+  /** Arma, espada ou cajado rigido na mao direita. */
+  weaponR?: RigAccessoryLine;
+  /** Escudo, arma ou cajado rigido na mao esquerda. */
+  weaponL?: RigAccessoryLine;
+  /** Capa ou manto nas costas (com osso proprio que esvoaca ao andar/correr). */
+  cape?: RigAccessoryLine;
+}
+
 export interface MiniatureData {
   id: string;
   name: string;
@@ -147,6 +197,8 @@ export interface MiniatureData {
   deathSaves?: { successes: number; failures: number; stable: boolean; dead?: boolean } | null;
   /** Morreu em combate: vai apagando na tela até o servidor remover. */
   dead?: boolean; // Personagem anda sozinho pelo mapa (IA roda no servidor: backend/src/modules/rooms/npc-ai)
+  autoRig?: boolean; // Mapeia um esqueleto humanoide no modelo 3D (sem animacao) para andar com pernas e bracos
+  rigConfig?: RigConfig | null; // Pontos de juntas mapeados manualmente (estilo Mixamo/Meshy)
   aiUsePortals?: boolean; // Com IA ativa: entra em portais, visita o outro mapa e volta para onde estava
   recruitedByUserId?: string; // Conta que recrutou este personagem pelo diálogo
   recruitedByName?: string; // Nome exibido do recrutador / grupo

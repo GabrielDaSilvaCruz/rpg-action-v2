@@ -234,7 +234,9 @@ export default function App() {
   );
   const [connected, setConnected] = useState(false);
 
-  const [toolMode, setToolMode] = useState<'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack'>('interact');
+  const [toolMode, setToolMode] = useState<'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack' | 'game'>('interact');
+  const toolModeRef = useRef(toolMode);
+  toolModeRef.current = toolMode;
   const [selectedMiniIds, setSelectedMiniIds] = useState<string[]>([]);
   const selectedMiniIdsRef = useRef<string[]>([]);
   selectedMiniIdsRef.current = selectedMiniIds;
@@ -1611,6 +1613,7 @@ export default function App() {
     setRole(config.role);
     setUserColor(config.color);
     setToolMode('interact');
+    setFollowCameraMode('none');
     setUndoStack([]);
     setRedoStack([]);
     setClipboardItem(null);
@@ -1628,14 +1631,15 @@ export default function App() {
   const handleSwitchRole = (nextRole: Role) => {
     setRole(nextRole);
     setPlayerPhotoMode(false);
-    if (nextRole === 'player') {
-      setFollowCameraMode(readSavedPlayerCamera());
-    } else {
-      setFollowCameraMode('none');
-    }
+    setFollowCameraMode('none');
     if (nextRole === 'player') {
       setContextMenu(null);
-      if (toolMode === 'sculpt' || toolMode === 'annotate' || toolMode === 'select') {
+      if (
+        toolMode === 'sculpt' ||
+        toolMode === 'annotate' ||
+        toolMode === 'select' ||
+        toolMode === 'game'
+      ) {
         setToolMode('interact');
         setSelectedAnnotationId(null);
       }
@@ -1832,10 +1836,15 @@ export default function App() {
       }
 
       if (
-        role !== 'gm' &&
+        (role !== 'gm' || toolModeRef.current === 'game') &&
         !existing.isPropOnly &&
         (existing.x !== x || existing.z !== z) &&
-        !canMiniOccupy(sceneFilteredRoomState, existing, x, z)
+        !canMiniOccupy(
+          sceneFilteredRoomState,
+          typeof rotationY === 'number' ? { ...existing, rotationY } : existing,
+          x,
+          z
+        )
       ) {
         const now = Date.now();
         const entry: BlockedMovementLogEntry = {
@@ -1875,6 +1884,7 @@ export default function App() {
 
       if (
         role === 'gm' &&
+        toolModeRef.current !== 'game' &&
         (existing.x !== nextMini.x ||
           existing.z !== nextMini.z ||
           existing.rotationY !== nextMini.rotationY)
@@ -2100,7 +2110,39 @@ export default function App() {
     [userName]
   );
 
-  // Aplica a câmera inicial do jogador ao entrar na mesa (Ombro por padrão, ou preferência salva nos cookies)
+  const handleSetToolMode = useCallback(
+    (nextMode: 'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack' | 'game') => {
+      const wasGame = toolMode === 'game';
+      setToolMode(nextMode);
+
+      if (nextMode === 'game') {
+        setPlayerPhotoMode(false);
+        if (role === 'gm') setGmLayer('characters');
+        const minis = sceneFilteredRoomState.miniatures || {};
+        const current = selectedMiniIdRef.current
+          ? minis[selectedMiniIdRef.current]
+          : undefined;
+        const actor =
+          current && !current.isPropOnly
+            ? current
+            : role === 'player'
+              ? findPlayerControlledMini(minis) || findPlayerControlledMini(roomStateRef.current.miniatures)
+              : Object.values(minis).find((mini) => !mini.isPropOnly);
+        if (actor) {
+          setSelectedMiniId(actor.id);
+          setSelectedMiniIds([actor.id]);
+        }
+        const savedCamera = readSavedPlayerCamera();
+        setFollowCameraMode(savedCamera === 'first-person' ? 'first-person' : 'shoulder');
+      } else if (wasGame) {
+        gameOrderRef.current = null;
+        setFollowCameraMode('none');
+      }
+    },
+    [toolMode, role, sceneFilteredRoomState.miniatures, findPlayerControlledMini]
+  );
+
+  // A mesa abre em modo Tabuleiro. A câmera imersiva é ativada pelo modo Game.
   const appliedInitialPlayerCamRef = useRef(false);
   useEffect(() => {
     if (inLobby) {
@@ -2109,7 +2151,7 @@ export default function App() {
     }
     if (role === 'player' && !appliedInitialPlayerCamRef.current) {
       appliedInitialPlayerCamRef.current = true;
-      setFollowCameraMode(readSavedPlayerCamera());
+      setFollowCameraMode('none');
     }
   }, [inLobby, role]);
 
@@ -2356,7 +2398,7 @@ export default function App() {
             attackName: pendingAttack?.attackerId === attackerId ? pendingAttack.name : undefined,
           },
         });
-        setToolMode('interact');
+        setToolMode((m) => (m === 'game' ? 'game' : 'interact'));
         setPendingAttack(null);
         return;
       }
@@ -2378,7 +2420,7 @@ export default function App() {
         timestamp: Date.now(),
       };
       setAttackEffect(effect);
-      setToolMode('interact');
+      setToolMode((m) => (m === 'game' ? 'game' : 'interact'));
       sendWs({ type: 'attack:trigger', payload: { effect, sceneId: viewSceneIdRef.current } });
       if (pendingAttack && pendingAttack.attackerId === attackerId) {
         sendWs({
@@ -2407,6 +2449,224 @@ export default function App() {
     },
     [pendingAttack, sendWs, role, userName, showError]
   );
+
+  // ===== Modo Jogo: clique no chao anda ate la; clique em inimigo corre e golpeia =====
+  type GameOrder =
+    | { kind: 'move'; actorId: string; x: number; z: number }
+    | { kind: 'attack'; actorId: string; targetId: string };
+  const gameOrderRef = useRef<GameOrder | null>(null);
+  const sceneFilteredRef = useRef(sceneFilteredRoomState);
+  sceneFilteredRef.current = sceneFilteredRoomState;
+  const handleTriggerAttackRef = useRef(handleTriggerAttack);
+  handleTriggerAttackRef.current = handleTriggerAttack;
+  const handleMoveMiniRef = useRef(handleMoveMini);
+  handleMoveMiniRef.current = handleMoveMini;
+
+  const handleGameClick = useCallback(
+    (click: { miniId?: string; x: number; z: number }) => {
+      const minis = roomStateRef.current.miniatures || {};
+      const selected = selectedMiniIdRef.current ? minis[selectedMiniIdRef.current] : undefined;
+      let actor: MiniatureData | undefined =
+        selected && !selected.isPropOnly ? selected : undefined;
+      if (role === 'player' || !actor) {
+        actor =
+          role === 'player' && selected && !selected.isPropOnly && !selected.sheet?.isMonster
+            ? selected
+            : findPlayerControlledMini(minis);
+      }
+      if (!actor) {
+        showError('Selecione um personagem para jogar.');
+        return;
+      }
+      const clicked = click.miniId ? minis[click.miniId] : undefined;
+      if (clicked && !clicked.isPropOnly && clicked.id !== actor.id) {
+        const hostile =
+          Boolean(clicked.sheet?.isMonster) !== Boolean(actor.sheet?.isMonster) ||
+          (role === 'player' && clicked.ownerName === '__GM__');
+        if (hostile) {
+          gameOrderRef.current = { kind: 'attack', actorId: actor.id, targetId: clicked.id };
+          return;
+        }
+        if (role === 'gm') {
+          setSelectedMiniId(clicked.id);
+          setSelectedMiniIds([clicked.id]);
+        }
+        return;
+      }
+      if (clicked && clicked.id === actor.id) {
+        setSelectedMiniId(actor.id);
+        setSelectedMiniIds([actor.id]);
+        gameOrderRef.current = null;
+        return;
+      }
+      const even = (actor.footprint || 1) % 2 === 0;
+      const snap = (v: number) => (even ? Math.floor(v) + 0.5 : Math.round(v));
+      gameOrderRef.current = {
+        kind: 'move',
+        actorId: actor.id,
+        x: snap(click.x),
+        z: snap(click.z),
+      };
+    },
+    [role, findPlayerControlledMini, showError]
+  );
+
+  useEffect(() => {
+    if (toolMode !== 'game') {
+      gameOrderRef.current = null;
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') gameOrderRef.current = null;
+    };
+    window.addEventListener('keydown', onKey);
+
+    const RUN_MS = 260;
+    const WALK_MS = 430;
+    const RUN_MIN_DIST = 3.5;
+    const ATTACK_RANGE = 1.5;
+    const NEIGHBORS: Array<[number, number]> = [
+      [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1],
+    ];
+    let lastAttackAt = 0;
+    let stuckTicks = 0;
+    let lastKey = '';
+    let warnedAt = 0;
+    const warn = (msg: string) => {
+      const t = Date.now();
+      if (t - warnedAt > 2500) {
+        warnedAt = t;
+        showError(msg);
+      }
+    };
+
+    let stopped = false;
+    let nextDelay = 120;
+    let timerId = 0;
+    const tickBody = () => {
+      const order = gameOrderRef.current;
+      if (!order) return;
+      const state = roomStateRef.current;
+      const actor = state.miniatures?.[order.actorId];
+      if (!actor || (actor.hp ?? 1) <= 0) {
+        gameOrderRef.current = null;
+        return;
+      }
+      const scene = sceneFilteredRef.current;
+      const here = { x: actor.x, z: actor.z };
+
+      let goalFn: (c: { x: number; z: number }) => boolean;
+      let facePoint: { x: number; z: number } | null = null;
+      if (order.kind === 'attack') {
+        const target = state.miniatures?.[order.targetId];
+        if (!target || (target.hp ?? 1) <= 0 || (target.sceneId || '') !== (actor.sceneId || '')) {
+          gameOrderRef.current = null;
+          return;
+        }
+        facePoint = { x: target.x, z: target.z };
+        const reach = ATTACK_RANGE + ((target.footprint || 1) - 1) / 2;
+        if (Math.hypot(target.x - here.x, target.z - here.z) <= reach) {
+          gameOrderRef.current = null;
+          const now = Date.now();
+          if (now - lastAttackAt < 700) return;
+          lastAttackAt = now;
+          const rot = Math.atan2(target.x - here.x, target.z - here.z);
+          if (Math.abs(rot - actor.rotationY) > 0.05) {
+            handleMoveMiniRef.current(actor.id, actor.x, actor.z, rot);
+          }
+          handleTriggerAttackRef.current(actor.id, { targetId: target.id, x: target.x, z: target.z });
+          return;
+        }
+        goalFn = (c) => Math.hypot(target.x - c.x, target.z - c.z) <= reach;
+      } else {
+        if (Math.hypot(order.x - here.x, order.z - here.z) < 0.3) {
+          gameOrderRef.current = null;
+          return;
+        }
+        goalFn = (c) => Math.abs(c.x - order.x) < 0.3 && Math.abs(c.z - order.z) < 0.3;
+      }
+
+      const aim = facePoint
+        ? { x: facePoint.x - here.x, z: facePoint.z - here.z }
+        : { x: (order as { x: number }).x - here.x, z: (order as { z: number }).z - here.z };
+      const aimLen = Math.hypot(aim.x, aim.z) || 1;
+      const dirs = [...NEIGHBORS].sort(
+        (a, b) =>
+          (b[0] * aim.x + b[1] * aim.z) / (Math.hypot(b[0], b[1]) * aimLen) -
+          (a[0] * aim.x + a[1] * aim.z) / (Math.hypot(a[0], a[1]) * aimLen)
+      );
+      const key = (c: { x: number; z: number }) => `${c.x},${c.z}`;
+      const free = (c: { x: number; z: number }) => {
+        if (c.x < 0 || c.z < 0 || c.x > (scene.cols || 20) - 1 || c.z > (scene.rows || 20) - 1) return false;
+        return canMiniOccupy(scene, actor, c.x, c.z);
+      };
+      const parents = new Map<string, { x: number; z: number } | null>([[key(here), null]]);
+      let frontier = [here];
+      let found: { x: number; z: number } | null = null;
+      for (let depth = 0; depth < 60 && frontier.length && !found && parents.size < 3000; depth += 1) {
+        const next: Array<{ x: number; z: number }> = [];
+        for (const cell of frontier) {
+          for (const [dx, dz] of dirs) {
+            const c = { x: cell.x + dx, z: cell.z + dz };
+            if (parents.has(key(c)) || !free(c)) continue;
+            if (dx !== 0 && dz !== 0 && (!free({ x: cell.x + dx, z: cell.z }) || !free({ x: cell.x, z: cell.z + dz }))) {
+              continue;
+            }
+            parents.set(key(c), cell);
+            if (goalFn(c)) {
+              found = c;
+              break;
+            }
+            next.push(c);
+          }
+          if (found) break;
+        }
+        frontier = next;
+      }
+      if (!found) {
+        warn('Sem caminho até lá.');
+        gameOrderRef.current = null;
+        return;
+      }
+      let step: { x: number; z: number } = found;
+      for (;;) {
+        const p = parents.get(key(step));
+        if (!p || (p.x === here.x && p.z === here.z)) break;
+        step = p;
+      }
+
+      if (role !== 'gm') {
+        const blocked = combatBlockReason(state, actor, 'move', step.x, step.z);
+        if (blocked) {
+          warn(blocked);
+          gameOrderRef.current = null;
+          return;
+        }
+      }
+      const stuckKey = `${actor.id}:${here.x},${here.z}`;
+      stuckTicks = stuckKey === lastKey ? stuckTicks + 1 : 0;
+      lastKey = stuckKey;
+      if (stuckTicks >= 4) {
+        gameOrderRef.current = null;
+        return;
+      }
+      const remaining = Math.hypot(aim.x, aim.z);
+      nextDelay = remaining > RUN_MIN_DIST || order.kind === 'attack' ? RUN_MS : WALK_MS;
+      handleMoveMiniRef.current(actor.id, step.x, step.z, Math.atan2(step.x - here.x, step.z - here.z));
+    };
+    const tick = () => {
+      nextDelay = 120;
+      tickBody();
+      if (!stopped) timerId = window.setTimeout(tick, nextDelay);
+    };
+    timerId = window.setTimeout(tick, 120);
+
+    return () => {
+      stopped = true;
+      window.clearTimeout(timerId);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [toolMode, role, showError]);
 
   const handleStartAttackAim = useCallback(
     (attackerId: string, attack: { name: string; bonus: number; damage: string; attackIndex?: number }) => {
@@ -3768,11 +4028,13 @@ export default function App() {
     return () => window.removeEventListener('keydown', onPortalKeyDown);
   }, [activePortalPrompt, handleExecutePortalTeleport]);
 
-  // No modo Interagir, Enter inicia a conversa com o NPC mais próximo. Usa
-  // captura para ter prioridade sobre o Enter de pegar/soltar miniaturas no
-  // viewport. Se houver portal ativo, o portal continua tendo prioridade.
+  // No modo Interagir (jogador) ou no modo Game (jogador/mestre), Enter
+  // interage com camas (deitar/levantar) e inicia conversa com o NPC mais
+  // próximo. Se houver portal ativo, o portal continua tendo prioridade.
   useEffect(() => {
-    if (inLobby || role !== 'player' || toolMode !== 'interact') return;
+    const canInteractWithEnter =
+      (role === 'player' && toolMode === 'interact') || toolMode === 'game';
+    if (inLobby || !canInteractWithEnter) return;
     const onTalkKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Enter' || e.repeat || activePortalPrompt) return;
       const active = document.activeElement;
@@ -3785,8 +4047,7 @@ export default function App() {
         return;
       }
 
-      // No modo Interagir, Enter fica reservado para conversa (não pega ou
-      // solta miniaturas por acidente quando não há NPC próximo).
+      // No modo Interagir / Game, Enter fica reservado para conversa e camas.
       e.preventDefault();
       e.stopImmediatePropagation();
 
@@ -3800,7 +4061,17 @@ export default function App() {
       const humanMinis = Object.fromEntries(
         Object.entries(state.miniatures || {}).filter(([, mini]) => !mini.aiControlled)
       );
-      const playerMini = findPlayerControlledMini(humanMinis);
+      const selectedMini = selectedMiniIdRef.current
+        ? state.miniatures?.[selectedMiniIdRef.current]
+        : undefined;
+      const playerMini =
+        role === 'gm' &&
+        toolMode === 'game' &&
+        selectedMini &&
+        !selectedMini.isPropOnly &&
+        (selectedMini.sceneId || 'scene-default') === sceneId
+          ? selectedMini
+          : findPlayerControlledMini(humanMinis);
       if (!playerMini || (playerMini.sceneId || 'scene-default') !== sceneId) return;
 
       // Enter também interage com camas. Se já estiver deitado, levanta;
@@ -4354,6 +4625,10 @@ export default function App() {
           sendWs({ type: 'npc:interact', payload: { npcId, playerMiniId } });
         }}
         onTriggerAttack={handleTriggerAttack}
+        onGameClick={handleGameClick}
+        onGameManualMove={() => {
+          gameOrderRef.current = null;
+        }}
         cameraCommand={cameraCommand}
         onSelectMini={(id) => {
           if (role === 'player' && !id) {
@@ -4387,12 +4662,12 @@ export default function App() {
         }}
         onDismissContextMenu={() => setContextMenu(null)}
       />
-      {npcTalk && role === 'player' && (() => {
+      {npcTalk && (role === 'player' || toolMode === 'game') && (() => {
         const npc = roomState.miniatures[npcTalk.npcId];
         const me = roomState.miniatures[npcTalk.playerMiniId];
         const near =
           npc && me && (npc.sceneId || '') === (me.sceneId || '') && Math.hypot(npc.x - me.x, npc.z - me.z) <= 4.5;
-        if (!near || toolMode !== 'interact') return null;
+        if (!near || (toolMode !== 'interact' && toolMode !== 'game')) return null;
         return (
           <NpcTalkBox
             npcName={npc.name}
@@ -4408,13 +4683,13 @@ export default function App() {
         );
       })()}
 
-      {!inLobby && role === 'player' && toolMode === 'interact' && !npcTalk && !activePortalPrompt && (
+      {!inLobby && ((role === 'player' && toolMode === 'interact') || toolMode === 'game') && !npcTalk && !activePortalPrompt && (
         <div className="pointer-events-none fixed top-20 left-1/2 z-30 -translate-x-1/2 rounded-xl border border-amber-600/60 bg-[#1b1510]/90 px-3 py-1.5 text-xs text-amber-100 shadow-lg backdrop-blur">
           Aproxime-se de um personagem ou cama e pressione{' '}
           <kbd className="rounded border border-amber-500/60 bg-amber-900/40 px-1.5 py-0.5 font-mono font-bold">
             Enter
           </kbd>{' '}
-          para conversar
+          para conversar ou deitar
         </div>
       )}
 
@@ -4637,7 +4912,7 @@ export default function App() {
           redoLabel={redoStack[redoStack.length - 1]?.label}
           onUndo={handleUndo}
           onRedo={handleRedo}
-          onSetToolMode={setToolMode}
+          onSetToolMode={handleSetToolMode}
           onSetSculptBrush={setSculptBrush}
           onSetAnnotationBrush={setAnnotationBrush}
           onSetMeasureRule={handleChangeMeasureRule}
@@ -4671,8 +4946,8 @@ export default function App() {
                 setSelectedMiniId(null);
                 setSelectedMiniIds([]);
                 setToolMode('interact');
-              } else if (role === 'player') {
-                setFollowCameraMode(readSavedPlayerCamera());
+              } else {
+                setFollowCameraMode('none');
               }
               return next;
             });
@@ -4681,7 +4956,7 @@ export default function App() {
           onChangeFollowCamera={(mode) => {
             setPlayerPhotoMode(false);
             setFollowCameraMode((prev) => {
-              const next = prev === mode ? 'none' : mode;
+              const next = toolMode === 'game' ? mode : prev === mode ? 'none' : mode;
               if (role === 'player') {
                 savePlayerCameraCookie(next);
               }

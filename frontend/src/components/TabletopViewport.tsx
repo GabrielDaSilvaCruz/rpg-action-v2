@@ -55,10 +55,13 @@ import {
 } from '../engine/skyEnvironments';
 import { audioSynth } from '../engine/audioSynth';
 import {
+  getMiniGridBounds,
   getMiniCollisionDimensions,
   getRotatedCollisionDimensions,
   hasMiniCollision,
+  miniCoversCell,
 } from '../utils/collision';
+import { shouldUseHumanoidRig } from '../utils/humanoidRig';
 
 export type CameraPreset = 'iso' | 'top' | 'dramatic';
 export type FollowCameraMode = 'none' | 'shoulder' | 'first-person';
@@ -150,7 +153,7 @@ interface TabletopViewportProps {
   userName: string;
   userColor: string;
   isLobby: boolean;
-  toolMode: 'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack';
+  toolMode: 'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack' | 'game';
   sculptBrush: SculptBrush;
   annotationBrush: AnnotationBrush;
   measureRule: MeasureRule;
@@ -170,6 +173,10 @@ interface TabletopViewportProps {
   /** Jogador clicou num NPC para conversar (modo interagir). */
   onNpcInteract?: (npcId: string, playerMiniId: string) => void;
   onTriggerAttack?: (attackerId: string, target: { targetId?: string; x: number; z: number }) => void;
+  /** Modo Jogo: clique no chao (x,z) ou em um personagem (miniId). */
+  onGameClick?: (click: { miniId?: string; x: number; z: number }) => void;
+  /** Cancela uma ordem por clique quando o jogador assume o controle por WASD. */
+  onGameManualMove?: () => void;
   cameraCommand: { preset: CameraPreset; seq: number } | null;
   onSelectMini: (id: string | null) => void;
   onSelectMinis?: (ids: string[]) => void;
@@ -208,6 +215,16 @@ interface MiniVisualEntry {
   talkBlend: number;
   pose: 'standing' | 'lying';
   conversationPartnerId?: string;
+  /** Velocidade visual suavizada (casas/s) para escolher andar x correr. */
+  speedSmooth?: number;
+  /** Ritmo dos passos recebidos (casas/s): o visual anda a velocidade constante. */
+  moveSpeed?: number;
+  lastTargetAt?: number;
+  lastPosX?: number;
+  lastPosZ?: number;
+  running?: boolean;
+  /** Postura de alerta (clip de combate) ate este instante, apos atacar/ser atacado. */
+  alertUntil?: number;
   ambientFacingY?: number;
   interactionFacingY?: number;
   manualFacingOverride: boolean;
@@ -481,6 +498,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   npcSpeeches,
   onNpcInteract,
   onTriggerAttack,
+  onGameClick,
+  onGameManualMove,
   cameraCommand,
   onSelectMini,
   onSelectMinis,
@@ -507,6 +526,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     roomState,
     role,
     gmLayer,
+    showCollisionAreas,
     userName,
     userColor,
     isLobby,
@@ -524,6 +544,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     portalPickMode,
     onPickPortalCell,
     onTriggerAttack,
+    onGameClick,
+    onGameManualMove,
     onNpcInteract,
     onSelectMini,
     onSelectMinis,
@@ -545,6 +567,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     roomState,
     role,
     gmLayer,
+    showCollisionAreas,
     userName,
     userColor,
     isLobby,
@@ -562,6 +585,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     portalPickMode,
     onPickPortalCell,
     onTriggerAttack,
+    onGameClick,
+    onGameManualMove,
     onNpcInteract,
     onSelectMini,
     onSelectMinis,
@@ -682,9 +707,24 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     let cameraTargetLook: THREE.Vector3 | null = null;
     let isSpacePanning = false;
     const cameraPanKeys = new Set<string>();
+    const gameMoveKeys = new Set<string>();
     const _camPanForward = new THREE.Vector3();
     const _camPanRight = new THREE.Vector3();
     const _camPanDelta = new THREE.Vector3();
+    const _gameForward = new THREE.Vector3();
+    const _gameRight = new THREE.Vector3();
+    const _gameDirection = new THREE.Vector3();
+    let gameMoveAccum = 0;
+    let gameFootstepAccum = 0;
+    let gameCameraYaw = 0;
+    let gameCameraPitch = -0.12;
+    let gameCameraFollowId: string | null = null;
+    let isGameLooking = false;
+    let gameLookLastX: number | null = null;
+    let gameLookLastY: number | null = null;
+    let wasGameShoulder = false;
+    let wasGameMode = false;
+    let boardCameraSnapshot: { position: THREE.Vector3; target: THREE.Vector3 } | null = null;
     const setSpacePanMode = (active: boolean) => {
       if (isSpacePanning === active) return;
       isSpacePanning = active;
@@ -2377,6 +2417,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         color: mini.color,
         isPropOnly: mini.isPropOnly,
         enableWalkAnimation: !mini.isPropOnly,
+        autoRig: shouldUseHumanoidRig(mini),
+        rigConfig: mini.rigConfig ?? null,
         resinBump: textures.resinBump,
         stoneMap: textures.chessStoneMap,
         stoneBump: textures.chessStoneBump,
@@ -2598,7 +2640,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         seen.add(id);
         // Todo ser vivo participa das animacoes, inclusive monstros e atores do Mestre.
         const isCharacter = !mini.isPropOnly;
-        const visualSig = `${mini.format}:${mini.builtinKind}:${mini.assetId}:${mini.remoteUrl || ''}:${mini.footprint}:${mini.scaleMultiplier}:${mini.fixZUp}:${mini.modelRotX || 0}:${mini.modelRotY || 0}:${mini.modelRotZ || 0}:${mini.showBase}:${mini.baseStyle || 'rune'}:${mini.color}:${mini.finish}:${mini.isPropOnly}:${Boolean(mini.sheet?.isMonster)}`;
+        const rigSig = mini.rigConfig ? JSON.stringify(mini.rigConfig) : '';
+        const humanoidRigEnabled = shouldUseHumanoidRig(mini);
+        const visualSig = `${mini.format}:${mini.builtinKind}:${mini.assetId}:${mini.remoteUrl || ''}:${mini.footprint}:${mini.scaleMultiplier}:${mini.fixZUp}:${mini.modelRotX || 0}:${mini.modelRotY || 0}:${mini.modelRotZ || 0}:${mini.showBase}:${mini.baseStyle || 'rune'}:${mini.color}:${mini.finish}:${mini.isPropOnly}:${Boolean(mini.sheet?.isMonster)}:${humanoidRigEnabled}:${rigSig}`;
         // Micro-deslocamento determinístico invisível (~1-3mm) para props evitarem Z-fighting em cantos/paredes encostadas
         let idHash = 0;
         for (let hi = 0; hi < id.length; hi += 1) {
@@ -2625,6 +2669,20 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             existing.manualFacingOverride = true;
             existing.conversationPartnerId = undefined;
             existing.ambientFacingY = undefined;
+          }
+          if (moved && isCharacter) {
+            const nowT = performance.now();
+            const stepDist = Math.hypot(targetX - existing.targetX, targetZ - existing.targetZ);
+            const gap = nowT - (existing.lastTargetAt ?? 0);
+            existing.lastTargetAt = nowT;
+            if (stepDist <= 1.6 && gap >= 80 && gap <= 1200) {
+              const measured = Math.min(9, Math.max(1.5, (stepDist / gap) * 1000));
+              existing.moveSpeed = existing.moveSpeed
+                ? existing.moveSpeed * 0.4 + measured * 0.6
+                : measured;
+            } else if (stepDist > 2.2) {
+              existing.moveSpeed = undefined; // teleporte / portal
+            }
           }
           existing.targetX = targetX;
           existing.targetZ = targetZ;
@@ -2699,7 +2757,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               mats.forEach((m) => m?.dispose());
             }
           });
-          entry.animControl?.mixer.stopAllAction();
+          const stopAllAction = entry.animControl?.mixer?.stopAllAction;
+          if (typeof stopAllAction === 'function') {
+            stopAllAction.call(entry.animControl?.mixer);
+          }
           minisRoot.remove(entry.group);
           miniEntries.delete(id);
           markShadowsDirty();
@@ -3108,6 +3169,39 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     const triggerAttackVisual = (effect: AttackEffectEvent) => {
       audioSynth.playAttackExplosion();
+
+      // Animacao dos personagens: quem ataca golpeia, quem leva o golpe reage.
+      {
+        const nowMs = performance.now();
+        const findCharAt = (x: number, z: number) => {
+          let best: MiniVisualEntry | undefined;
+          let bestD = 0.9;
+          miniEntries.forEach((e) => {
+            if (!e.isCharacter) return;
+            const d = Math.hypot(e.group.position.x - x, e.group.position.z - z);
+            if (d < bestD) {
+              bestD = d;
+              best = e;
+            }
+          });
+          return best;
+        };
+        const attacker =
+          (effect.attackerId ? miniEntries.get(effect.attackerId) : undefined) ||
+          findCharAt(effect.fromX, effect.fromZ);
+        const victim =
+          (effect.targetId ? miniEntries.get(effect.targetId) : undefined) ||
+          findCharAt(effect.toX, effect.toZ);
+        if (attacker?.animControl) {
+          attacker.animControl.playAttack();
+          attacker.alertUntil = nowMs + 8000;
+        }
+        if (victim && victim !== attacker && victim.animControl) {
+          victim.alertUntil = nowMs + 8000;
+          const hitTarget = victim;
+          window.setTimeout(() => hitTarget.animControl?.playHit(), 450);
+        }
+      }
       const rs = propsRef.current.roomState;
       const fromY = getSurfaceYForCoord(rs, Math.round(effect.fromX), Math.round(effect.fromZ)) + 0.85;
       const toY = getSurfaceYForCoord(rs, Math.round(effect.toX), Math.round(effect.toZ)) + 0.85;
@@ -3464,8 +3558,75 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       return !mini.sheet?.isMonster && (mini.name.toLowerCase() === u.toLowerCase() || mini.ownerName === '');
     };
 
+    const canGameOccupy = (
+      state: RoomState,
+      mini: MiniatureData,
+      x: number,
+      z: number,
+      rotationY: number
+    ) => {
+      const { width, depth } = getMiniCollisionDimensions(mini);
+      const bounds = getMiniGridBounds(x, z, width, depth, rotationY);
+      const cols = state.cols || 20;
+      const rows = state.rows || 20;
+      for (let cellX = bounds.minX; cellX <= bounds.maxX; cellX += 1) {
+        for (let cellZ = bounds.minZ; cellZ <= bounds.maxZ; cellZ += 1) {
+          if (cellX < 0 || cellZ < 0 || cellX >= cols || cellZ >= rows) return false;
+          if (state.tiles[tileKey(cellX, cellZ)]?.collision === true) return false;
+          const blocked = Object.values(state.miniatures).some(
+            (obstacle) =>
+              obstacle.id !== mini.id &&
+              (hasMiniCollision(obstacle) || (!obstacle.isPropOnly && hasMiniCollision(mini))) &&
+              miniCoversCell(obstacle, cellX, cellZ)
+          );
+          if (blocked) return false;
+        }
+      }
+      return true;
+    };
+
     const handlePointerMove = (e: PointerEvent) => {
       if (propsRef.current.isLobby) return;
+      // Modo Game (estilo Skyrim): basta mover o mouse para olhar em volta,
+      // sem precisar clicar nem segurar botão (e com Pointer Lock gira 360° livres).
+      if (propsRef.current.toolMode === 'game' && !propsRef.current.playerPhotoMode) {
+        const active = document.activeElement;
+        const typingInInput =
+          active instanceof HTMLInputElement ||
+          active instanceof HTMLTextAreaElement ||
+          active instanceof HTMLSelectElement ||
+          (active instanceof HTMLElement && active.isContentEditable);
+        if (!typingInInput) {
+          const isLocked = document.pointerLockElement === renderer.domElement;
+          let deltaX = 0;
+          let deltaY = 0;
+          if (isLocked) {
+            deltaX = e.movementX || 0;
+            deltaY = e.movementY || 0;
+          } else {
+            if (gameLookLastX !== null && gameLookLastY !== null) {
+              deltaX = e.clientX - gameLookLastX;
+              deltaY = e.clientY - gameLookLastY;
+              // Ignora saltos bruscos quando o mouse entra na tela pela borda
+              if (Math.hypot(deltaX, deltaY) > 120) {
+                deltaX = 0;
+                deltaY = 0;
+              }
+            }
+            gameLookLastX = e.clientX;
+            gameLookLastY = e.clientY;
+          }
+          if (deltaX !== 0 || deltaY !== 0) {
+            gameCameraYaw -= deltaX * (isLocked ? 0.0028 : 0.0045);
+            gameCameraPitch = THREE.MathUtils.clamp(
+              gameCameraPitch - deltaY * (isLocked ? 0.0022 : 0.0035),
+              -Math.PI * 0.3,
+              Math.PI * 0.28
+            );
+          }
+          return;
+        }
+      }
       if (isFpLooking && propsRef.current.followCameraMode === 'first-person') {
         const deltaX = e.clientX - fpLookLastX;
         const deltaY = e.clientY - fpLookLastY;
@@ -3614,6 +3775,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
       if (e.button === 2) {
         rightDownPos = { x: e.clientX, y: e.clientY };
+        if (propsRef.current.toolMode === 'game') {
+          // Clique direito alterna Pointer Lock (360° infinitos estilo Skyrim; Esc solta o mouse)
+          if (document.pointerLockElement === renderer.domElement) {
+            document.exitPointerLock?.();
+          } else {
+            renderer.domElement.requestPointerLock?.();
+          }
+          return;
+        }
         if (propsRef.current.followCameraMode === 'first-person') {
           isFpLooking = true;
           fpLookLastX = e.clientX;
@@ -3740,6 +3910,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     const handlePointerUp = (e: PointerEvent) => {
       isFpLooking = false;
+      if (isGameLooking) {
+        isGameLooking = false;
+        renderer.domElement.style.cursor = '';
+        if (propsRef.current.toolMode !== 'game') controls.enabled = true;
+        if (e.button === 2) return;
+      }
       if (isBoxSelecting) {
         isBoxSelecting = false;
         controls.enabled = true;
@@ -3852,6 +4028,45 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       updateMouseFromEvent(e);
       _raycaster.setFromCamera(_mouse, camera);
+
+      // Modo JOGO: clique no chao anda ate la; clique em personagem age sobre ele.
+      if (propsRef.current.toolMode === 'game' && propsRef.current.onGameClick && propsRef.current.roomState) {
+        const rs = propsRef.current.roomState;
+        const charEntries = Array.from(miniEntries.entries()).filter(([id]) => {
+          const m = rs.miniatures[id];
+          return Boolean(m && !m.isPropOnly);
+        });
+        const hits = _raycaster.intersectObjects(
+          charEntries.map(([, v]) => v.group),
+          true
+        );
+        let gameMiniId: string | undefined;
+        for (const hit of hits) {
+          if (hit.object.userData?.isShadow || hit.object.userData?.isSelectionRing) continue;
+          let obj: THREE.Object3D | null = hit.object;
+          while (obj && !obj.userData?.miniId) obj = obj.parent;
+          if (obj?.userData?.miniId) {
+            gameMiniId = obj.userData.miniId as string;
+            break;
+          }
+        }
+        const gameCell = raycastGridCell();
+        if (!gameMiniId && gameCell) {
+          const matched = Object.values(rs.miniatures).find((m) => {
+            if (m.isPropOnly) return false;
+            const half = (m.footprint || 1) / 2;
+            return Math.abs(gameCell.x - m.x) <= half && Math.abs(gameCell.z - m.z) <= half;
+          });
+          if (matched) gameMiniId = matched.id;
+        }
+        if (gameMiniId) {
+          const gm = rs.miniatures[gameMiniId];
+          propsRef.current.onGameClick({ miniId: gameMiniId, x: gm.x, z: gm.z });
+        } else if (gameCell) {
+          propsRef.current.onGameClick({ x: gameCell.x, z: gameCell.z });
+        }
+        return;
+      }
 
       // -1. Modo ATACAR: clicar em um inimigo dispara linha de ataque + explosão
       if (propsRef.current.toolMode === 'attack' && propsRef.current.onTriggerAttack && propsRef.current.roomState) {
@@ -4093,6 +4308,23 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         document.activeElement instanceof HTMLTextAreaElement ||
         document.activeElement instanceof HTMLSelectElement
       ) {
+        return;
+      }
+
+      const gameKey = e.key.toLowerCase();
+      const isGameMoveKey =
+        gameKey === 'w' ||
+        gameKey === 'a' ||
+        gameKey === 's' ||
+        gameKey === 'd' ||
+        gameKey === 'arrowup' ||
+        gameKey === 'arrowdown' ||
+        gameKey === 'arrowleft' ||
+        gameKey === 'arrowright';
+      if (propsRef.current.toolMode === 'game' && (isGameMoveKey || gameKey === 'shift')) {
+        e.preventDefault();
+        gameMoveKeys.add(gameKey);
+        if (isGameMoveKey) propsRef.current.onGameManualMove?.();
         return;
       }
 
@@ -4531,6 +4763,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     const handleContextMenu = (e: MouseEvent) => {
       e.preventDefault();
+      if (propsRef.current.toolMode === 'game') return;
       if (propsRef.current.isLobby || propsRef.current.role !== 'gm') return;
       const movedDist = Math.hypot(e.clientX - rightDownPos.x, e.clientY - rightDownPos.y);
       if (movedDist > 6) return; // User panned camera with right-click drag
@@ -4583,11 +4816,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         setSpacePanMode(false);
       }
       cameraPanKeys.delete(e.key.toLowerCase());
+      gameMoveKeys.delete(e.key.toLowerCase());
     };
 
     const handleWindowBlur = () => {
       setSpacePanMode(false);
       cameraPanKeys.clear();
+      gameMoveKeys.clear();
+      isGameLooking = false;
     };
 
     renderer.domElement.addEventListener('pointermove', handlePointerMove);
@@ -4733,9 +4969,122 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const rawDt = clock.getDelta();
       const dt = Math.min(rawDt, 0.05);
       const elapsed = clock.elapsedTime;
+      const isGameMode = propsRef.current.toolMode === 'game';
+      if (isGameMode && !wasGameMode) {
+        boardCameraSnapshot = {
+          position: camera.position.clone(),
+          target: controls.target.clone(),
+        };
+        cameraTargetPos = null;
+        cameraTargetLook = null;
+      } else if (!isGameMode && wasGameMode && boardCameraSnapshot) {
+        cameraTargetPos = null;
+        cameraTargetLook = null;
+        camera.position.copy(boardCameraSnapshot.position);
+        controls.target.copy(boardCameraSnapshot.target);
+        controls.update();
+        boardCameraSnapshot = null;
+      }
+      wasGameMode = isGameMode;
       lodCheckAccum += dt;
       const shouldCheckLod = lodCheckAccum >= 0.5;
       if (shouldCheckLod) lodCheckAccum = 0;
+
+      // Exploração livre estilo RPG: movimento contínuo relativo à câmera.
+      // O envio é limitado a ~14 Hz; a interpolação visual mantém o movimento suave.
+      if (isGameMode && gameMoveKeys.size > 0) {
+        const state = propsRef.current.roomState;
+        const selectedId = propsRef.current.selectedMiniId;
+        const selected = selectedId ? state?.miniatures?.[selectedId] : undefined;
+        const actor =
+          selected && !selected.isPropOnly && canUserControlMini(selected)
+            ? selected
+            : Object.values(state?.miniatures || {}).find(
+                (mini) => !mini.isPropOnly && canUserControlMini(mini)
+              );
+        let moveForward = 0;
+        let moveRight = 0;
+        if (gameMoveKeys.has('w') || gameMoveKeys.has('arrowup')) moveForward += 1;
+        if (gameMoveKeys.has('s') || gameMoveKeys.has('arrowdown')) moveForward -= 1;
+        if (gameMoveKeys.has('d') || gameMoveKeys.has('arrowright')) moveRight += 1;
+        if (gameMoveKeys.has('a') || gameMoveKeys.has('arrowleft')) moveRight -= 1;
+
+        if (state && actor && (moveForward !== 0 || moveRight !== 0)) {
+          gameMoveAccum += dt;
+          gameFootstepAccum += dt;
+          if (gameMoveAccum >= 0.07) {
+            const stepDt = Math.min(0.12, gameMoveAccum);
+            gameMoveAccum = 0;
+            camera.getWorldDirection(_gameForward);
+            _gameForward.y = 0;
+            if (_gameForward.lengthSq() < 0.0001) {
+              _gameForward.set(Math.sin(gameCameraYaw), 0, Math.cos(gameCameraYaw));
+            } else {
+              _gameForward.normalize();
+            }
+            _gameRight.crossVectors(_gameForward, THREE.Object3D.DEFAULT_UP).normalize();
+            _gameDirection
+              .set(0, 0, 0)
+              .addScaledVector(_gameForward, moveForward)
+              .addScaledVector(_gameRight, moveRight);
+            if (_gameDirection.lengthSq() > 0.0001) {
+              _gameDirection.normalize();
+              const sprinting = gameMoveKeys.has('shift');
+              const speed = sprinting ? 4.8 : 2.55;
+              const distance = speed * stepDt;
+              const rotationY = Math.atan2(_gameDirection.x, _gameDirection.z);
+              const rawX = actor.x + _gameDirection.x * distance;
+              const rawZ = actor.z + _gameDirection.z * distance;
+              let nextX = rawX;
+              let nextZ = rawZ;
+
+              // Desliza pela parede quando apenas um dos eixos está livre.
+              if (!canGameOccupy(state, actor, rawX, rawZ, rotationY)) {
+                const canX = canGameOccupy(state, actor, rawX, actor.z, rotationY);
+                const canZ = canGameOccupy(state, actor, actor.x, rawZ, rotationY);
+                if (canX) nextZ = actor.z;
+                else if (canZ) nextX = actor.x;
+                else {
+                  nextX = actor.x;
+                  nextZ = actor.z;
+                }
+              }
+
+              if (nextX !== actor.x || nextZ !== actor.z) {
+                propsRef.current.onMoveMini(
+                  actor.id,
+                  Number(nextX.toFixed(3)),
+                  Number(nextZ.toFixed(3)),
+                  rotationY
+                );
+                const footstepEvery = sprinting ? 0.24 : 0.39;
+                if (gameFootstepAccum >= footstepEvery) {
+                  gameFootstepAccum = 0;
+                  audioSynth.playFootstep(actor.footprint, actor.scaleMultiplier);
+                }
+              }
+            }
+          }
+        } else {
+          gameMoveAccum = 0;
+          gameFootstepAccum = 0;
+        }
+      } else {
+        gameMoveAccum = 0;
+        gameFootstepAccum = 0;
+        if (propsRef.current.toolMode !== 'game') {
+          gameMoveKeys.clear();
+          if (isGameLooking) {
+            isGameLooking = false;
+            renderer.domElement.style.cursor = '';
+          }
+          gameLookLastX = null;
+          gameLookLastY = null;
+          if (document.pointerLockElement === renderer.domElement) {
+            document.exitPointerLock?.();
+          }
+        }
+      }
 
       // Lobby scenic camera orbit
       if (propsRef.current.isLobby) {
@@ -4775,6 +5124,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           followId = owned?.id || fallback?.id || null;
         }
         const followEntry = followId ? miniEntries.get(followId) : null;
+        const isGameCamera = propsRef.current.toolMode === 'game';
+        if (followEntry && isGameCamera && gameCameraFollowId !== followId) {
+          gameCameraFollowId = followId;
+          gameCameraYaw = followEntry.group.rotation.y;
+          gameCameraPitch = -0.12;
+          shoulderCurrentDist = 3.5;
+          shoulderTargetDist = 3.5;
+        } else if (!isGameCamera) {
+          gameCameraFollowId = null;
+        }
         if (followEntry && followMode === 'first-person') {
           isFirstPersonActive = true;
           cameraTargetPos = null;
@@ -4804,10 +5163,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             Math.sin(followEntry.walkPhase * 2) * 0.045 * followEntry.walkBlend;
 
           const pos = followEntry.group.position;
-          const yaw = followEntry.group.rotation.y + fpYawOffset;
-          const cosPitch = Math.cos(fpPitch);
+          const activePitch = isGameCamera ? gameCameraPitch : fpPitch;
+          const yaw = isGameCamera ? gameCameraYaw : followEntry.group.rotation.y + fpYawOffset;
+          const cosPitch = Math.cos(activePitch);
           const dirX = Math.sin(yaw) * cosPitch;
-          const dirY = Math.sin(fpPitch);
+          const dirY = Math.sin(activePitch);
           const dirZ = Math.cos(yaw) * cosPitch;
 
           _fpDesiredPos.set(pos.x, pos.y + eyeHeight, pos.z);
@@ -4832,9 +5192,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           cameraTargetPos = null;
           cameraTargetLook = null;
           const pos = followEntry.group.position;
-          const yaw = followEntry.group.rotation.y;
+          const yaw = isGameCamera ? gameCameraYaw : followEntry.group.rotation.y;
           const sinY = Math.sin(yaw);
           const cosY = Math.cos(yaw);
+          controls.enabled = !isGameCamera;
+          wasGameShoulder = isGameCamera;
           // Spring Arm (Colisão de Câmera em 3ª Pessoa igual jogos AAA):
           // otimizado para máquinas mais fracas: roda a ~20Hz e testa apenas objetos num raio de 7 casas
           _shoulderPivot.set(pos.x, pos.y + 1.35, pos.z);
@@ -4894,7 +5256,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
           _shoulderLook.set(
             pos.x + sinY * 2.2 - cosY * 0.2,
-            pos.y + 1.15,
+            pos.y + 1.15 + (isGameCamera ? Math.tan(gameCameraPitch) * 2.2 : 0),
             pos.z + cosY * 2.2 + sinY * 0.2
           );
           const posK = 1 - Math.exp(-(targetDist < fullDist ? 18 : 8) * dt);
@@ -4903,6 +5265,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           controls.target.lerp(_shoulderLook, lookK);
         } else {
           restoreHiddenFirstPersonMini();
+          if (wasGameShoulder) {
+            controls.enabled = true;
+            wasGameShoulder = false;
+          }
           if (wasFirstPerson) {
             controls.enabled = true;
             wasFirstPerson = false;
@@ -4911,6 +5277,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
       } else {
         restoreHiddenFirstPersonMini();
+        gameCameraFollowId = null;
+        if (wasGameShoulder) {
+          controls.enabled = true;
+          wasGameShoulder = false;
+        }
         if (wasFirstPerson) {
           controls.enabled = true;
           wasFirstPerson = false;
@@ -4928,7 +5299,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
       }
 
-      const targetFov = isFirstPersonActive ? 62 : 42;
+      const targetFov = isFirstPersonActive
+        ? 62
+        : propsRef.current.toolMode === 'game' && followMode === 'shoulder'
+          ? 52
+          : 42;
       if (Math.abs(camera.fov - targetFov) > 0.05) {
         camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 10, dt);
         camera.updateProjectionMatrix();
@@ -5012,6 +5387,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         : Math.max(38, camToTargetDist * 2.4);
       const tileCullDist = baseCullDist + 6;
       const roomMinisMap = propsRef.current.roomState?.miniatures;
+      // O modo Tabuleiro conserva todos os auxiliares. O modo Game mostra só o
+      // mundo 3D: sem grade, cursor, colisão, pedestal ou moldura de seleção.
+      gridHelper.visible = !isGameMode;
+      hoverCursor.visible = isGameMode ? false : hoverCursor.visible;
+      collisionOverlayRoot.visible = !isGameMode && propsRef.current.showCollisionAreas;
 
       if (shouldCheckLod) {
         const isNpcActor = (id: string) => {
@@ -5121,6 +5501,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const charMoveFactor = 1 - Math.exp(-9.5 * dt);
       let anyMiniMoved = false;
       miniEntries.forEach((entry, miniId) => {
+        const miniModeData = roomMinisMap?.[miniId];
+        const selectedInTable =
+          propsRef.current.selectedMiniId === miniId ||
+          (propsRef.current.selectedMiniIds || []).includes(miniId);
+        entry.selectionRing.visible = !isGameMode && selectedInTable;
         // Morte em combate: caído rolando salvaguarda fica meio apagado;
         // morto vai apagando até sumir (o servidor remove depois).
         {
@@ -5142,9 +5527,18 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const dist = Math.hypot(dx, dz);
         if (dist > 0.015) anyMiniMoved = true;
 
-        const factor = entry.isCharacter ? charMoveFactor : propMoveFactor;
-        entry.group.position.x += dx * factor;
-        entry.group.position.z += dz * factor;
+        if (entry.isCharacter && entry.moveSpeed && dist > 0.0005 && dist < 2.6) {
+          // Velocidade constante (sem acelerar/frear a cada casa): passos
+          // consecutivos viram uma caminhada continua, sem escorregar.
+          const v = entry.moveSpeed * (1 + 0.5 * Math.max(0, dist - 1));
+          const stepLen = Math.min(dist, v * dt);
+          entry.group.position.x += (dx / dist) * stepLen;
+          entry.group.position.z += (dz / dist) * stepLen;
+        } else {
+          const factor = entry.isCharacter ? charMoveFactor : propMoveFactor;
+          entry.group.position.x += dx * factor;
+          entry.group.position.z += dz * factor;
+        }
 
         let isVisible = true;
         if (miniId === hiddenFirstPersonMiniId) {
@@ -5210,7 +5604,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             // uma peça solta no colchão.
             for (const child of entry.group.children) {
               if (child.userData.isMiniBase || child.userData.isShadow) {
-                child.visible = !isLying;
+                child.visible = !isGameMode && !isLying;
               }
             }
             entry.walkBlend = THREE.MathUtils.damp(entry.walkBlend, isWalking ? 1 : 0, 11, dt);
@@ -5240,9 +5634,38 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             );
 
             if (entry.animControl) {
-              entry.animControl.setWalking(isWalking);
-              entry.animControl.setTalking(isSpeaker);
-              entry.animControl.mixer.update(dt);
+              const ctl = entry.animControl;
+              const nowMs = performance.now();
+              const miniNow = roomMinisMap?.[miniId];
+
+              // Velocidade real do personagem: passo normal ~2,3 casas/s; a IA
+              // correndo (perseguicao) passa de 4. Histerese evita tremer entre clips.
+              if (entry.lastPosX !== undefined && entry.lastPosZ !== undefined && dt > 0) {
+                const speed =
+                  Math.hypot(
+                    entry.group.position.x - entry.lastPosX,
+                    entry.group.position.z - entry.lastPosZ
+                  ) / dt;
+                entry.speedSmooth = THREE.MathUtils.damp(entry.speedSmooth ?? 0, Math.min(speed, 12), 6, dt);
+              }
+              entry.lastPosX = entry.group.position.x;
+              entry.lastPosZ = entry.group.position.z;
+              const sp = entry.speedSmooth ?? 0;
+              entry.running = entry.running ? sp > 2.9 : sp > 3.5;
+
+              const dead = Boolean(miniNow && typeof miniNow.hp === 'number' && miniNow.hp <= 0);
+              const inCombat = Boolean(
+                propsRef.current.roomState?.combat?.active && miniNow && !miniNow.isPropOnly
+              );
+              const alert = !dead && (inCombat || nowMs < (entry.alertUntil ?? 0));
+
+              ctl.setDead(dead);
+              ctl.setWalking(isWalking && !dead);
+              ctl.setRunning(entry.running);
+              ctl.setAlert(alert);
+              ctl.setTalking(isSpeaker);
+              ctl.setLocomotionSpeed(sp);
+              ctl.mixer.update(dt);
             }
 
             if (entry.animVisual) {
@@ -5331,6 +5754,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                     visual.rotation.z += Math.sin(t * 0.9) * 0.02 * tb;
                   }
                 }
+              }
+
+              // Sem o pedestal, baixa o modelo exatamente pela altura da base.
+              if (!isLying && isGameMode && miniModeData?.showBase && miniModeData.format !== 'image') {
+                visual.position.y -= 0.085;
               }
             }
           }
@@ -6120,7 +6548,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       <div
         ref={mountRef}
         className={`w-full h-full ${
-          toolMode === 'measure' || toolMode === 'attack' || ((toolMode === 'select' || toolMode === 'sculpt' || toolMode === 'annotate') && role === 'gm')
+          toolMode === 'measure' || toolMode === 'attack' || toolMode === 'game' || ((toolMode === 'select' || toolMode === 'sculpt' || toolMode === 'annotate') && role === 'gm')
             ? 'cursor-crosshair'
             : 'cursor-grab active:cursor-grabbing'
         }`}

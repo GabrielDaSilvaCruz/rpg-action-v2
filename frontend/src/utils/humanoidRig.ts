@@ -1,0 +1,44 @@
+import type { MiniatureData } from '../types/vtt';
+
+const NON_HUMANOID_CATALOG_MODELS = [
+  '/characters/dragon/',
+  '/characters/monsters/elemental_spider.glb',
+  '/characters/monsters/gorethrax_cerberus.glb',
+  '/characters/monsters/mimic_chest_monster.glb',
+  '/characters/monsters/scourger_beast.glb',
+];
+
+const HUMANOID_DESCRIPTION_RE =
+  /humano|human|humanoid|an[aã]o|dwarf|elf|goblin|orc|esqueleto|skeleton|vampir|lich|bruxa|witch|mago|mage|monge|monk|guerreiro|warrior|cavaleiro|knight|assassin|ladino|rogue|minotaur|lobisomem|werewolf|cultist|priest|paladin|guarda|guard/i;
+
+/**
+ * Reconhece os modelos bípedes do catálogo que podem usar o rig humanoide.
+ * A lista negativa evita deformar criaturas com anatomia não humanoide.
+ */
+export function isHumanoidModelSource(assetId?: string, remoteUrl?: string): boolean {
+  const source = `${assetId || ''} ${remoteUrl || ''}`.toLowerCase();
+  if (!source.includes('/characters/')) return false;
+  return !NON_HUMANOID_CATALOG_MODELS.some((path) => source.includes(path));
+}
+
+/**
+ * `autoRig: false` é respeitado como desativação manual. Quando o campo ainda
+ * não existe (salas antigas), modelos humanoides conhecidos recebem o novo padrão.
+ */
+export function shouldUseHumanoidRig(mini: MiniatureData): boolean {
+  if (mini.isPropOnly || mini.format === 'image') return false;
+  if (mini.rigConfig?.enabled) return true;
+  if (typeof mini.autoRig === 'boolean') return mini.autoRig;
+  if (mini.format === 'builtin') return true;
+  if (isHumanoidModelSource(mini.assetId, mini.remoteUrl)) return true;
+
+  const description = [
+    mini.name,
+    mini.aiDescription,
+    mini.sheet?.raceOrType,
+    mini.sheet?.classOrRole,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return HUMANOID_DESCRIPTION_RE.test(description);
+}

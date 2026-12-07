@@ -22,7 +22,7 @@ export const AI_PROVIDERS = [
   'openai-compatible',
 ] as const;
 export type AiProvider = (typeof AI_PROVIDERS)[number];
-export type AiTask = 'session' | 'scenario' | 'character-sheet';
+export type AiTask = 'session' | 'scenario' | 'character-sheet' | 'rig-map';
 
 export class SaveAiProviderDto {
   @IsIn(AI_PROVIDERS)
@@ -63,7 +63,7 @@ export class GenerateAiResponseDto {
   @IsIn(AI_PROVIDERS)
   provider: AiProvider;
 
-  @IsIn(['session', 'scenario', 'character-sheet'])
+  @IsIn(['session', 'scenario', 'character-sheet', 'rig-map'])
   task: AiTask;
 
   @IsArray()
