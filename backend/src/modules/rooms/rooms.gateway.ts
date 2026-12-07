@@ -2452,9 +2452,18 @@ export class RoomsGateway
    * Conta que paga a fala gerada: o jogador dono de quem esta na conversa,
    * senao o Mestre, senao qualquer um logado na mesa.
    */
+  private hasServerFallbackAi(): boolean {
+    return (
+      process.env.OLLAMA_ENABLED !== 'false' ||
+      Boolean((process.env.DEFAULT_GROQ_API_KEY || '').trim())
+    );
+  }
+
   private pickSponsor(roomId: string, other?: MiniatureData): string | undefined {
     const sessions = [...(this.roomClients.get(roomId) || [])].filter((c) => c.aiUserId);
-    if (sessions.length === 0) return undefined;
+    if (sessions.length === 0) {
+      return this.hasServerFallbackAi() ? '__server_default__' : undefined;
+    }
     const ownerName = String(other?.ownerName || '').toLowerCase();
     const owner = ownerName ? sessions.find((c) => c.user.name.toLowerCase() === ownerName) : undefined;
     const gm = sessions.find((c) => c.user.role === 'gm');
@@ -3339,7 +3348,9 @@ export class RoomsGateway
       }
 
       const isMonster = Boolean(npc.sheet?.isMonster);
-      const userId = session.aiUserId;
+      const userId =
+        session.aiUserId ||
+        (this.hasServerFallbackAi() ? '__server_default__' : undefined);
       const useLlm = Boolean(userId && (await this.npcDialogue.canGenerate(userId)));
 
       let line: string | null = null;
@@ -3384,6 +3395,14 @@ export class RoomsGateway
         this.rememberSpeech(room.roomId, room, current, player, line);
       } else {
         console.warn(`[IA NPC] ${npc.name} ficou calado: a IA do provedor não respondeu a tempo.`);
+        this.send(session.ws, {
+          type: 'error',
+          payload: {
+            message: !useLlm
+              ? 'Entre na conta e configure um provedor de IA para os NPCs responderem.'
+              : `${npc.name} não conseguiu responder: provedor de IA no limite (cota/429) ou sem resposta. Confira o terminal do backend ou configure outro provedor (ex.: Groq ou OpenRouter).`,
+          },
+        });
       }
       if (delayedExpulsion) {
         // Mesma duração usada pelo balão no frontend. A fuga só começa

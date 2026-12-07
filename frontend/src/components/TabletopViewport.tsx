@@ -62,6 +62,7 @@ import {
   miniCoversCell,
 } from '../utils/collision';
 import { shouldUseHumanoidRig } from '../utils/humanoidRig';
+import { getEffectiveCatalogItem } from '../utils/assetCatalog';
 
 export type CameraPreset = 'iso' | 'top' | 'dramatic';
 export type FollowCameraMode = 'none' | 'shoulder' | 'first-person';
@@ -2405,20 +2406,23 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         loadedLevel = 'high';
       }
 
+      const catOverride = mini.assetId?.startsWith('cat:')
+        ? getEffectiveCatalogItem(mini.assetId.slice(4))
+        : undefined;
       const { normalizedRoot } = normalizeAndDimensionModel(rawObj, {
         footprint: mini.footprint,
         scaleMultiplier: mini.scaleMultiplier,
         fixZUp: mini.fixZUp,
-        modelRotX: mini.modelRotX || 0,
-        modelRotY: mini.modelRotY || 0,
-        modelRotZ: mini.modelRotZ || 0,
+        modelRotX: mini.modelRotX || catOverride?.modelRotX || 0,
+        modelRotY: mini.modelRotY || catOverride?.modelRotY || 0,
+        modelRotZ: mini.modelRotZ || catOverride?.modelRotZ || 0,
         showBase: mini.showBase,
         finish: mini.finish,
         color: mini.color,
         isPropOnly: mini.isPropOnly,
         enableWalkAnimation: !mini.isPropOnly,
         autoRig: shouldUseHumanoidRig(mini),
-        rigConfig: mini.rigConfig ?? null,
+        rigConfig: mini.rigConfig ?? catOverride?.rigConfig ?? null,
         resinBump: textures.resinBump,
         stoneMap: textures.chessStoneMap,
         stoneBump: textures.chessStoneBump,
@@ -4311,7 +4315,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         return;
       }
 
-      const gameKey = e.key.toLowerCase();
+      const gameKey = typeof e.key === 'string' ? e.key.toLowerCase() : '';
       const isGameMoveKey =
         gameKey === 'w' ||
         gameKey === 'a' ||
@@ -4372,7 +4376,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       // Câmera livre suave (RTS): Shift + WASD/Setas a qualquer momento,
       // ou WASD/Setas quando nada está selecionado e não está esculpindo
-      const panKey = e.key.toLowerCase();
+      const panKey = typeof e.key === 'string' ? e.key.toLowerCase() : '';
       const isPanKey =
         panKey === 'w' ||
         panKey === 'a' ||
@@ -4499,8 +4503,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             const targetZ = Math.max(minCoord, Math.min(maxCoordZ, currentTileZ + dz * stepScale));
 
             if (targetX !== mini.x || targetZ !== mini.z) {
-              // Mantém a rotação e move 1 casa exata (snap perfeito Yu-Gi-Oh)
-              propsRef.current.onMoveMini(mini.id, targetX, targetZ, mini.rotationY);
+              // Personagens giram automaticamente para a direcao do passo (evita andar de lado)
+              const nextRot = !mini.isPropOnly
+                ? Math.atan2(targetX - mini.x, targetZ - mini.z)
+                : mini.rotationY;
+              propsRef.current.onMoveMini(mini.id, targetX, targetZ, nextRot);
               if (!mini.isPropOnly) {
                 audioSynth.playFootstep(mini.footprint, mini.scaleMultiplier);
               } else {
@@ -4815,8 +4822,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (e.code === 'Space') {
         setSpacePanMode(false);
       }
-      cameraPanKeys.delete(e.key.toLowerCase());
-      gameMoveKeys.delete(e.key.toLowerCase());
+      if (typeof e.key === 'string') {
+        const key = e.key.toLowerCase();
+        cameraPanKeys.delete(key);
+        gameMoveKeys.delete(key);
+      }
     };
 
     const handleWindowBlur = () => {
@@ -4824,6 +4834,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       cameraPanKeys.clear();
       gameMoveKeys.clear();
       isGameLooking = false;
+      gameLookLastX = null;
+      gameLookLastY = null;
     };
 
     renderer.domElement.addEventListener('pointermove', handlePointerMove);

@@ -7331,7 +7331,28 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       {rigMapperMiniId && roomState?.miniatures[rigMapperMiniId] && (
         <RigMapperModal
           mini={roomState.miniatures[rigMapperMiniId]}
-          onSave={(patch) => onUpdateMini(rigMapperMiniId, patch)}
+          onSave={(patch) => {
+            const target = roomState.miniatures[rigMapperMiniId];
+            onUpdateMini(rigMapperMiniId, patch);
+            // Persiste tambem como padrao homologado do catalogo e aplica em todas
+            // as copias desse mesmo personagem que ja estejam no tabuleiro!
+            if (target?.assetId?.startsWith('cat:')) {
+              const catId = target.assetId.slice(4);
+              saveCatalogOverride(catId, {
+                ...(patch.rigConfig !== undefined ? { rigConfig: patch.rigConfig } : {}),
+                ...(patch.autoRig !== undefined ? { autoRig: patch.autoRig } : {}),
+                ...(patch.modelRotX !== undefined ? { modelRotX: patch.modelRotX } : {}),
+                ...(patch.modelRotY !== undefined ? { modelRotY: patch.modelRotY } : {}),
+                ...(patch.modelRotZ !== undefined ? { modelRotZ: patch.modelRotZ } : {}),
+                ...(patch.fixZUp !== undefined ? { fixZUp: patch.fixZUp } : {}),
+              });
+              for (const other of Object.values(roomState.miniatures || {})) {
+                if (other.id !== target.id && !other.isPropOnly && other.assetId === target.assetId) {
+                  onUpdateMini(other.id, patch);
+                }
+              }
+            }
+          }}
           onClose={() => setRigMapperMiniId(null)}
         />
       )}

@@ -5,7 +5,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { clone as cloneSkinnedObject } from 'three/addons/utils/SkeletonUtils.js';
-import { createAutoRig } from './autoRig';
+import { createAutoRig, detectHumanoidForwardYaw } from './autoRig';
 import {
   FootprintSize,
   MiniFinish,
@@ -872,8 +872,29 @@ export function normalizeAndDimensionModel(
 
   const rotXRad =
     (((options.modelRotX || 0) * Math.PI) / 180) + (options.fixZUp ? -Math.PI / 2 : 0);
-  const rotYRad = ((options.modelRotY || 0) * Math.PI) / 180;
+  let rotYRad = ((options.modelRotY || 0) * Math.PI) / 180;
   const rotZRad = ((options.modelRotZ || 0) * Math.PI) / 180;
+
+  const hasManualRig = Boolean(options.rigConfig?.enabled);
+  const wantRig = Boolean(options.autoRig || hasManualRig);
+  // Se o modelo humanoide veio exportado de lado (+/-90°) ou de costas (180°) e o
+  // usuario nao definiu rotacao manual, alinha automaticamente para frente (+Z).
+  if (
+    !options.isPropOnly &&
+    (options.modelRotY || 0) === 0 &&
+    !hasManualRig &&
+    options.enableWalkAnimation !== false
+  ) {
+    try {
+      const autoYaw = detectHumanoidForwardYaw(inner, rotXRad, rotZRad);
+      if (autoYaw !== 0) {
+        rotYRad += autoYaw;
+      }
+    } catch {
+      // ignora erro de analise
+    }
+  }
+
   if (rotXRad !== 0) {
     inner.rotation.x = rotXRad;
   }
@@ -885,9 +906,7 @@ export function normalizeAndDimensionModel(
   }
 
   // Modelo estatico (sem clipes) ou rig mapeado manualmente pelo usuario:
-  // aplica o esqueleto humanoide de 17 ossos.
-  const hasManualRig = Boolean(options.rigConfig?.enabled);
-  const wantRig = Boolean(options.autoRig || hasManualRig);
+  // aplica o esqueleto humanoide de 18 ossos.
   if (
     (hasManualRig || !animControl) &&
     wantRig &&

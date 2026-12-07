@@ -212,10 +212,21 @@ export class AiService {
       select: { provider: true, model: true, baseUrl: true, updatedAt: true },
       orderBy: { provider: 'asc' },
     });
-    return settings.map((setting) => ({
+    const mapped = settings.map((setting) => ({
       ...setting,
       configured: true,
     }));
+    const serverGroq = this.getServerDefaultGroq();
+    if (serverGroq && !mapped.some((s) => s.provider === 'groq')) {
+      mapped.unshift({
+        provider: 'groq',
+        model: serverGroq.model,
+        baseUrl: serverGroq.baseUrl,
+        updatedAt: new Date(),
+        configured: true,
+      });
+    }
+    return mapped;
   }
 
   async saveSettings(userId: string, dto: SaveAiProviderDto) {
@@ -261,6 +272,7 @@ export class AiService {
       },
       select: { provider: true, model: true, baseUrl: true, updatedAt: true },
     });
+    this.quickLineCooldown.delete(`${userId}:${dto.provider}`);
     return { ...saved, configured: true };
   }
 
@@ -285,7 +297,8 @@ export class AiService {
     const credential = await this.prisma.aiProviderCredential.findUnique({
       where: { userId_provider: { userId, provider: dto.provider } },
     });
-    if (!credential) {
+    const serverGroq = !credential && dto.provider === 'groq' ? this.getServerDefaultGroq() : null;
+    if (!credential && !serverGroq) {
       throw new NotFoundException('Configure a chave deste provedor antes de iniciar o chat.');
     }
 
@@ -325,11 +338,97 @@ export class AiService {
       content,
       ...(imageDataUrl ? { imageDataUrl } : {}),
     }));
-    return { content: await this.callProvider(credential, messages, systemPrompt) };
+    if (!credential && serverGroq) {
+      return {
+        content: await this.callOpenAiCompatible(
+          serverGroq.apiKey,
+          serverGroq.model,
+          serverGroq.baseUrl,
+          messages,
+          systemPrompt
+        ),
+      };
+    }
+    return { content: await this.callProvider(credential!, messages, systemPrompt) };
   }
 
-  /** Usuario tem alguma chave de IA configurada? */
+  private ollamaDetectedModel: { model: string; checkedAt: number } | null = null;
+
+  private getLocalOllamaConfig(): { baseUrl: string; preferredModel: string } | null {
+    if (process.env.OLLAMA_ENABLED === 'false') return null;
+    const baseUrl = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434/v1')
+      .trim()
+      .replace(/\/+$/, '');
+    const preferredModel = (process.env.OLLAMA_MODEL || '').trim();
+    return { baseUrl, preferredModel };
+  }
+
+  /** Descobre automaticamente o modelo instalado no Ollama local (prefere qwen2.5:3b ou llama3.2:3b). */
+  private async resolveOllamaModel(baseUrl: string, preferredModel: string): Promise<string> {
+    if (preferredModel) return preferredModel;
+    const now = Date.now();
+    if (this.ollamaDetectedModel && now - this.ollamaDetectedModel.checkedAt < 60_000) {
+      return this.ollamaDetectedModel.model;
+    }
+    const rootUrl = baseUrl.replace(/\/v1$/i, '');
+    try {
+      const res = await fetch(`${rootUrl}/api/tags`, { signal: AbortSignal.timeout(2000) });
+      if (res.ok) {
+        const data = (await res.json()) as { models?: Array<{ name?: string }> };
+        const names = (data.models || []).map((m) => m.name || '').filter(Boolean);
+        const picked =
+          names.find((n) => /^qwen2\.5:3b/i.test(n)) ||
+          names.find((n) => /^llama3\.2:3b/i.test(n)) ||
+          names.find((n) => /qwen2\.5|llama3\.2/i.test(n)) ||
+          names[0] ||
+          'qwen2.5:3b';
+        this.ollamaDetectedModel = { model: picked, checkedAt: now };
+        return picked;
+      }
+    } catch {
+      // ignora erro de tags e usa padrao
+    }
+    return 'qwen2.5:3b';
+  }
+
+  private async callLocalOllama(
+    baseUrl: string,
+    model: string,
+    messages: ProviderMessage[],
+    systemPrompt: string,
+    opts: CallOptions = {}
+  ): Promise<string> {
+    const endpoint = baseUrl.endsWith('/chat/completions')
+      ? baseUrl
+      : `${baseUrl}/chat/completions`;
+    const data = (await this.postJson(
+      endpoint,
+      {},
+      {
+        model,
+        messages: this.formatOpenAiMessages(messages, systemPrompt),
+        max_tokens: opts.maxTokens ?? 400,
+        stream: false,
+      },
+      { ...opts, noRetry: true }
+    )) as OpenAiResponse;
+    return this.extractOpenAiText(data, false);
+  }
+
+  private getServerDefaultGroq(): { apiKey: string; model: string; baseUrl: string } | null {
+    const apiKey = (process.env.DEFAULT_GROQ_API_KEY || '').trim();
+    if (!apiKey) return null;
+    const model = (process.env.DEFAULT_GROQ_MODEL || 'llama-3.1-8b-instant').trim();
+    return {
+      apiKey,
+      model: model || 'llama-3.1-8b-instant',
+      baseUrl: 'https://api.groq.com/openai/v1',
+    };
+  }
+
+  /** Usuario tem alguma chave de IA configurada (ou servidor tem Ollama / Groq padrao)? */
   async hasAnyProvider(userId: string): Promise<boolean> {
+    if (this.getLocalOllamaConfig() || this.getServerDefaultGroq()) return true;
     const count = await this.prisma.aiProviderCredential.count({ where: { userId } });
     return count > 0;
   }
@@ -345,18 +444,53 @@ export class AiService {
     userPrompt: string,
     opts: { maxTokens?: number; timeoutMs?: number } = {}
   ): Promise<string | null> {
-    const credentials = await this.prisma.aiProviderCredential.findMany({
-      where: { userId },
-      orderBy: { updatedAt: 'desc' },
-    });
-    if (!credentials.length) return null;
     const now = Date.now();
-    const available = credentials.filter((c) => {
+    // 1. Tenta Ollama local na GPU primeiro (zero custo, zero cota, sem autenticacao)
+    const ollama = this.getLocalOllamaConfig();
+    if (ollama) {
+      const ollamaKey = '__local__:ollama';
+      const cd = this.quickLineCooldown.get(ollamaKey);
+      if (!cd || cd.until <= now) {
+        const startedAt = Date.now();
+        try {
+          const model = await this.resolveOllamaModel(ollama.baseUrl, ollama.preferredModel);
+          const text = await this.callLocalOllama(
+            ollama.baseUrl,
+            model,
+            [{ role: 'user', content: userPrompt }],
+            systemPrompt,
+            { maxTokens: opts.maxTokens ?? 400, timeoutMs: opts.timeoutMs ?? 15000 }
+          );
+          this.quickLineCooldown.delete(ollamaKey);
+          console.log(`[AI] fala rapida ok em ollama/${model} (${Date.now() - startedAt}ms)`);
+          return text;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          // Se o Ollama nao estiver rodando, pausa 30s e cai nos provedores em nuvem
+          this.quickLineCooldown.set(ollamaKey, { until: Date.now() + 30_000, strikes: 1 });
+          console.warn(`[AI] Ollama local indisponivel (${msg.slice(0, 100)}); tentando nuvem.`);
+        }
+      }
+    }
+
+    const credentials =
+      userId === '__server_default__'
+        ? []
+        : await this.prisma.aiProviderCredential.findMany({
+            where: { userId },
+            orderBy: { updatedAt: 'desc' },
+          });
+    const serverGroq = this.getServerDefaultGroq();
+    if (!credentials.length && !serverGroq) return null;
+    // Prioriza Groq quando configurado (rapido e cota generosa para falas de NPC)
+    const ordered = [
+      ...credentials.filter((c) => c.provider === 'groq'),
+      ...credentials.filter((c) => c.provider !== 'groq'),
+    ];
+    const available = ordered.filter((c) => {
       const cd = this.quickLineCooldown.get(`${userId}:${c.provider}`);
       return !cd || cd.until <= now;
     });
-    // Todos os provedores estao no limite: nem tenta (a fala pronta assume).
-    if (!available.length) return null;
 
     let lastError: unknown;
     for (const credential of available) {
@@ -403,8 +537,41 @@ export class AiService {
         );
       }
     }
+    // Reserva padrao do servidor (DEFAULT_GROQ_API_KEY no backend/.env), se configurada.
+    if (serverGroq) {
+      const serverKey = '__server__:groq';
+      const cd = this.quickLineCooldown.get(serverKey);
+      if (!cd || cd.until <= now) {
+        const startedAt = Date.now();
+        try {
+          const text = await this.callOpenAiCompatible(
+            serverGroq.apiKey,
+            serverGroq.model,
+            serverGroq.baseUrl,
+            [{ role: 'user', content: userPrompt }],
+            systemPrompt,
+            {
+              maxTokens: Math.max(opts.maxTokens ?? 500, 1000),
+              timeoutMs: opts.timeoutMs ?? 15000,
+              noRetry: true,
+            }
+          );
+          this.quickLineCooldown.delete(serverKey);
+          console.log(`[AI] fala rapida ok em groq (padrao servidor) (${Date.now() - startedAt}ms)`);
+          return text;
+        } catch (err) {
+          lastError = err;
+          if (this.isLimitError(err)) {
+            const strikes = (this.quickLineCooldown.get(serverKey)?.strikes ?? 0) + 1;
+            const waitMs = Math.min(60_000 * 2 ** (strikes - 1), 15 * 60_000);
+            this.quickLineCooldown.set(serverKey, { until: Date.now() + waitMs, strikes });
+          }
+        }
+      }
+    }
+
     // Todos os disponiveis bateram no limite agora.
-    if (this.isLimitError(lastError)) return null;
+    if (!lastError || this.isLimitError(lastError)) return null;
     throw lastError;
   }
 

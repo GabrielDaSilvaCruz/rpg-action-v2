@@ -45,18 +45,18 @@ const PROVIDERS: {
   defaultModel: string;
   defaultBaseUrl?: string;
 }[] = [
-  { id: 'gemini', label: 'Google Gemini', defaultModel: 'gemini-2.5-flash' },
+  {
+    id: 'groq',
+    label: 'Groq (rápido / grátis)',
+    defaultModel: 'llama-3.1-8b-instant',
+    defaultBaseUrl: 'https://api.groq.com/openai/v1',
+  },
+  { id: 'gemini', label: 'Google Gemini (Visão / Mapas)', defaultModel: 'gemini-2.5-flash' },
   {
     id: 'kafox',
     label: 'Kafox',
     defaultModel: 'kafox-free',
     defaultBaseUrl: 'https://api.kafox.dev/v1',
-  },
-  {
-    id: 'groq',
-    label: 'Groq',
-    defaultModel: 'llama-3.3-70b-versatile',
-    defaultBaseUrl: 'https://api.groq.com/openai/v1',
   },
   {
     id: 'openrouter',
@@ -72,30 +72,22 @@ const PROVIDERS: {
 const FREE_PRESETS: {
   providerId: AiProviderId;
   label: string;
-  baseUrl: string;
+  baseUrl?: string;
   model: string;
   url: string;
 }[] = [
   {
-    providerId: 'kafox',
-    label: 'Kafox (grátis)',
-    baseUrl: 'https://api.kafox.dev/v1',
-    model: 'kafox-free',
-    url: 'https://kafox.dev/dashboard',
-  },
-  {
     providerId: 'groq',
-    label: 'Groq (grátis)',
+    label: 'Groq — NPCs (grátis)',
     baseUrl: 'https://api.groq.com/openai/v1',
-    model: 'llama-3.3-70b-versatile',
+    model: 'llama-3.1-8b-instant',
     url: 'https://console.groq.com/keys',
   },
   {
-    providerId: 'openrouter',
-    label: 'OpenRouter (:free)',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    model: 'meta-llama/llama-3.3-70b-instruct:free',
-    url: 'https://openrouter.ai/keys',
+    providerId: 'gemini',
+    label: 'Google Gemini — Visão / Mapas (grátis)',
+    model: 'gemini-2.5-flash',
+    url: 'https://aistudio.google.com/apikey',
   },
 ];
 
@@ -391,11 +383,11 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [settings, setSettings] = useState<AiProviderSettings[]>([]);
-  const [provider, setProvider] = useState<AiProviderId>('gemini');
-  const [editProvider, setEditProvider] = useState<AiProviderId>('gemini');
-  const [model, setModel] = useState(PROVIDERS[0].defaultModel);
+  const [provider, setProvider] = useState<AiProviderId>('groq');
+  const [editProvider, setEditProvider] = useState<AiProviderId>('groq');
+  const [model, setModel] = useState('llama-3.1-8b-instant');
   const [apiKey, setApiKey] = useState('');
-  const [baseUrl, setBaseUrl] = useState('');
+  const [baseUrl, setBaseUrl] = useState('https://api.groq.com/openai/v1');
   const availableTasks = useMemo(
     () => TASKS.filter((item) => role === 'gm' || !item.gmOnly),
     [role]
@@ -931,8 +923,8 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                         )}
                         {editProvider === 'groq' && (
                           <>
-                            <option value="llama-3.3-70b-versatile" />
                             <option value="llama-3.1-8b-instant" />
+                            <option value="llama-3.3-70b-versatile" />
                           </>
                         )}
                         {editProvider === 'openrouter' && (
@@ -979,8 +971,8 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                         />
                       </label>
                     )}
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-stone-400">
-                      <span>APIs gratuitas:</span>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-stone-400">
+                      <span>Padrões grátis:</span>
                       {FREE_PRESETS.map((preset) => (
                         <button
                           key={preset.label}
@@ -989,7 +981,7 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                             setEditProvider(preset.providerId);
                             window.setTimeout(() => {
                               setModel(preset.model);
-                              setBaseUrl(preset.baseUrl);
+                              setBaseUrl(preset.baseUrl || '');
                             }, 0);
                           }}
                           className="rounded-full border border-emerald-500/40 px-2.5 py-1 text-emerald-300 hover:bg-emerald-950/40 cursor-pointer"
@@ -1009,6 +1001,9 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                         </a>
                       ))}
                     </div>
+                    <p className="text-[10px] leading-relaxed text-sky-300/80">
+                      Uso automático: <strong>Groq (llama-3.1-8b-instant)</strong> é priorizada nas falas dos NPCs; <strong>Google Gemini (gemini-2.5-flash)</strong> é selecionado automaticamente no Mapear Rig (4 Fotos) e mapas.
+                    </p>
                     <label className="block text-xs text-stone-300">
                       Chave da API
                       <input

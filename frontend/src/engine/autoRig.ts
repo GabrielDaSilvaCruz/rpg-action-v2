@@ -251,6 +251,135 @@ function collectMeshData(
  * Calcula o frame corporal do modelo e estima automaticamente os pontos iniciais
  * do esqueleto (estilo Mixamo/Meshy) para exibicao e ajuste no editor visual.
  */
+/**
+ * Detecta se um modelo humanoide foi exportado "de lado" (+X / -X) ou de costas (-Z)
+ * analisando a separacao das duas pernas, largura dos ombros e ponta dos pes.
+ * Retorna o ajuste de rotacao Y em radianos (0, +PI/2, -PI/2 ou PI) para que o
+ * personagem olhe para +Z e ande sempre para frente como humano.
+ */
+export function detectHumanoidForwardYaw(
+  inner: THREE.Object3D,
+  rotXRad: number,
+  rotZRad: number
+): number {
+  inner.updateMatrixWorld(true);
+  const invInner = inner.matrixWorld.clone().invert();
+  const orient = new THREE.Matrix4().makeRotationFromEuler(
+    new THREE.Euler(rotXRad, 0, rotZRad, 'XYZ')
+  );
+  const meshes: THREE.Mesh[] = [];
+  inner.traverse((o) => {
+    if ((o as THREE.Mesh).isMesh && (o as THREE.Mesh).geometry?.attributes?.position) {
+      meshes.push(o as THREE.Mesh);
+    }
+  });
+  if (meshes.length === 0) return 0;
+  const totalVerts = meshes.reduce((n, m) => n + m.geometry.attributes.position.count, 0);
+  if (totalVerts < 30 || totalVerts > MAX_VERTICES) return 0;
+
+  const stride = Math.max(1, Math.floor(totalVerts / 40_000));
+  const xs: number[] = [];
+  const ys: number[] = [];
+  const zs: number[] = [];
+  const v = new THREE.Vector3();
+  for (const mesh of meshes) {
+    const m = orient.clone().multiply(invInner.clone().multiply(mesh.matrixWorld));
+    const pos = mesh.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i += stride) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(m);
+      xs.push(v.x);
+      ys.push(v.y);
+      zs.push(v.z);
+    }
+  }
+  let yMin = Infinity;
+  let yMax = -Infinity;
+  for (const y of ys) {
+    if (y < yMin) yMin = y;
+    if (y > yMax) yMax = y;
+  }
+  const H = yMax - yMin;
+  if (!(H > 1e-5)) return 0;
+
+  // Centros de massa no tronco/pernas
+  const midX: number[] = [];
+  const midZ: number[] = [];
+  const shX: number[] = [];
+  const shZ: number[] = [];
+  for (let i = 0; i < ys.length; i += 1) {
+    const yn = (ys[i] - yMin) / H;
+    if (yn >= 0.08 && yn <= 0.42) {
+      midX.push(xs[i]);
+      midZ.push(zs[i]);
+    } else if (yn >= 0.62 && yn <= 0.82) {
+      shX.push(xs[i]);
+      shZ.push(zs[i]);
+    }
+  }
+  if (midX.length < 20 || shX.length < 20) return 0;
+  const cx = percentile(midX, 0.5);
+  const cz = percentile(midZ, 0.5);
+
+  // Mede separacao das pernas (bimodalidade = vazio no meio, massa nos dois lados)
+  const band = 0.035 * H;
+  const legScore = (vals: number[], center: number) => {
+    let mid = 0;
+    let pos = 0;
+    let neg = 0;
+    for (const val of vals) {
+      const d = val - center;
+      if (Math.abs(d) < band) mid += 1;
+      else if (d > 0) pos += 1;
+      else neg += 1;
+    }
+    const n = vals.length || 1;
+    const balance = Math.min(pos, neg) / n;
+    const hollow = 1 - mid / n;
+    return balance * hollow;
+  };
+  const legScoreX = legScore(midX, cx);
+  const legScoreZ = legScore(midZ, cz);
+
+  // Largura dos ombros (percentil 15..85 ignora pontas de armas/capas)
+  const spanX = percentile(shX, 0.85) - percentile(shX, 0.15);
+  const spanZ = percentile(shZ, 0.85) - percentile(shZ, 0.15);
+
+  // Protrusao dos pes (sola y=0..0.09 vs canela y=0.14..0.28) indica para onde o pe aponta
+  let footX = 0;
+  let footZ = 0;
+  let footN = 0;
+  let shinX = 0;
+  let shinZ = 0;
+  let shinN = 0;
+  for (let i = 0; i < ys.length; i += 1) {
+    const yn = (ys[i] - yMin) / H;
+    if (yn >= 0.0 && yn <= 0.09) {
+      footX += xs[i];
+      footZ += zs[i];
+      footN += 1;
+    } else if (yn >= 0.14 && yn <= 0.28) {
+      shinX += xs[i];
+      shinZ += zs[i];
+      shinN += 1;
+    }
+  }
+  const footShiftX = footN && shinN ? footX / footN - shinX / shinN : 0;
+  const footShiftZ = footN && shinN ? footZ / footN - shinZ / shinN : 0;
+
+  // Caso 1: Modelo exportado DE LADO (pernas separadas em Z e ombros mais largos em Z que X)
+  if (legScoreZ > legScoreX * 1.2 && spanZ > spanX * 1.12) {
+    // Se os pes apontam para +X, gira -90° (-PI/2) para apontar para +Z; se -X, gira +90° (+PI/2)
+    return footShiftX >= 0 ? -Math.PI / 2 : Math.PI / 2;
+  }
+
+  // Caso 2: Modelo exportado DE COSTAS (pes apontam claramente para -Z)
+  if (footShiftZ < -0.025 * H && spanX >= spanZ * 0.9) {
+    return Math.PI;
+  }
+
+  return 0;
+}
+
 export function analyzeModelForRig(
   inner: THREE.Object3D,
   upIn: THREE.Vector3,
@@ -261,6 +390,8 @@ export function analyzeModelForRig(
   const { hs, as, cs, frame } = data;
   const { L, U, F, hMin, H, ac, cc } = frame;
 
+  // Ignora vertices muito atras das costas (capa / asas) ao estimar tronco, pernas e bracos.
+  const frontLimit = cc - 0.1 * H;
   const SLICES = 48;
   const sliceTotal = new Array<number>(SLICES).fill(0);
   const sliceCenter = new Array<number>(SLICES).fill(0);
@@ -268,6 +399,7 @@ export function analyzeModelForRig(
   const sliceRight = new Array<number>(SLICES).fill(0);
   const band = 0.035 * H;
   for (let i = 0; i < hs.length; i += 1) {
+    if (cs[i] < frontLimit) continue;
     const s = clamp(Math.floor(((hs[i] - hMin) / H) * SLICES), 0, SLICES - 1);
     sliceTotal[s] += 1;
     const da = as[i] - ac;
@@ -302,9 +434,11 @@ export function analyzeModelForRig(
   const torsoHi = hipH + 0.7 * (neckH - hipH);
   const torsoAbs: number[] = [];
   for (let i = 0; i < hs.length; i += 1) {
-    if (hs[i] >= torsoLo && hs[i] <= torsoHi) torsoAbs.push(Math.abs(as[i] - ac));
+    if (cs[i] >= frontLimit && hs[i] >= torsoLo && hs[i] <= torsoHi) {
+      torsoAbs.push(Math.abs(as[i] - ac));
+    }
   }
-  const tw = clamp(percentile(torsoAbs, 0.55), 0.06 * H, 0.22 * H);
+  const tw = clamp(percentile(torsoAbs, 0.55), 0.06 * H, 0.2 * H);
 
   const pt = (a: number, h: number, c: number) =>
     new THREE.Vector3().addScaledVector(L, a).addScaledVector(U, h).addScaledVector(F, c);
@@ -316,7 +450,13 @@ export function analyzeModelForRig(
     let sumC = 0;
     let n = 0;
     for (let i = 0; i < hs.length; i += 1) {
-      if (hs[i] < hipH && Math.sign(as[i] - ac) === sgn && Math.abs(as[i] - ac) > band * 0.5) {
+      if (
+        cs[i] >= frontLimit &&
+        hs[i] < hipH &&
+        Math.sign(as[i] - ac) === sgn &&
+        Math.abs(as[i] - ac) > band * 0.5 &&
+        Math.abs(as[i] - ac) < 0.22 * H
+      ) {
         sumA += as[i];
         sumC += cs[i];
         n += 1;
@@ -331,6 +471,9 @@ export function analyzeModelForRig(
   const kneeH = hMin + 0.5 * legSpan;
   const ankleH = hMin + 0.08 * legSpan + 0.005 * H;
 
+  // Limita o alcance do braco (<= 0.34*H) para nao confundir ponta de espada, faca,
+  // cajado ou asa com a mao do personagem.
+  const maxArmReachSq = (0.34 * H) * (0.34 * H);
   const armInfo: Record<number, { S: THREE.Vector3; T: THREE.Vector3 }> = {};
   for (const sgn of [1, -1]) {
     const S = pt(ac + sgn * tw, shoulderH, cc);
@@ -338,12 +481,13 @@ export function analyzeModelForRig(
     let bestD = 0;
     const q = new THREE.Vector3();
     for (let i = 0; i < hs.length; i += 1) {
+      if (cs[i] < frontLimit) continue;
       if (Math.sign(as[i] - ac) !== sgn) continue;
-      if (Math.abs(as[i] - ac) < tw * 0.9) continue;
-      if (hs[i] < hipH || hs[i] > shoulderH + 0.14 * H) continue;
+      if (Math.abs(as[i] - ac) < tw * 0.9 || Math.abs(as[i] - ac) > tw + 0.32 * H) continue;
+      if (hs[i] < hipH - 0.06 * H || hs[i] > shoulderH + 0.1 * H) continue;
       q.set(0, 0, 0).addScaledVector(L, as[i]).addScaledVector(U, hs[i]).addScaledVector(F, cs[i]);
       const d = q.distanceToSquared(S);
-      if (d > bestD) {
+      if (d > bestD && d <= maxArmReachSq) {
         bestD = d;
         best = q.clone();
       }

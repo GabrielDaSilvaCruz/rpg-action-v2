@@ -65,6 +65,11 @@ services:
       ALLOWED_ORIGINS: "http://localhost:3000"
       JWT_EXPIRES_IN: "7d"
       STORAGE_DRIVER: local
+      OLLAMA_ENABLED: "${OLLAMA_ENABLED:-true}"
+      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://host.docker.internal:11435/v1}"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-llama3.2:3b}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./backend:/app
       - /app/node_modules
@@ -122,6 +127,18 @@ services:
   # ============================================================================
   # 🚀 Cloudflare Tunnel: Expõe a mesa publicamente na Internet (Ilimitado e Gratuito)
   # ============================================================================
+  # ============================================================================
+  # 🤖 Ponte local para o Ollama da GPU do host (127.0.0.1:11434 -> :11435)
+  # Permite que os containers acessem o Ollama sem alterar o serviço no host
+  # ============================================================================
+  ollama-proxy:
+    image: nginx:alpine
+    container_name: rpg_v2_ollama_proxy
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./nginx/ollama-proxy.conf:/etc/nginx/nginx.conf:ro
+
   tts:
     build:
       context: ./tts

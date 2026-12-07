@@ -1,4 +1,4 @@
-import { BaseStyle, FootprintSize, MiniFinish, ModelFormat } from '../types/vtt';
+import { BaseStyle, FootprintSize, MiniFinish, ModelFormat, RigConfig } from '../types/vtt';
 
 export type CatalogCategory =
   | 'home'
@@ -31,6 +31,8 @@ export interface CuratedAssetItem {
   collision: boolean;
   collisionWidth: number;
   collisionDepth: number;
+  autoRig?: boolean;
+  rigConfig?: RigConfig | null;
   sourceLabel: string;
 }
 
@@ -52,6 +54,8 @@ export type CatalogHomologationOverride = Partial<
     | 'collision'
     | 'collisionWidth'
     | 'collisionDepth'
+    | 'autoRig'
+    | 'rigConfig'
   >
 >;
 

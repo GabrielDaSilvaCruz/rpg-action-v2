@@ -559,15 +559,15 @@ export const RigMapperModal: React.FC<RigMapperModalProps> = ({
     getAiProviderSettings(token)
       .then((list) => {
         if (cancelled) return;
-        setAiProviders(list);
-        if (list.length > 0) {
-          // Prefere provedores com boa visao (Gemini / OpenAI / Anthropic / OpenRouter)
-          const preferred =
-            list.find((p) => p.provider === 'gemini') ||
-            list.find((p) => p.provider === 'openai') ||
-            list.find((p) => p.provider === 'anthropic') ||
-            list[0];
-          setSelectedAiProvider(preferred.provider);
+        // Para 4 fotos (visao), prioriza provedores com visao (Gemini -> OpenAI -> Anthropic -> OpenRouter)
+        const visionFirst = [...list].sort((a, b) => {
+          const rank = (p: AiProviderId) =>
+            p === 'gemini' ? 0 : p === 'openai' ? 1 : p === 'anthropic' ? 2 : p === 'openrouter' ? 3 : 9;
+          return rank(a.provider) - rank(b.provider);
+        });
+        setAiProviders(visionFirst);
+        if (visionFirst.length > 0) {
+          setSelectedAiProvider(visionFirst[0].provider);
         }
       })
       .catch(() => {
