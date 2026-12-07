@@ -831,6 +831,32 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
               className="w-full p-2.5 text-xs bg-[#0c0f15] border border-stone-700 rounded-xl text-stone-200 disabled:opacity-70 focus:outline-none focus:border-amber-500"
             />
           </label>
+
+          {canEdit && (
+            <label className="block">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-stone-300 mb-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                Contexto do personagem (IA)
+                <span className="font-normal text-stone-500">
+                  — a IA usa isto quando ele fala e age; outros personagens não sabem
+                </span>
+              </span>
+              <textarea
+                rows={5}
+                maxLength={2000}
+                value={sheet.aiContext || ''}
+                onChange={(e) => setSheet({ ...sheet, aiContext: e.target.value })}
+                placeholder={
+                  'História: ferreiro da vila há 30 anos, perdeu o filho para os goblins.\n' +
+                  'O que sabe: viu o mercador sair da taverna com um encapuzado na noite do crime.\n' +
+                  'Segredo: deve dinheiro ao chefe da guarda; não conta a estranhos.\n' +
+                  'Objetivo: quer vingança contra os goblins da caverna ao norte.\n' +
+                  'Jeito de falar: rabugento, frases curtas, chama todo mundo de "rapaz".'
+                }
+                className="w-full p-2.5 text-xs bg-[#0c0f15] border border-sky-900/60 rounded-xl text-stone-200 focus:outline-none focus:border-sky-500"
+              />
+            </label>
+          )}
         </div>
 
         {/* Bottom Modal Footer */}

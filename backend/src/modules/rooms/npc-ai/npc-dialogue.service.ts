@@ -420,7 +420,7 @@ Não marque ação se for só uma pergunta, hipótese, história ou se a pessoa 
     const sceneName = clip(req.scene?.name, 60);
     const env = typeof req.scene?.environment === 'string' ? ENVIRONMENT_LABEL[req.scene.environment] || '' : '';
     const prompt = [
-      `VOCÊ:\n${this.describe(req.speaker, false)}`,
+      `VOCÊ:\n${this.describe(req.speaker, false, true)}`,
       sceneName || env ? `LUGAR: ${[sceneName, env].filter(Boolean).join(' — ')}` : '',
       req.people.length ? `PESSOAS QUE VOCÊ VÊ:\n${req.people.map((o) => `${o.code}: ${o.label}`).join('\n')}` : 'PESSOAS QUE VOCÊ VÊ: ninguém por perto.',
       req.objects.length ? `OBJETOS POR PERTO:\n${req.objects.map((o) => `${o.code}: ${o.label}`).join('\n')}` : '',
@@ -487,7 +487,8 @@ Não marque ação se for só uma pergunta, hipótese, história ou se a pessoa 
     }
   }
 
-  private describe(mini: MiniatureData, isPlayer: boolean): string {
+  /** `self`: é quem fala/pensa; só então entra o contexto privado (segredos, objetivos). */
+  private describe(mini: MiniatureData, isPlayer: boolean, self = false): string {
     const sheet = (mini.sheet || {}) as Record<string, unknown>;
     const p = profileOf(mini);
     const social = socialProfileOf(mini);
@@ -513,6 +514,9 @@ Não marque ação se for só uma pergunta, hipótese, história ou se a pessoa 
       clip(sheet.equipment, 160) ? `Equipamento: ${clip(sheet.equipment, 160)}` : '',
       traits.length ? `Traços: ${traits.join(', ')}` : '',
       social.traits.length ? `Personalidade social: ${social.traits.join(', ')}` : '',
+      self && clip(sheet.aiContext, 2000)
+        ? `SEU CONTEXTO (história, o que você sabe, segredos e objetivos — aja de acordo; segredos você só revela se fizer sentido para você):\n${clip(sheet.aiContext, 2000)}`
+        : '',
     ];
     return parts.filter(Boolean).join('\n');
   }
@@ -530,7 +534,7 @@ Não marque ação se for só uma pergunta, hipótese, história ou se a pessoa 
     });
 
     const sections = [
-      `PERSONAGEM QUE FALA:\n${this.describe(req.speaker, false)}`,
+      `PERSONAGEM QUE FALA:\n${this.describe(req.speaker, false, true)}`,
       req.other ? `COM QUEM ELE FALA:\n${this.describe(req.other, Boolean(req.otherIsPlayer))}` : '',
       req.other
         ? `PROXIMIDADE: ${this.proximityLabel(req.speaker, req.other)} (${Math.hypot(

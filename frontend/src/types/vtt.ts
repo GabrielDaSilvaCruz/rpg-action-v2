@@ -106,6 +106,8 @@ export interface CharacterSheet {
   abilities: string;
   equipment: string;
   notes: string;
+  /** Contexto para a IA: história, o que sabe, segredos e objetivos. Só o próprio personagem "lê". */
+  aiContext?: string;
 }
 
 export interface MiniatureData {

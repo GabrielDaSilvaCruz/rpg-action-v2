@@ -54,6 +54,7 @@ function sanitizeSheetForFirestore(sheet: CharacterSheet): CharacterSheet {
     abilities: String(sheet.abilities || '').slice(0, 1500),
     equipment: String(sheet.equipment || '').slice(0, 1500),
     notes: String(sheet.notes || '').slice(0, 1500),
+    ...(sheet.aiContext ? { aiContext: String(sheet.aiContext).slice(0, 2000) } : {}),
   };
 }
 
