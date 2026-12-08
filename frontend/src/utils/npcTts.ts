@@ -1,4 +1,5 @@
 import { apiUrl } from './backendUrl';
+import { audioSynth, SoundPosition } from '../engine/audioSynth';
 
 /*
  * Voz dos NPCs: lê em voz alta a fala do balão.
@@ -56,33 +57,107 @@ function signed(n: number, unit: string): string {
   return `${n >= 0 ? '+' : ''}${n}${unit}`;
 }
 
+/*
+ * Vozes neurais nativas de português (as "Multilingual" estrangeiras trocavam
+ * de idioma sozinhas). Duarte e Raquel são de Portugal: o sotaque diferente
+ * ajuda a distinguir anões, nobres e forasteiros.
+ */
+const MALE_VOICES = ['pt-BR-AntonioNeural', 'pt-PT-DuarteNeural'] as const;
+const FEMALE_VOICES = [
+  'pt-BR-FranciscaNeural',
+  'pt-BR-ThalitaMultilingualNeural',
+  'pt-PT-RaquelNeural',
+] as const;
+
+/** Tipo de personagem deduzido do nome/raça/classe: muda voz e ritmo. */
+type Archetype = 'elder' | 'young' | 'dwarf' | 'elf' | 'brute' | 'noble' | 'merchant' | 'common';
+
+const ARCHETYPES: Array<[Archetype, RegExp]> = [
+  ['elder', /(velh|anci[aã]|s[aá]bi|avô|avó|eremita|abade|elder|old|ancient|sage|arquimago)/i],
+  ['young', /(jovem|crian[cç]a|menin|garot|aprendiz|escudeir|pajem|child|kid|boy|girl|young)/i],
+  ['dwarf', /(an[aã]o|an[aã]|dwarf|ferreir|mineir|smith)/i],
+  ['elf', /(elf|elfa|elfo|fada|fae|druid|sylv)/i],
+  ['brute', /(orc|ogr|troll|gigante|b[aá]rbar|brut|mercen[aá]ri|guarda|soldad|capit|guard|soldier|giant|barbarian)/i],
+  ['noble', /(rei|rainha|pr[ií]ncip|princesa|nobre|lord|lady|duque|duquesa|conde|bar[aã]o|imperad|sacerdot|cl[eé]rig|king|queen|noble|priest)/i],
+  ['merchant', /(mercad|comerci|vendedo|taverneir|estalajad|bardo|barda|merchant|innkeep|bard|trader)/i],
+];
+
+function archetypeOf(hint?: string): Archetype {
+  const text = hint || '';
+  for (const [kind, re] of ARCHETYPES) if (re.test(text)) return kind;
+  return 'common';
+}
+
+/** Escolha fixa por NPC dentro de uma lista. */
+function pick<T>(seed: string, list: readonly T[]): T {
+  return list[hash(seed) % list.length];
+}
+
 /**
- * Voz neural, tom (Hz) e ritmo (%) de cada NPC. Só vozes nativas de pt-BR
- * (as "Multilingual" trocavam de idioma sozinhas) e ajustes pequenos: mexer
- * muito no tom deixa a voz artificial.
+ * Voz neural, tom (Hz) e ritmo (%) de cada NPC.
+ *
+ * Tom quase intocado: alterar muito o tom é o que deixa a voz robótica. A
+ * diferença entre NPCs vem da voz escolhida (5 vozes), do ritmo e de um
+ * leve ajuste de tom fixo por personagem, todos dentro da faixa natural.
  */
 function voiceProfile(req: SpeakRequest): { voice: string; pitch: number; rate: number } {
   const id = req.miniId;
+  const feminine = isFeminine(req.hint);
+  const archetype = archetypeOf(req.hint);
+
+  // Criaturas: mesmas vozes naturais, só um pouco mais graves/lentas ou
+  // agudas/rápidas (antes era ±16 Hz, que soava metálico).
   switch (req.kind) {
     case 'goblin':
-      return { voice: 'pt-BR-AntonioNeural', pitch: spread(`${id}p`, 14, 20), rate: spread(`${id}r`, 8, 14) };
+      return { voice: pick(`${id}v`, MALE_VOICES), pitch: spread(`${id}p`, 5, 8), rate: spread(`${id}r`, 8, 14) };
     case 'undead':
-      return { voice: 'pt-BR-AntonioNeural', pitch: spread(`${id}p`, -16, -12), rate: spread(`${id}r`, -12, -8) };
+      return { voice: pick(`${id}v`, MALE_VOICES), pitch: spread(`${id}p`, -8, -5), rate: spread(`${id}r`, -14, -9) };
     case 'monster':
-      return { voice: 'pt-BR-AntonioNeural', pitch: spread(`${id}p`, -18, -14), rate: spread(`${id}r`, -8, -4) };
+      return { voice: pick(`${id}v`, MALE_VOICES), pitch: spread(`${id}p`, -9, -6), rate: spread(`${id}r`, -10, -5) };
     default:
       break;
   }
-  if (isFeminine(req.hint)) {
-    return { voice: 'pt-BR-FranciscaNeural', pitch: spread(`${id}p`, -3, 3), rate: spread(`${id}r`, -3, 4) };
+
+  // Sotaque de Portugal para anões e nobres; elfas com voz mais suave (Thalita).
+  let voice: string;
+  if (feminine) {
+    voice =
+      archetype === 'elf'
+        ? 'pt-BR-ThalitaMultilingualNeural'
+        : archetype === 'dwarf' || archetype === 'noble'
+          ? 'pt-PT-RaquelNeural'
+          : pick(`${id}v`, FEMALE_VOICES);
+  } else {
+    voice =
+      archetype === 'dwarf' || archetype === 'noble'
+        ? 'pt-PT-DuarteNeural'
+        : pick(`${id}v`, MALE_VOICES);
   }
-  // Homens: voz do Antonio com variação leve por NPC (tom e ritmo).
-  return { voice: 'pt-BR-AntonioNeural', pitch: spread(`${id}p`, -6, 2), rate: spread(`${id}r`, -5, 4) };
+
+  // Faixas de tom e ritmo por tipo (pequenas, para continuar natural).
+  const ranges: Record<Archetype, { pitch: [number, number]; rate: [number, number] }> = {
+    elder: { pitch: [-5, -2], rate: [-14, -8] },
+    young: { pitch: [3, 6], rate: [4, 10] },
+    dwarf: { pitch: [-6, -3], rate: [-4, 2] },
+    elf: { pitch: [0, 3], rate: [-8, -3] },
+    brute: { pitch: [-7, -4], rate: [-6, 0] },
+    noble: { pitch: [-2, 1], rate: [-10, -5] },
+    merchant: { pitch: [0, 3], rate: [3, 9] },
+    common: { pitch: [-3, 3], rate: [-5, 5] },
+  };
+  const r = ranges[archetype];
+  return {
+    voice,
+    pitch: spread(`${id}p`, r.pitch[0], r.pitch[1]),
+    rate: spread(`${id}r`, r.rate[0], r.rate[1]),
+  };
 }
 
 function speechUrl(req: SpeakRequest): string {
   const p = voiceProfile(req);
-  const rate = Math.max(-50, Math.min(50, p.rate + (req.shout ? 5 : 0)));
+  const rate = Math.max(-50, Math.min(50, p.rate + (req.shout ? 6 : 0)));
+  // Grito: um pouco mais agudo e rápido, como alguém exaltado.
+  p.pitch = Math.max(-20, Math.min(20, p.pitch + (req.shout ? 3 : 0)));
   const params = new URLSearchParams({
     text: req.text,
     voice: p.voice,
@@ -97,6 +172,22 @@ class NpcTts {
   private muted = false;
   private queue: QueueItem[] = [];
   private current: QueueItem | null = null;
+  private volumeTimer: number | null = null;
+  /** Onde está o NPC agora (para o volume cair com a distância, igual vida real). */
+  private resolvePosition: ((miniId: string) => SoundPosition | null) | null = null;
+
+  setPositionResolver(fn: ((miniId: string) => SoundPosition | null) | null) {
+    this.resolvePosition = fn;
+  }
+
+  /** Volume da fala conforme a distância até o jogador (gritos vão mais longe). */
+  private volumeFor(item: QueueItem): number {
+    const base = item.shout ? 1 : 0.9;
+    const pos = this.resolvePosition?.(item.miniId) || null;
+    if (!pos) return base;
+    const g = audioSynth.distanceGain({ ...pos, y: (pos.y ?? 0) + 1.5 });
+    return base * (item.shout ? Math.pow(g, 0.6) : g);
+  }
 
   constructor() {
     let saved: string | null = null;
@@ -139,6 +230,10 @@ class NpcTts {
       this.current.audio.removeAttribute('src');
     }
     this.current = null;
+    if (this.volumeTimer !== null) {
+      window.clearInterval(this.volumeTimer);
+      this.volumeTimer = null;
+    }
   }
 
   speak(req: SpeakRequest) {
@@ -167,17 +262,31 @@ class NpcTts {
       item.audio?.removeAttribute('src');
       item = this.queue.shift();
     }
+    // Longe demais para ouvir: pula a fala (o balão continua na tela).
+    while (item && this.volumeFor(item) < 0.03) {
+      item.audio?.removeAttribute('src');
+      item = this.queue.shift();
+    }
     if (!item) return;
     this.current = item;
     let finished = false;
+    const audio = item.audio!;
     const next = () => {
       if (finished) return;
       finished = true;
+      if (this.volumeTimer !== null) {
+        window.clearInterval(this.volumeTimer);
+        this.volumeTimer = null;
+      }
       if (this.current === item) this.current = null;
       this.pump();
     };
-    const audio = item.audio!;
-    audio.volume = item.shout ? 1 : 0.9;
+    const current = item;
+    audio.volume = Math.min(1, Math.max(0, this.volumeFor(current)));
+    // NPC e jogador se movem durante a fala: o volume acompanha.
+    this.volumeTimer = window.setInterval(() => {
+      audio.volume = Math.min(1, Math.max(0, this.volumeFor(current)));
+    }, 150);
     audio.onended = next;
     // Serviço de voz falhou: esta fala fica só no texto.
     audio.onerror = next;

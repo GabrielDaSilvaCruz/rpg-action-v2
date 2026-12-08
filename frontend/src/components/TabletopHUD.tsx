@@ -1988,7 +1988,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               type="button"
               onClick={() => onSetToolMode('game')}
               aria-pressed={toolMode === 'game'}
-              title="Modo Game: WASD para andar, Shift para correr, mova o mouse para olhar (clique direito trava 360° e Esc solta)"
+              title="Modo Game (estilo RE5): W/S frente e trás, A/D ou mouse giram, Shift corre, Shift+S giro de 180° (clique direito trava o mouse e Esc solta)"
               className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
                 toolMode === 'game'
                   ? 'bg-emerald-500/25 text-emerald-300 font-semibold'
@@ -2257,11 +2257,13 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
         {toolMode === 'game' && (
           <div className="pointer-events-none fixed bottom-5 left-1/2 z-30 -translate-x-1/2 rounded-xl border border-emerald-500/30 bg-[#10151d]/90 px-4 py-2 text-center text-[11px] text-stone-200 shadow-xl backdrop-blur">
-            <span className="font-semibold text-emerald-300">WASD</span> andar
+            <span className="font-semibold text-emerald-300">W/S</span> frente/trás
+            <span className="mx-2 text-stone-600">|</span>
+            <span className="font-semibold text-emerald-300">A/D ou mouse</span> girar
             <span className="mx-2 text-stone-600">|</span>
             <span className="font-semibold text-emerald-300">Shift</span> correr
             <span className="mx-2 text-stone-600">|</span>
-            <span className="font-semibold text-emerald-300">Mouse direito</span> olhar
+            <span className="font-semibold text-emerald-300">Shift+S</span> giro 180°
           </div>
         )}
       </div>

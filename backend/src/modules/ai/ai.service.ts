@@ -377,6 +377,11 @@ export class AiService {
         const data = (await res.json()) as { models?: Array<{ name?: string }> };
         const names = (data.models || []).map((m) => m.name || '').filter(Boolean);
         const picked =
+          // Modelo de conversa (não de código) primeiro: fala natural em português.
+          // Cabe inteiro na GPU de 2 GB (~4 s por fala); o 3B na CPU levava 15-80 s.
+          names.find((n) => /^qwen2\.5:1\.5b/i.test(n)) ||
+          names.find((n) => /^llama3\.2:3b/i.test(n)) ||
+          names.find((n) => /^qwen2\.5:3b/i.test(n)) ||
           names.find((n) => /^qwen2\.5:0\.5b/i.test(n)) ||
           names.find((n) => /^llama3\.2:1b/i.test(n)) ||
           names.find((n) => /^qwen2\.5:1\.5b/i.test(n)) ||
@@ -405,8 +410,10 @@ export class AiService {
     const rootUrl = baseUrl.replace(/\/v1\/?$/, '').replace(/\/+$/, '');
     const numGpuEnv = process.env.OLLAMA_NUM_GPU;
     const numGpu = numGpuEnv !== undefined && numGpuEnv !== '' ? Number(numGpuEnv) : 0;
-    const numCtx = Math.max(512, Number(process.env.OLLAMA_NUM_CTX) || 1024);
-    const keepAlive = (process.env.OLLAMA_KEEP_ALIVE || '90s').trim();
+    // Contexto pequeno cortava a ficha/personalidade do NPC (o Ollama descarta o começo do prompt).
+    const numCtx = Math.max(2048, Number(process.env.OLLAMA_NUM_CTX) || 3072);
+    // Recarregar o modelo custa ~35 s na CPU: mantém carregado entre conversas.
+    const keepAlive = (process.env.OLLAMA_KEEP_ALIVE || '15m').trim();
     const formatted = this.formatOpenAiMessages(messages, systemPrompt).map((m) => ({
       role: m.role,
       content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
@@ -423,7 +430,10 @@ export class AiService {
           ...(Number.isFinite(numGpu) ? { num_gpu: numGpu } : {}),
           num_ctx: numCtx,
           num_predict: opts.maxTokens ?? 120,
-          temperature: 0.7,
+          // Mais variedade nas falas (cada NPC soa diferente) sem perder a coerência.
+          temperature: 0.85,
+          top_p: 0.92,
+          repeat_penalty: 1.15,
         },
       },
       { ...opts, noRetry: true }
@@ -465,33 +475,37 @@ export class AiService {
     opts: { maxTokens?: number; timeoutMs?: number } = {}
   ): Promise<string | null> {
     const now = Date.now();
-    // 1. Tenta Ollama local na GPU primeiro (zero custo, zero cota, sem autenticacao)
-    const ollama = this.getLocalOllamaConfig();
-    if (ollama) {
+    // Ordem: 1) provedores online da conta (melhor qualidade de fala),
+    // 2) Groq padrao do servidor, 3) Ollama local como reserva.
+    const tryLocalOllama = async (): Promise<string | null> => {
+      const ollama = this.getLocalOllamaConfig();
+      if (!ollama) return null;
       const ollamaKey = '__local__:ollama';
       const cd = this.quickLineCooldown.get(ollamaKey);
-      if (!cd || cd.until <= now) {
-        const startedAt = Date.now();
-        try {
-          const model = await this.resolveOllamaModel(ollama.baseUrl, ollama.preferredModel);
-          const text = await this.callLocalOllama(
-            ollama.baseUrl,
-            model,
-            [{ role: 'user', content: userPrompt }],
-            systemPrompt,
-            { maxTokens: opts.maxTokens ?? 400, timeoutMs: opts.timeoutMs ?? 15000 }
-          );
-          this.quickLineCooldown.delete(ollamaKey);
-          console.log(`[AI] fala rapida ok em ollama/${model} (${Date.now() - startedAt}ms)`);
-          return text;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          // Se o Ollama nao estiver rodando, pausa 30s e cai nos provedores em nuvem
-          this.quickLineCooldown.set(ollamaKey, { until: Date.now() + 30_000, strikes: 1 });
-          console.warn(`[AI] Ollama local indisponivel (${msg.slice(0, 100)}); tentando nuvem.`);
-        }
+      if (cd && cd.until > Date.now()) return null;
+      const startedAt = Date.now();
+      try {
+        const model = await this.resolveOllamaModel(ollama.baseUrl, ollama.preferredModel);
+        const text = await this.callLocalOllama(
+          ollama.baseUrl,
+          model,
+          [{ role: 'user', content: userPrompt }],
+          systemPrompt,
+          { maxTokens: opts.maxTokens ?? 400, timeoutMs: opts.timeoutMs ?? 15000 }
+        );
+        this.quickLineCooldown.delete(ollamaKey);
+        console.log(`[AI] fala rapida ok em ollama/${model} (reserva local, ${Date.now() - startedAt}ms)`);
+        return text;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        // Ollama fora do ar: pausa 30s.
+        this.quickLineCooldown.set(ollamaKey, { until: Date.now() + 30_000, strikes: 1 });
+        console.warn(`[AI] Ollama local indisponivel (${msg.slice(0, 100)}).`);
+        return null;
       }
-    }
+    };
+    // Cada provedor online tem no maximo 10s, para sobrar tempo para a reserva.
+    const cloudTimeout = Math.min(opts.timeoutMs ?? 15000, 10_000);
 
     const credentials =
       userId === '__server_default__'
@@ -501,7 +515,7 @@ export class AiService {
             orderBy: { updatedAt: 'desc' },
           });
     const serverGroq = this.getServerDefaultGroq();
-    if (!credentials.length && !serverGroq) return null;
+    if (!credentials.length && !serverGroq) return tryLocalOllama();
     // Prioriza Groq quando configurado (rapido e cota generosa para falas de NPC)
     const ordered = [
       ...credentials.filter((c) => c.provider === 'groq'),
@@ -529,7 +543,7 @@ export class AiService {
           systemPrompt,
           {
             maxTokens: compatible ? Math.max(requested, 1500) : requested,
-            timeoutMs: opts.timeoutMs ?? 15000,
+            timeoutMs: cloudTimeout,
             noRetry: true,
             // Kafox aceita thinking: disabled (testado): responde em ~2s sem raciocinio.
             disableThinking: credential.provider === 'kafox',
@@ -540,6 +554,12 @@ export class AiService {
         return text;
       } catch (err) {
         lastError = err;
+        if (this.isAuthError(err)) {
+          // Chave recusada nao melhora sozinha: pausa 10 min para nao atrasar toda fala.
+          this.quickLineCooldown.set(key, { until: Date.now() + 10 * 60_000, strikes: 1 });
+          console.warn(`[AI] Chave de ${credential.provider} recusada; ignorando esse provedor por 10 min.`);
+          continue;
+        }
         if (!this.isLimitError(err)) {
           // Outro erro (modelo invalido, resposta vazia, tempo esgotado): tenta o proximo provedor.
           const message = err instanceof Error ? err.message : String(err);
@@ -572,7 +592,7 @@ export class AiService {
             systemPrompt,
             {
               maxTokens: Math.max(opts.maxTokens ?? 500, 1000),
-              timeoutMs: opts.timeoutMs ?? 15000,
+              timeoutMs: cloudTimeout,
               noRetry: true,
             }
           );
@@ -590,13 +610,39 @@ export class AiService {
       }
     }
 
+    // Nenhum provedor online respondeu: usa a IA local como reserva.
+    const local = await tryLocalOllama();
+    if (local) return local;
     // Todos os disponiveis bateram no limite agora.
     if (!lastError || this.isLimitError(lastError)) return null;
     throw lastError;
   }
 
+  /** A conta tem algum provedor online (nuvem) utilizavel agora, fora de pausa por cota? */
+  async hasCloudProvider(userId: string): Promise<boolean> {
+    const now = Date.now();
+    if (this.getServerDefaultGroq()) {
+      const cd = this.quickLineCooldown.get('__server__:groq');
+      if (!cd || cd.until <= now) return true;
+    }
+    if (userId === '__server_default__') return false;
+    const credentials = await this.prisma.aiProviderCredential.findMany({
+      where: { userId },
+      select: { provider: true },
+    });
+    return credentials.some((c) => {
+      const cd = this.quickLineCooldown.get(`${userId}:${c.provider}`);
+      return !cd || cd.until <= now;
+    });
+  }
+
   /** Pausa por provedor quando a cota/limite de requisicoes esgota (so para quickLine). */
   private quickLineCooldown = new Map<string, { until: number; strikes: number }>();
+
+  private isAuthError(err: unknown): boolean {
+    const message = err instanceof Error ? err.message : String(err ?? '');
+    return /HTTP (401|403)\b|chave de API invalida|invalid api key|unauthorized/i.test(message);
+  }
 
   private isLimitError(err: unknown): boolean {
     const message = err instanceof Error ? err.message : String(err ?? '');

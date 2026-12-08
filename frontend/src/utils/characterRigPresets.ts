@@ -96,8 +96,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   // ===== DEMONS & ANGELS =====
   'aetherion-nemesis-violet-seraph': {
     modelRotY: 0,
-    scaleMultiplier: 1.42,
+    scaleMultiplier: 1.35,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.77, 0.02],
       chest: [0, 0.7, 0.01],
@@ -123,8 +124,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   'aetherion-nemesis-violet-seraph-purified': {
     modelRotY: 0,
-    scaleMultiplier: 1.38,
+    scaleMultiplier: 1.35,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.77, 0.02],
       chest: [0, 0.7, 0.01],
@@ -149,9 +151,10 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   },
 
   'fallen-angel-demon-knight': {
-    modelRotY: 90,
-    scaleMultiplier: 2.08,
+    modelRotY: 0,
+    scaleMultiplier: 1.55,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.76, 0.02],
       chest: [0, 0.68, 0.01],
@@ -178,8 +181,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   'nyxarion-nemesis-violet-eclipse': {
     modelRotY: 0,
-    scaleMultiplier: 1.23,
+    scaleMultiplier: 1.2,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.66, 0.02],
       chest: [0, 0.6, 0.01],
@@ -206,8 +210,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   'razghul-crimson-hornlord': {
     modelRotY: 0,
-    scaleMultiplier: 0.84,
+    scaleMultiplier: 0.88,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.77, 0.03],
       chest: [0, 0.69, 0.02],
@@ -229,6 +234,7 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
     modelRotY: 0,
     scaleMultiplier: 1.04,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.77, 0.02],
       chest: [0, 0.69, 0.01],
@@ -251,8 +257,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   'void-nemesis-abyssal-angel': {
     modelRotY: 0,
-    scaleMultiplier: 0.89,
+    scaleMultiplier: 0.92,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.77, 0.02],
       chest: [0, 0.7, 0.01],
@@ -295,8 +302,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   // ===== DWARF =====
   'dwarven-runesmith': {
     modelRotY: 0,
-    scaleMultiplier: 1.2,
+    scaleMultiplier: 1.04,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.76, 0.03],
       chest: [0, 0.67, 0.01],
@@ -325,6 +333,7 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
     modelRotY: 0,
     scaleMultiplier: 1.02,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.8, 0.01],
       chest: [0, 0.73, 0.0],
@@ -345,9 +354,10 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   },
 
   'high-elf-archer': {
-    modelRotY: -90,
+    modelRotY: 0,
     scaleMultiplier: 1.02,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.81, 0.01],
       chest: [0, 0.74, 0.0],
@@ -367,8 +377,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   'male-dark-elf-nightblade': {
     modelRotY: 0,
-    scaleMultiplier: 1.2,
+    scaleMultiplier: 1.15,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.8, 0.01],
       chest: [0, 0.73, 0.0],
@@ -390,9 +401,10 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   },
 
   'male-elf-warrior': {
-    modelRotY: 30,
+    modelRotY: 0,
     scaleMultiplier: 1.02,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.8, 0.01],
       chest: [0, 0.73, 0.0],
@@ -414,8 +426,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   // ===== FEMALE HEROES & WITCHES =====
   'astravyne-ivory-bloodlancer': {
     modelRotY: 0,
-    scaleMultiplier: 1.04,
+    scaleMultiplier: 1.02,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.77, 0.02],
       chest: [0, 0.7, 0.01],
@@ -441,8 +454,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   'blade-dancer-rogue': {
     modelRotY: 0,
-    scaleMultiplier: 1.13,
+    scaleMultiplier: 1.04,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.8, 0.06],
       chest: [0, 0.72, 0.03],
@@ -473,9 +487,10 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   },
 
   'dark-forest-witch': {
-    modelRotY: 180,
-    scaleMultiplier: 1.1,
+    modelRotY: 0,
+    scaleMultiplier: 1.04,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.73, 0.12],
       chest: [0, 0.65, 0.04],
@@ -496,8 +511,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   'dark-sorceress': {
     modelRotY: 0,
-    scaleMultiplier: 1.44,
+    scaleMultiplier: 1.04,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.78, 0.01],
       chest: [0, 0.71, 0.0],
@@ -524,8 +540,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   'draevyra-scarlet-oathblade': {
     modelRotY: 0,
-    scaleMultiplier: 1.22,
+    scaleMultiplier: 1.04,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.78, 0.02],
       chest: [0, 0.7, 0.01],
@@ -552,8 +569,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   'eirvana-barbarian': {
     modelRotY: 0,
-    scaleMultiplier: 1.12,
+    scaleMultiplier: 1.04,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.8, 0.02],
       chest: [0, 0.73, 0.01],
@@ -579,8 +597,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   'skaldreya-shieldmaiden-barbarian': {
     modelRotY: 0,
-    scaleMultiplier: 1.03,
+    scaleMultiplier: 1.02,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.8, 0.02],
       chest: [0, 0.73, 0.01],
@@ -608,8 +627,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   // ===== GOBLIN & GUARDS =====
   'goblin-shaman': {
     modelRotY: 0,
-    scaleMultiplier: 0.9,
+    scaleMultiplier: 0.88,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.74, 0.05],
       chest: [0, 0.65, 0.02],
@@ -637,6 +657,7 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
     modelRotY: 0,
     scaleMultiplier: 1.02,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.8, 0.02],
       chest: [0, 0.72, 0.01],
@@ -657,8 +678,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   // ===== HUMANS =====
   'arbalest-marksman-ranger': {
     modelRotY: 0,
-    scaleMultiplier: 1.29,
+    scaleMultiplier: 1.04,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.8, 0.02],
       chest: [0, 0.72, 0.01],
@@ -685,8 +707,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   'aurencast-ivory-oathkeeper': {
     modelRotY: 0,
-    scaleMultiplier: 1.21,
+    scaleMultiplier: 1.06,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.79, 0.02],
       chest: [0, 0.72, 0.01],
@@ -712,9 +735,10 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   },
 
   'blood-priest-cleric': {
-    modelRotY: -90,
-    scaleMultiplier: 1.18,
+    modelRotY: 0,
+    scaleMultiplier: 1.04,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.78, 0.02],
       chest: [0, 0.71, 0.01],
@@ -734,9 +758,10 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   },
 
   'dark-necromancer': {
-    modelRotY: -90,
-    scaleMultiplier: 1.28,
+    modelRotY: 0,
+    scaleMultiplier: 1.04,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.78, 0.02],
       chest: [0, 0.71, 0.01],
@@ -793,8 +818,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   'korvaden-runebound-axemaster': {
     modelRotY: 0,
-    scaleMultiplier: 1.6,
+    scaleMultiplier: 1.08,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.78, 0.02],
       chest: [0, 0.7, 0.01],
@@ -823,6 +849,7 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
     modelRotY: 0,
     scaleMultiplier: 1.02,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.79, 0.01],
       chest: [0, 0.72, 0.0],
@@ -841,9 +868,10 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   },
 
   ugar: {
-    modelRotY: -90,
-    scaleMultiplier: 1.08,
+    modelRotY: 0,
+    scaleMultiplier: 1.04,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.78, 0.02],
       chest: [0, 0.71, 0.01],
@@ -862,9 +890,10 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   },
 
   'witch-hunter': {
-    modelRotY: -90,
+    modelRotY: 0,
     scaleMultiplier: 1.02,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.77, 0.02],
       chest: [0, 0.7, 0.01],
@@ -887,6 +916,7 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
     modelRotY: 0,
     scaleMultiplier: 1.04,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.79, 0.02],
       chest: [0, 0.72, 0.01],
@@ -912,9 +942,10 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   },
 
   'mr-wolf': {
-    modelRotY: -90,
-    scaleMultiplier: 1.4,
+    modelRotY: 0,
+    scaleMultiplier: 1.06,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.76, 0.03],
       chest: [0, 0.69, 0.01],
@@ -936,8 +967,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   'ossuary-knight-horror': {
     modelRotY: 0,
-    scaleMultiplier: 1.13,
+    scaleMultiplier: 1.08,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.78, 0.02],
       chest: [0, 0.71, 0.01],
@@ -978,9 +1010,10 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   },
 
   'plague-doctor-cultist': {
-    modelRotY: -90,
+    modelRotY: 0,
     scaleMultiplier: 1.02,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.78, 0.02],
       chest: [0, 0.71, 0.01],
@@ -1046,6 +1079,7 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
     modelRotY: 0,
     scaleMultiplier: 1.15,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.82, 0.04],
       chest: [0, 0.72, 0.02],
@@ -1073,8 +1107,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   'werewolf-howling': {
     modelRotY: 0,
-    scaleMultiplier: 1.25,
+    scaleMultiplier: 1.2,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.8, 0.14],
       chest: [0, 0.71, 0.06],
@@ -1097,6 +1132,7 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
     modelRotY: 0,
     scaleMultiplier: 1.02,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.79, 0.02],
       chest: [0, 0.72, 0.01],
@@ -1118,6 +1154,7 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
     modelRotY: 0,
     scaleMultiplier: 1.02,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.79, 0.02],
       chest: [0, 0.72, 0.01],
@@ -1139,6 +1176,7 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
     modelRotY: 0,
     scaleMultiplier: 1.02,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.79, 0.01],
       chest: [0, 0.72, 0.0],
@@ -1161,6 +1199,7 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
     modelRotY: 0,
     scaleMultiplier: 1.02,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.8, 0.02],
       chest: [0, 0.72, 0.01],
@@ -1180,9 +1219,10 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   },
 
   'warrior-king': {
-    modelRotY: -90,
+    modelRotY: 0,
     scaleMultiplier: 1.04,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.79, 0.02],
       chest: [0, 0.72, 0.01],
@@ -1207,6 +1247,7 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
     modelRotY: 0,
     scaleMultiplier: 1.08,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.8, 0.02],
       chest: [0, 0.73, 0.01],
@@ -1232,8 +1273,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   'orc-warchief': {
     modelRotY: 0,
-    scaleMultiplier: 1.84,
+    scaleMultiplier: 1.35,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.78, 0.03],
       chest: [0, 0.7, 0.02],
@@ -1259,9 +1301,10 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   // ===== UNDEAD =====
   'skeletal-lich-king': {
-    modelRotY: -90,
-    scaleMultiplier: 1.28,
+    modelRotY: 0,
+    scaleMultiplier: 1.08,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.79, 0.02],
       chest: [0, 0.72, 0.01],
@@ -1287,9 +1330,10 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   },
 
   'vampire-countess': {
-    modelRotY: -90,
-    scaleMultiplier: 1.18,
+    modelRotY: 0,
+    scaleMultiplier: 1.04,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.8, 0.02],
       chest: [0, 0.73, 0.01],
@@ -1309,9 +1353,10 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
   },
 
   'vampire-lord': {
-    modelRotY: -90,
+    modelRotY: 0,
     scaleMultiplier: 1.04,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.79, 0.02],
       chest: [0, 0.72, 0.01],
@@ -1332,8 +1377,9 @@ export const CHARACTER_RIG_PRESETS: Record<string, CharacterRigPreset> = {
 
   'verdant-reaper-green-harbinger': {
     modelRotY: 0,
-    scaleMultiplier: 1.38,
+    scaleMultiplier: 1.12,
     autoRig: true,
+    nativeNormalized: true,
     rigConfig: buildRig({
       chin: [0, 0.78, 0.02],
       chest: [0, 0.71, 0.01],

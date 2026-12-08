@@ -1741,10 +1741,16 @@ export class RoomsGateway
                 room.miniatures[id].sceneId = sceneId;
               }
             }
-            this.broadcast(room.roomId, {
-              type: 'mini:moved',
-              payload: { id, x, z, rotationY: room.miniatures[id].rotationY, sceneId: room.miniatures[id].sceneId },
-            });
+            // Quem enviou já se moveu localmente: o eco chegava atrasado e
+            // puxava o personagem para trás (trancos ao andar no modo Game).
+            this.broadcast(
+              room.roomId,
+              {
+                type: 'mini:moved',
+                payload: { id, x, z, rotationY: room.miniatures[id].rotationY, sceneId: room.miniatures[id].sceneId },
+              },
+              session
+            );
             this.schedulePersistToPostgres(room.roomId);
           }
           break;
@@ -3376,7 +3382,9 @@ export class RoomsGateway
             ? 'O aventureiro está falando romanticamente com você. Reaja de acordo com sua personalidade.'
             : undefined,
           replyHint: commandFallback,
-          timeoutMs: 15000,
+          // IA local na CPU: ~5-10 s com o modelo carregado; mais folga evita
+          // cair na fala pronta.
+          timeoutMs: 30000,
         });
       }
       // Só fala o que a IA do provedor escreveu; sem resposta, fica calado
@@ -3434,11 +3442,12 @@ export class RoomsGateway
     }
   }
 
-  private broadcast(roomId: string, message: any) {
+  private broadcast(roomId: string, message: any, except?: unknown) {
     const clients = this.roomClients.get(roomId);
     if (clients) {
       const payload = JSON.stringify(message);
       for (const session of clients) {
+        if (session === except) continue;
         if (session.ws.readyState === WebSocket.OPEN) {
           session.ws.send(payload);
         }

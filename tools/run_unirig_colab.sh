@@ -53,9 +53,10 @@ else
   echo "💾 Backup original preservado em $BACKUP_DIR"
 fi
 
-# 2. Empacota os .glb selecionados preservando subpastas relativas
-echo "📦 Empacotando modelos para envio..."
-python3 - "$CHARS_DIR" "$IN_ZIP" "$@" <<'PY'
+# 2. Empacota os .glb selecionados a partir do BACKUP ORIGINAL (evita re-cortar modelos ja processados!)
+SOURCE_DIR="$BACKUP_DIR"
+echo "📦 Empacotando modelos originais de $SOURCE_DIR para envio..."
+python3 - "$SOURCE_DIR" "$IN_ZIP" "$@" <<'PY'
 import os, sys, zipfile
 
 chars_dir = sys.argv[1]
@@ -110,15 +111,19 @@ else
   echo "♻️  Reutilizando sessao Colab '$SESSION'..."
 fi
 
-# 4. Envia ZIP + script worker
-echo "⬆️  Enviando lote para o Colab..."
+# 4. Envia ZIP + script normalizador (remocao de armas/capas + preenchimento de lacunas + A-Pose)
+echo "⬆️  Enviando lote e normalizador para o Colab..."
 run_colab upload -s "$SESSION" "$IN_ZIP" /content/characters_in.zip
+run_colab upload -s "$SESSION" "$SCRIPT_DIR/unirig_normalize_humanoid.py" /content/unirig_normalize_humanoid.py
 
-# 5. Executa o pipeline UniRig na GPU do Colab (sem timeout)
-echo "🦴 Executando Decimate + UniRig na GPU do Colab ($GPU)..."
+# 5. Executa o pipeline UniRig + Normalizacao na GPU do Colab (sem timeout)
+echo "🦴 Executando Decimate + UniRig + Normalizacao A-Pose na GPU do Colab ($GPU)..."
 run_colab exec -s "$SESSION" --timeout 0 \
-  --env "UNIRIG_TARGET_FACES=${UNIRIG_TARGET_FACES:-40000}" \
+  --env "UNIRIG_TARGET_FACES=${UNIRIG_TARGET_FACES:-50000}" \
   --env "UNIRIG_MAX_TEX=${UNIRIG_MAX_TEX:-1024}" \
+  --env "UNIRIG_STRIP_WEAPONS=${UNIRIG_STRIP_WEAPONS:-1}" \
+  --env "UNIRIG_STRIP_CAPES=${UNIRIG_STRIP_CAPES:-1}" \
+  --env "UNIRIG_APOSE=${UNIRIG_APOSE:-1}" \
   -f "$SCRIPT_DIR/unirig_remote_worker.py"
 
 # 6. Baixa os .glb riggados e aplica na pasta do catalogo

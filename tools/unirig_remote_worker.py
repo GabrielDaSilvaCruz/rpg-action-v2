@@ -23,15 +23,86 @@ OUT_DIR = "/content/out_models"
 OUT_ZIP = "/content/characters_rigged.zip"
 VENV_DIR = "/content/unirig_env"
 VENV_PY = f"{VENV_DIR}/bin/python"
-TARGET_FACES = int(os.environ.get("UNIRIG_TARGET_FACES", "40000"))
+TARGET_FACES = int(os.environ.get("UNIRIG_TARGET_FACES", "50000"))
 MAX_TEX_DIM = int(os.environ.get("UNIRIG_MAX_TEX", "1024"))
 ENABLE_DECIMATE = os.environ.get("UNIRIG_DECIMATE", "1") != "0"
+ENABLE_NORMALIZE = os.environ.get("UNIRIG_NORMALIZE", "1") != "0"
+STRIP_WEAPONS = os.environ.get("UNIRIG_STRIP_WEAPONS", "1") != "0"
+STRIP_CAPES = os.environ.get("UNIRIG_STRIP_CAPES", "1") != "0"
+APPLY_APOSE = os.environ.get("UNIRIG_APOSE", "1") != "0"
+RAW_RIG_DIR = "/content/unirig_raw"
 
 SKIP_RIG_NAMES = {
     "skeleton_dragon.glb",
     "minotaur_berserker.glb",
     "scourger_beast.glb",
     "cursed_skeleton_knight.glb",
+}
+
+NON_HUMANOID_NAMES = {
+    "dragon01.glb",
+    "skeleton_dragon.glb",
+    "elemental_spider.glb",
+    "gorethrax_cerberus.glb",
+    "mimic_chest_monster.glb",
+    "scourger_beast.glb",
+    "werewolf_awil.glb",
+}
+
+# Anjos/serafins alados: mantem as asas nas costas (desativa corte de capa, mantem remocao de espada + A-Pose)
+KEEP_BACK_WINGS_NAMES = {
+    "aetherion_nemesis_violet_seraph.glb",
+    "aetherion_nemesis_violet_seraph_purified.glb",
+    "fallen_angel_demon_knight.glb",
+    "nyxarion_nemesis_violet_eclipse.glb",
+    "void_nemesis_abyssal_angel.glb",
+}
+
+# Personagens desarmados (NUNCA cortar malha como se fosse arma)
+NO_WEAPON_NAMES = {
+    "ugar.glb",
+    "vulkaros_emberforged_golem.glb",
+}
+
+# Personagens sem capa ou com tunica/tronco largo (desativa corte de capa para nao furar costas/vestes)
+NO_CAPE_NAMES = KEEP_BACK_WINGS_NAMES | {
+    "ugar.glb",
+    "vulkaros_emberforged_golem.glb",
+    "dwarven_runesmith.glb",
+    "orc_warchief.glb",
+    "dark_necromancer.glb",
+}
+
+# Personagens largos/robustos (capsulas anatomicas de tronco e bracos ampliadas)
+BURLY_NAMES = {
+    "dwarven_runesmith.glb",
+    "orc_warchief.glb",
+    "vulkaros_emberforged_golem.glb",
+    "eirvana_barbarian.glb",
+    "varkessa_infernal_demoness.glb",
+}
+
+# Miniaturas com pedestal circular na base (corta base antes do UniRig para gerar esqueleto completo 40+ ossos!)
+TRIM_PEDESTAL_NAMES = {
+    "male_dark_elf_nightblade.glb",
+}
+
+# Rotacao Y (graus) auditada visualmente em 4 vistas para alinhar cada modelo para frente (+Z)
+ROT_Y_BY_FILE = {
+    "fallen_angel_demon_knight.glb": -90.0,
+    "high_elf_archer.glb": -90.0,
+    "male_elf_warrior.glb": 30.0,
+    "blood_priest_cleric.glb": -90.0,
+    "dark_necromancer.glb": -90.0,
+    "fallen_paladin.glb": -90.0,
+    "ugar.glb": -90.0,
+    "witch_hunter.glb": -90.0,
+    "mr.wolf.glb": -90.0,
+    "plague_doctor_cultist.glb": -90.0,
+    "warrior_king.glb": -90.0,
+    "skeletal_lich_king.glb": -90.0,
+    "vampire_countess.glb": -90.0,
+    "vampire_lord.glb": -90.0,
 }
 
 FLASH_ATTN_SHIM_INIT = """
@@ -328,11 +399,62 @@ def prepare_and_optimize_glb(src_path, dst_path, target_faces):
                 os.remove(p)
 
 
+def trim_pedestal_before_rig(glb_path, env):
+    """Remove pedestal circular de miniatura (z < 0.072*H no Blender) antes de gerar esqueleto UniRig."""
+    code = f"""
+import os, sys, bpy, bmesh
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.gltf(filepath={glb_path!r})
+meshes = [o for o in bpy.context.scene.objects if o.type == 'MESH']
+if meshes:
+    all_z = [(o.matrix_world @ v.co).z for o in meshes for v in o.data.vertices]
+    zmin, zmax = min(all_z), max(all_z)
+    H = max(1e-4, zmax - zmin)
+    cut_z = zmin + 0.072 * H
+    removed = 0
+    for o in meshes:
+        bm = bmesh.new()
+        bm.from_mesh(o.data)
+        del_v = [v for v in bm.verts if (o.matrix_world @ v.co).z < cut_z]
+        if del_v:
+            removed += len(del_v)
+            bmesh.ops.delete(bm, geom=del_v, context='VERTS')
+        bm.to_mesh(o.data)
+        bm.free()
+        o.data.update()
+    print(f'    Pedestal removido: {{removed}} verts abaixo de z={{cut_z:.3f}}', flush=True)
+    bpy.ops.export_scene.gltf(filepath={glb_path!r}, export_format='GLB', export_texcoords=True, export_normals=True, export_materials='EXPORT')
+sys.stdout.flush()
+os._exit(0)
+"""
+    run_cmd([VENV_PY, "-c", code], env=env, check=False)
+
+
+def count_fbx_bones(fbx_path, env):
+    code = f"""
+import os, sys, bpy
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.fbx(filepath={fbx_path!r})
+arm = next((o for o in bpy.context.scene.objects if o.type == 'ARMATURE'), None)
+print('BONES:', len(arm.data.bones) if arm else 0, flush=True)
+sys.stdout.flush()
+os._exit(0)
+"""
+    r = run_cmd([VENV_PY, "-c", code], env=env, check=False)
+    for line in (r.stdout or "").splitlines():
+        if line.strip().startswith("BONES:"):
+            try:
+                return int(line.strip().split(":", 1)[1].strip())
+            except ValueError:
+                pass
+    return 0
+
+
 def main():
     ensure_environment()
     env = venv_env()
 
-    for d in [INPUT_DIR, UNCOMP_DIR, OPT_DIR, WORK_DIR, OUT_DIR]:
+    for d in [INPUT_DIR, UNCOMP_DIR, OPT_DIR, WORK_DIR, RAW_RIG_DIR, OUT_DIR]:
         os.makedirs(d, exist_ok=True)
 
     if not os.path.exists(INPUT_ZIP):
@@ -356,8 +478,10 @@ def main():
         rel = os.path.relpath(src, INPUT_DIR)
         base_name = os.path.basename(rel)
         stem = os.path.splitext(base_name)[0]
-        uncomp = os.path.join(UNCOMP_DIR, rel)
-        opt = os.path.join(OPT_DIR, rel)
+        safe_stem = "".join(c if (c.isalnum() or c in "._-") else "_" for c in stem)
+        safe_rel = os.path.join(os.path.dirname(rel), safe_stem + ".glb")
+        uncomp = os.path.join(UNCOMP_DIR, safe_rel)
+        opt = os.path.join(OPT_DIR, safe_rel)
         out_glb = os.path.join(OUT_DIR, rel)
         os.makedirs(os.path.dirname(out_glb), exist_ok=True)
 
@@ -376,27 +500,108 @@ def main():
         try:
             prepare_and_optimize_glb(src, opt, TARGET_FACES)
 
+            if base_name.lower() in TRIM_PEDESTAL_NAMES:
+                trim_pedestal_before_rig(opt, env)
+
             # Limpa cache npz temporario do UniRig entre arquivos para evitar reutilizar dados antigos
             shutil.rmtree("/content/UniRig/tmp", ignore_errors=True)
 
-            skel_fbx = os.path.join(WORK_DIR, f"{stem}_skeleton.fbx")
-            skin_fbx = os.path.join(WORK_DIR, f"{stem}_skin.fbx")
+            skel_fbx = os.path.join(WORK_DIR, f"{safe_stem}_skeleton.fbx")
+            skin_fbx = os.path.join(WORK_DIR, f"{safe_stem}_skin.fbx")
 
-            run_cmd(
-                ["bash", "launch/inference/generate_skeleton.sh", "--force_override", "true", "--input", opt, "--output", skel_fbx],
-                cwd="/content/UniRig",
-                env=env,
-            )
-            run_cmd(
-                ["bash", "launch/inference/generate_skin.sh", "--input", skel_fbx, "--output", skin_fbx],
-                cwd="/content/UniRig",
-                env=env,
-            )
-            run_cmd(
-                ["bash", "launch/inference/merge.sh", "--source", skin_fbx, "--target", opt, "--output", out_glb],
-                cwd="/content/UniRig",
-                env=env,
-            )
+            raw_glb = os.path.join(RAW_RIG_DIR, safe_rel)
+            os.makedirs(os.path.dirname(raw_glb), exist_ok=True)
+            is_humanoid = base_name.lower() not in NON_HUMANOID_NAMES
+
+            if not (os.path.exists(raw_glb) and os.path.getsize(raw_glb) > 10_000):
+                # Tenta multiplas seeds se o AR do UniRig falhar ou gerar esqueleto incompleto (<18 ossos em humanoide)
+                skel_ok = False
+                best_fbx = None
+                best_bones = 0
+                for seed in [12345, 42, 777, 2025, 999]:
+                    if os.path.exists(skel_fbx):
+                        os.remove(skel_fbx)
+                    run_cmd(
+                        [
+                            "bash",
+                            "launch/inference/generate_skeleton.sh",
+                            "--force_override",
+                            "true",
+                            "--seed",
+                            str(seed),
+                            "--input",
+                            opt,
+                            "--output",
+                            skel_fbx,
+                        ],
+                        cwd="/content/UniRig",
+                        env=env,
+                        check=False,
+                    )
+                    if os.path.exists(skel_fbx) and os.path.getsize(skel_fbx) > 5_000:
+                        nb = count_fbx_bones(skel_fbx, env)
+                        print(f"    🦴 Seed {seed}: {nb} ossos gerados", flush=True)
+                        if nb > best_bones:
+                            best_bones = nb
+                            best_fbx = skel_fbx + ".best.fbx"
+                            shutil.copy2(skel_fbx, best_fbx)
+                        if (not is_humanoid) or nb >= 18:
+                            skel_ok = True
+                            break
+                        print(f"    ⚠️ Apenas {nb} ossos (<18); tentando proxima seed...", flush=True)
+                    else:
+                        print(f"    ⚠️ Seed {seed} nao gerou esqueleto valido; tentando proxima seed...", flush=True)
+                if not skel_ok and best_fbx and os.path.exists(best_fbx):
+                    shutil.copy2(best_fbx, skel_fbx)
+                    skel_ok = True
+                if not skel_ok:
+                    raise RuntimeError("UniRig nao conseguiu gerar skeleton.fbx em nenhuma seed")
+
+                if os.path.exists(skin_fbx):
+                    os.remove(skin_fbx)
+                run_cmd(
+                    ["bash", "launch/inference/generate_skin.sh", "--input", skel_fbx, "--output", skin_fbx],
+                    cwd="/content/UniRig",
+                    env=env,
+                )
+                if not (os.path.exists(skin_fbx) and os.path.getsize(skin_fbx) > 5_000):
+                    raise RuntimeError("UniRig nao gerou skin.fbx")
+                run_cmd(
+                    ["bash", "launch/inference/merge.sh", "--source", skin_fbx, "--target", opt, "--output", raw_glb],
+                    cwd="/content/UniRig",
+                    env=env,
+                )
+                if not (os.path.exists(raw_glb) and os.path.getsize(raw_glb) > 10_000):
+                    raise RuntimeError("UniRig merge.sh nao gerou raw_glb")
+
+            norm_script = "/content/unirig_normalize_humanoid.py"
+            if ENABLE_NORMALIZE and is_humanoid and os.path.exists(norm_script):
+                rot_y = ROT_Y_BY_FILE.get(base_name.lower(), 0.0)
+                do_strip_weapons = STRIP_WEAPONS and (base_name.lower() not in NO_WEAPON_NAMES)
+                do_strip_capes = STRIP_CAPES and (base_name.lower() not in NO_CAPE_NAMES)
+                is_burly = base_name.lower() in BURLY_NAMES
+                norm_cmd = [
+                    VENV_PY,
+                    norm_script,
+                    raw_glb,
+                    out_glb,
+                    str(rot_y),
+                    "1" if do_strip_weapons else "0",
+                    "1" if do_strip_capes else "0",
+                    "1" if APPLY_APOSE else "0",
+                    "1",
+                    "1" if is_burly else "0",
+                ]
+                res_norm = run_cmd(norm_cmd, env=env, check=False)
+                if res_norm.returncode != 0 or not (os.path.exists(out_glb) and os.path.getsize(out_glb) > 10_000):
+                    print("    ⚠️ Tentando normalizacao sem holes_fill (evita SIGSEGV em malha nao-manifold)...", flush=True)
+                    norm_cmd[-2] = "0"
+                    res_norm2 = run_cmd(norm_cmd, env=env, check=False)
+                    if res_norm2.returncode != 0 or not (os.path.exists(out_glb) and os.path.getsize(out_glb) > 10_000):
+                        print("    ⚠️ Fallback: mantendo GLB riggado pelo UniRig sem corte...", flush=True)
+                        shutil.copy2(raw_glb, out_glb)
+            else:
+                shutil.copy2(raw_glb, out_glb)
 
             if os.path.exists(out_glb) and os.path.getsize(out_glb) > 10_000:
                 dt = time.time() - t0
@@ -414,12 +619,13 @@ def main():
     with open("/content/unirig_report.json", "w") as f:
         json.dump(report, f, indent=2, ensure_ascii=False)
 
+    # Compacta apenas os arquivos concluidos NESTE lote (mantem o download leve < 35 MB)
+    batch_set = set(report["succeeded"])
     with zipfile.ZipFile(OUT_ZIP, "w", zipfile.ZIP_DEFLATED) as zf:
-        for root, _, fnames in os.walk(OUT_DIR):
-            for fn in sorted(fnames):
-                full = os.path.join(root, fn)
-                arc = os.path.relpath(full, OUT_DIR)
-                zf.write(full, arc)
+        for rel in sorted(batch_set):
+            full = os.path.join(OUT_DIR, rel)
+            if os.path.exists(full):
+                zf.write(full, rel)
 
     print(
         f"\n🏁 Concluido! OK={len(report['succeeded'])} | Ignorados={len(report['skipped'])} | Falhas={len(report['failed'])}",

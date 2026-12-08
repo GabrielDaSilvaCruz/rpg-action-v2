@@ -236,16 +236,16 @@ function mapBonesByTopology(
     return { minY, maxY, minX, maxX, count };
   };
 
-  // 1. Pelvis: osso central (|x| < 0.12, y em 0.32..0.62) cuja subarvore alcanca pernas e tronco
+  // 1. Pelvis: osso central (|x| < 0.14, y em 0.28..0.72 — altura relativa aos ossos do UniRig)
   let pelvis: BoneNodeInfo | null = null;
   let bestPelvisScore = -1e9;
   for (const node of infoMap.values()) {
-    if (Math.abs(node.x) > 0.14 || node.y < 0.3 || node.y > 0.64) continue;
+    if (Math.abs(node.x) > 0.14 || node.y < 0.28 || node.y > 0.72) continue;
     const b = subtreeBounds(node);
     if (b.minY > 0.25 || b.maxY < 0.65) continue;
     const score =
       (node.children.length >= 3 ? 2 : node.children.length === 2 ? 1 : 0) -
-      Math.abs(node.y - 0.48) * 3 -
+      Math.abs(node.y - 0.56) * 3 -
       Math.abs(node.x) * 4;
     if (score > bestPelvisScore) {
       bestPelvisScore = score;
@@ -262,7 +262,7 @@ function mapBonesByTopology(
   const collectLegRoots = (node: BoneNodeInfo, depth: number) => {
     for (const ch of node.children) {
       const b = subtreeBounds(ch);
-      if (b.minY < 0.22 && b.maxY < 0.64 && ch.y <= pelvis!.y + 0.06) {
+      if (b.minY < 0.22 && b.maxY < 0.72 && ch.y <= pelvis!.y + 0.06) {
         legCandidates.push(ch);
       } else if (depth < 1 && Math.abs(ch.x) < 0.12 && ch.y <= pelvis!.y + 0.05) {
         collectLegRoots(ch, depth + 1);

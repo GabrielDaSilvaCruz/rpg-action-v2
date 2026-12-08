@@ -9,6 +9,7 @@ import {
   generateNpcReplyNlp,
   planAutonomousThinkNlp,
 } from './npc-nlp';
+import { styleNpcLine, voiceStyleOf } from './npc-voice';
 
 /**
  * Falas dos NPCs geradas pela IA generativa, usando o provedor de IA (chave)
@@ -238,6 +239,8 @@ Regras:
 - Escreva UMA única fala curta, com no máximo ${NPC_SPEECH_MAX_CHARACTERS} caracteres, em primeira pessoa, do personagem que fala.
 - Só a fala: sem aspas, sem narração, sem ações entre asteriscos, sem o nome de quem fala no início.
 - A fala precisa combinar com a aparência, espécie, classe, personalidade, lugar e situação do personagem. Use detalhes concretos (o lugar, o equipamento, a aparência do outro) quando fizer sentido.
+- CADA PERSONAGEM TEM VOZ PRÓPRIA: siga à risca o JEITO DE FALAR dele (temperamento, registro, tamanho das frases, mania, forma de tratar e bordões). Dois personagens diferentes nunca devem soar iguais.
+- Fale como a pessoa fala, não como um narrador: nada de frases de manual ou de livro ("Saudações, viajante", "Em que posso ajudar?", "Que a sorte acompanhe seus passos"). Prefira gírias, hesitações, interjeições, opinião e emoção do personagem.
 - Goblins e kobolds falam quebrado, ganancioso e risonho. Mortos-vivos falam arrastado, com reticências. Monstros brutos falam pouco e ameaçador. Nobres falam formal; camponeses, simples.
 - Se o aventureiro disse algo, responda a ele de forma coerente com o histórico.
 - A conversa pode ser em grupo: você ouve o que os outros falam perto de você. Pode comentar, concordar, discordar ou responder a algo que outra pessoa disse, chamando-a pelo nome. Não repita falas suas ou de outros.
@@ -440,7 +443,9 @@ Não marque ação se for só uma pergunta, hipótese, história ou se a pessoa 
    */
   async think(req: ThinkRequest): Promise<ThinkResult | null> {
     if (this.getNpcAiMode() !== 'llm') {
-      return planAutonomousThinkNlp(req);
+      const planned = planAutonomousThinkNlp(req);
+      if (planned?.say) planned.say = limitNpcSpeech(styleNpcLine(planned.say, req.speaker)) || undefined;
+      return planned;
     }
     if (!(await this.canGenerate(req.userId))) return null;
     this.roomSponsor.set(req.roomId, req.userId);
@@ -499,32 +504,59 @@ Não marque ação se for só uma pergunta, hipótese, história ou se a pessoa 
   async generate(req: DialogueRequest): Promise<string | null> {
     const mode = this.getNpcAiMode();
     if (mode === 'nlp') {
-      return generateNpcReplyNlp(req);
+      return this.nlpReply(req);
     }
-    // Em modo hybrid, falas de saudacao/ambiente/ouviu-por-perto respondem instantaneamente em NLP (0ms, 0% GPU).
-    // Apenas conversa direta do jogador com o NPC chama o LLM leve (CPU).
-    if (mode === 'hybrid' && req.situation !== 'playerTalk') {
-      return generateNpcReplyNlp(req);
+    // Em modo hybrid: com provedor online, TODAS as falas (saudação, papo,
+    // ouviu-por-perto, combate) vêm da IA, cada NPC com sua voz. Sem provedor
+    // online, só a conversa direta usa a IA local; o resto é fala pronta
+    // (NLP) no estilo do personagem, para não sobrecarregar a máquina.
+    if (mode === 'hybrid' && req.situation !== 'playerTalk' && !(await this.hasCloud(req.userId))) {
+      return this.nlpReply(req);
     }
     if (!(await this.canGenerate(req.userId))) {
-      return mode === 'hybrid' ? generateNpcReplyNlp(req) : null;
+      return mode === 'hybrid' ? this.nlpReply(req) : null;
     }
     this.roomSponsor.set(req.roomId, req.userId);
     const prompt = this.buildPrompt(req);
     try {
       const raw = await this.ai.quickLine(req.userId, SYSTEM_PROMPT, prompt, {
-        maxTokens: mode === 'hybrid' ? 90 : 120,
+        // Fala de até 100 caracteres cabe em ~40 tokens: gerar menos = responder mais rápido na CPU.
+        maxTokens: mode === 'hybrid' ? 60 : 90,
         timeoutMs: req.timeoutMs ?? 12000,
       });
       const line = raw ? this.cleanLine(raw, req.speaker.name) : '';
-      if (!line) return mode === 'hybrid' ? generateNpcReplyNlp(req) : null;
+      if (!line) return mode === 'hybrid' ? this.nlpReply(req) : null;
       return line;
     } catch (err) {
       // Nunca registra chave nem prompt: so o motivo.
       const message = err instanceof Error ? err.message : String(err);
       console.warn(`[IA NPC] fala de ${req.speaker.name} em reserva NLP: ${message.slice(0, 160)}`);
-      return mode === 'hybrid' ? generateNpcReplyNlp(req) : null;
+      return mode === 'hybrid' ? this.nlpReply(req) : null;
     }
+  }
+
+  private cloudCache = new Map<string, { has: boolean; at: number }>();
+
+  /** Há provedor online (fora de pausa por cota) para esta conta? Cache curto. */
+  private async hasCloud(userId: string): Promise<boolean> {
+    if (!userId) return false;
+    const cached = this.cloudCache.get(userId);
+    if (cached && Date.now() - cached.at < 15_000) return cached.has;
+    let has = false;
+    try {
+      has = await this.ai.hasCloudProvider(userId);
+    } catch {
+      has = false;
+    }
+    this.cloudCache.set(userId, { has, at: Date.now() });
+    return has;
+  }
+
+  /** Fala pronta (NLP) reescrita no jeito de falar do personagem. */
+  private nlpReply(req: DialogueRequest): string {
+    const raw = generateNpcReplyNlp(req);
+    const otherName = req.other ? String(req.other.name || '').split('—')[0].trim() : undefined;
+    return limitNpcSpeech(styleNpcLine(raw, req.speaker, otherName || undefined));
   }
 
   /** `self`: é quem fala/pensa; só então entra o contexto privado (segredos, objetivos). */
@@ -554,6 +586,7 @@ Não marque ação se for só uma pergunta, hipótese, história ou se a pessoa 
       clip(sheet.equipment, 160) ? `Equipamento: ${clip(sheet.equipment, 160)}` : '',
       traits.length ? `Traços: ${traits.join(', ')}` : '',
       social.traits.length ? `Personalidade social: ${social.traits.join(', ')}` : '',
+      self ? `JEITO DE FALAR (o que diferencia você dos outros): ${voiceStyleOf(mini).promptText}` : '',
       self && clip(sheet.aiContext, 2000)
         ? `SEU CONTEXTO (história, o que você sabe, segredos e objetivos — aja de acordo; segredos você só revela se fizer sentido para você):\n${clip(sheet.aiContext, 2000)}`
         : '',
@@ -628,21 +661,39 @@ Não marque ação se for só uma pergunta, hipótese, história ou se a pessoa 
   }
 
   private cleanLine(raw: string, speakerName: string): string {
-    let line =
-      raw
-        .replace(/```[\s\S]*?```/g, ' ')
-        .split('\n')
-        .map((l) => l.trim())
-        .find((l) => l.length > 0) || '';
+    const lines = raw
+      .replace(/```[\s\S]*?```/g, ' ')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    // Lista de opções ("- ...", "1. ..."): fica só com a primeira. Senão é uma
+    // fala quebrada em várias linhas pelo provedor: junta tudo.
+    const isList = lines.length > 1 && lines.some((l) => /^([-*•]|\d+[.)])\s/.test(l));
+    let line = (isList ? lines[0] : lines.join(' ')) || '';
     const name = String(speakerName || '').trim();
     if (name && line.toLowerCase().startsWith(`${name.toLowerCase()}:`)) line = line.slice(name.length + 1);
+    // Modelos pequenos às vezes narram: "Borin respondeu:", "Borin diz:".
+    const firstName = name.split(/[\s—-]/)[0];
+    for (const who of [name, firstName].filter(Boolean)) {
+      const escaped = who.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      line = line.replace(new RegExp(`^${escaped}\\s*(respondeu|responde|diz|disse|fala|falou|grita|gritou|murmura|resmunga)?\\s*:\\s*`, 'i'), '');
+    }
     line = line
       .trim()
       .replace(/^\s*[-–—]\s*/, '')
       .replace(/^["“”'«»]+|["“”'«»]+$/g, '')
       .replace(/\*[^*]*\*/g, '')
+      // Marcação de cena "(olha ao redor)" não é fala.
+      .replace(/\([^)]*\)/g, '')
+      .replace(/^["“”'«»]+|["“”'«»]+$/g, '')
       .replace(/\s+/g, ' ')
       .trim();
+    // Longa demais: corta no fim da última frase inteira, não no meio.
+    if (Array.from(line).length > NPC_SPEECH_MAX_CHARACTERS) {
+      const head = Array.from(line).slice(0, NPC_SPEECH_MAX_CHARACTERS).join('');
+      const lastEnd = Math.max(head.lastIndexOf('.'), head.lastIndexOf('!'), head.lastIndexOf('?'), head.lastIndexOf('…'));
+      if (lastEnd >= 25) line = head.slice(0, lastEnd + 1).trim();
+    }
     return limitNpcSpeech(line);
   }
 }

@@ -70,12 +70,12 @@ def map_unirig_armature(arm_obj):
     best_score = -1e9
     for b in bones:
         x, y, _ = norm_xyz(b.name)
-        if abs(x) > 0.14 or y < 0.30 or y > 0.66:
+        if abs(x) > 0.14 or y < 0.28 or y > 0.72:
             continue
         _, _, min_y, max_y, _ = bounds(b.name)
         if min_y > 0.25 or max_y < 0.65:
             continue
-        sc = (2.0 if len(children[b.name]) >= 3 else 1.0) - abs(y - 0.50) * 3.0 - abs(x) * 4.0
+        sc = (2.0 if len(children[b.name]) >= 3 else 1.0) - abs(y - 0.56) * 3.0 - abs(x) * 4.0
         if sc > best_score:
             best_score = sc
             pelvis = b.name
@@ -85,12 +85,29 @@ def map_unirig_armature(arm_obj):
     used = {pelvis}
     mapped = {"pelvis": pelvis}
 
-    # 2. Legs
+    # 2. Legs (tenta filhos diretos da pelvis; se nao achar 2 pernas, desce 1 nivel e fallback por subarvore inferior)
     leg_cands = []
     for ch in children[pelvis]:
         _, _, min_y, max_y, _ = bounds(ch)
-        if min_y < 0.22 and max_y < 0.68:
+        if min_y < 0.25 and max_y < 0.76:
             leg_cands.append(ch)
+    if len(leg_cands) < 2:
+        for ch in children[pelvis]:
+            if norm_xyz(ch)[1] <= norm_xyz(pelvis)[1] + 0.06:
+                for gch in children[ch]:
+                    _, _, min_y, max_y, _ = bounds(gch)
+                    if min_y < 0.25 and max_y < 0.76 and gch not in leg_cands:
+                        leg_cands.append(gch)
+    if len(leg_cands) < 2:
+        for b in bones:
+            if b.name == pelvis or b.name in leg_cands:
+                continue
+            bx, by, _ = norm_xyz(b.name)
+            _, _, min_y, max_y, st_len = bounds(b.name)
+            if 0.28 < by < 0.64 and abs(bx) > 0.03 and min_y < 0.22 and max_y < 0.72 and st_len >= 2:
+                # Evita escolher filho de outro candidato ja presente
+                if not b.parent or b.parent.name not in leg_cands:
+                    leg_cands.append(b.name)
 
     def follow_down(start):
         chain = [start]
@@ -251,11 +268,12 @@ def dist_point_to_seg(p, a, b):
     return (p - proj).length
 
 
-def strip_weapons_and_capes(mesh_obj, arm_obj, rig_info, strip_weapons=True, strip_capes=True):
+def strip_weapons_and_capes(mesh_obj, arm_obj, rig_info, strip_weapons=True, strip_capes=True, fill_holes=True, burly=False):
     """
     Remove armas fundidas (espadas, machados, cajados, escudos) e capas usando:
-      1. Pesos neurais do UniRig + distancia as capsulas anatomicas dos ossos reais.
-      2. Poda de ilhas desconectadas/flutuantes (elimina pontas de espada soltas perto das botas!).
+      1. Pesos neurais do UniRig + capsulas anatomicas conservadoras ao redor dos ossos reais
+         (com protecao de nucleo de tronco/pernas e suporte a corpos robustos/largos).
+      2. Poda de ilhas desconectadas/flutuantes + fechamento de lacunas (holes_fill).
     """
     H = rig_info["H"]
     h_min = rig_info["h_min"]
@@ -269,7 +287,8 @@ def strip_weapons_and_capes(mesh_obj, arm_obj, rig_info, strip_weapons=True, str
     def bone_seg(bn):
         return (pos[bn], tail[bn])
 
-    arm_bones = set()
+    hand_bones = set()
+    fore_bones = set()
     arm_segs = []
     hand_points = []
     for sfx in ["L", "R"]:
@@ -278,10 +297,10 @@ def strip_weapons_and_capes(mesh_obj, arm_obj, rig_info, strip_weapons=True, str
             arm_segs.append((pos[u], pos[f]))
         if f and h:
             arm_segs.append((pos[f], pos[h]))
-            arm_bones.add(f)
+            fore_bones.add(f)
         if h:
             st = subtree(h)
-            arm_bones.update(st)
+            hand_bones.update(st)
             for bn in st:
                 arm_segs.append(bone_seg(bn))
                 hand_points.append(pos[bn])
@@ -303,6 +322,12 @@ def strip_weapons_and_capes(mesh_obj, arm_obj, rig_info, strip_weapons=True, str
             # Extensao do pe para frente (+F) para proteger a ponta da bota
             leg_segs.append((pos[ft], pos[ft] + F * (0.095 * H)))
 
+    has_both_legs = (
+        mapped.get("thighL") is not None
+        and mapped.get("thighR") is not None
+        and len(leg_segs) >= 4
+    )
+
     torso_segs = []
     spine_chain = [mapped.get(k) for k in ["pelvis", "spine", "chest", "neck", "head"] if mapped.get(k)]
     for i in range(len(spine_chain) - 1):
@@ -312,44 +337,61 @@ def strip_weapons_and_capes(mesh_obj, arm_obj, rig_info, strip_weapons=True, str
         torso_segs.append((pos[top_b], pos[top_b] + U * (0.14 * H)))
 
     pelvis_z = pos[mapped["pelvis"]].dot(U) if "pelvis" in mapped else h_min + 0.5 * H
+    pelvis_l = pos[mapped["pelvis"]].dot(L) if "pelvis" in mapped else rig_info["ac"]
     chest_z = pos[mapped["chest"]].dot(U) if "chest" in mapped else h_min + 0.78 * H
     chest_f = pos[mapped["chest"]].dot(F) if "chest" in mapped else rig_info["cc"]
     pelvis_f = pos[mapped["pelvis"]].dot(F) if "pelvis" in mapped else rig_info["cc"]
     leg_back_ref = min(leg_fwd_vals) if leg_fwd_vals else pelvis_f
 
+    # Raios de protecao anatomica (muito mais generosos em personagens largos/robustos como anao/orc/golem)
+    arm_r = (0.125 if burly else 0.080) * H
+    fore_far_r = (0.165 if burly else 0.118) * H
+    torso_r = (0.240 if burly else 0.155) * H
+    leg_r = (0.155 if burly else 0.125) * H
+    core_x_r = (0.210 if burly else 0.165) * H
+    core_f_r = (0.175 if burly else 0.145) * H
+
     del_verts = set()
     for v in mesh_obj.data.vertices:
         wp = mesh_obj.matrix_world @ v.co
         vh = (wp.dot(U) - h_min) / H
+        vl = wp.dot(L)
         vf = wp.dot(F)
-        w_arm = sum(g.weight for g in v.groups if vg_names.get(g.group) in arm_bones)
+        w_hand = sum(g.weight for g in v.groups if vg_names.get(g.group) in hand_bones)
+        w_fore = sum(g.weight for g in v.groups if vg_names.get(g.group) in fore_bones)
         w_leg = sum(g.weight for g in v.groups if vg_names.get(g.group) in leg_bones)
 
         d_arm = min((dist_point_to_seg(wp, a, b) for a, b in arm_segs), default=9.9)
         d_leg = min((dist_point_to_seg(wp, a, b) for a, b in leg_segs), default=9.9)
         d_torso = min((dist_point_to_seg(wp, a, b) for a, b in torso_segs), default=9.9)
 
+        # Cilindro central de protecao das pernas/saias/vestes abaixo da cintura (NUNCA decepa pernas!)
+        in_lower_core = (vh < 0.56) and (abs(vl - pelvis_l) < core_x_r) and (abs(vf - pelvis_f) < core_f_r)
+
         # A. Remover armas fundidas (espadas, cajados, machados, escudos)
         if strip_weapons:
-            # 1) Qualquer vertice dominado por antebraco/mao/dedos longe da mao/braco (0.068*H protege manoplas/cotoveleiras grossas)
-            if w_arm >= 0.45 and d_arm > 0.068 * H and d_torso > 0.125 * H:
+            # 1) Vertice dominado por mao/dedos longe da mao/braco e do tronco
+            if w_hand >= 0.35 and d_arm > arm_r and d_torso > torso_r and not in_lower_core:
                 del_verts.add(v.index)
                 continue
-            # 2) Ponta inferior de espada/cajado ao lado da canela/bota que recebeu peso da perna
-            if vh < 0.56 and d_leg > 0.105 * H and d_torso > 0.145 * H and d_arm > 0.072 * H:
+            # 1b) Lamina/escudo que recebeu peso do antebraco, mas esta MUITO fora do braco e do tronco
+            if w_fore >= 0.45 and d_arm > fore_far_r and d_torso > torso_r and not in_lower_core:
+                del_verts.add(v.index)
+                continue
+            # 2) Ponta inferior de espada/cajado ao lado das pernas — SOMENTE quando AMBAS pernas foram mapeadas!
+            if has_both_legs and not in_lower_core and vh < 0.54 and d_leg > leg_r and d_torso > (torso_r + 0.02 * H) and d_arm > arm_r:
                 del_verts.add(v.index)
                 continue
 
-        # B. Remover capas atras das costas e pernas (preservando armadura das costas acima da cintura)
-        if strip_capes:
-            # Acima da cintura exige estar bem atras (-0.125*H) para nao abrir buraco nas costas;
-            # abaixo da cintura corta o manto/capa pendurado atras das pernas (-0.088*H).
+        # B. Remover capas atras das costas e pernas (NUNCA perfura o tronco!)
+        if strip_capes and d_torso > torso_r:
             above_waist = wp.dot(U) >= pelvis_z
-            back_cut = min(chest_f, pelvis_f, leg_back_ref) - (0.125 * H if above_waist else 0.088 * H)
-            if vf < back_cut and wp.dot(U) < chest_z + 0.02 * H and d_leg > 0.088 * H and d_arm > 0.075 * H:
-                del_verts.add(v.index)
-                continue
-            if not above_waist and vf < leg_back_ref - 0.078 * H and d_leg > 0.078 * H and w_leg < 0.72:
+            back_cut = min(chest_f, pelvis_f, leg_back_ref) - ((0.165 if burly else 0.140) * H if above_waist else 0.105 * H)
+            if vf < back_cut and wp.dot(U) < chest_z + 0.02 * H and d_arm > arm_r:
+                if above_waist or (has_both_legs and d_leg > 0.105 * H and not in_lower_core):
+                    del_verts.add(v.index)
+                    continue
+            if not above_waist and has_both_legs and not in_lower_core and vf < leg_back_ref - 0.100 * H and d_leg > 0.100 * H and w_leg < 0.65:
                 del_verts.add(v.index)
                 continue
 
@@ -400,29 +442,31 @@ def strip_weapons_and_capes(mesh_obj, arm_obj, rig_info, strip_weapons=True, str
     if comp_counts:
         main_root = max(comp_counts, key=comp_counts.get)
         main_size = comp_counts[main_root]
-        # Remove qualquer ilha desconectada menor que 4% do corpo (ex.: ponta de espada flutuante!)
-        scrap_verts = [v for v in bm.verts if comp_counts[find(v.index)] < max(30, int(main_size * 0.04))]
+        # Remove qualquer ilha desconectada menor que 2.5% do corpo (ex.: ponta de espada flutuante!)
+        scrap_verts = [v for v in bm.verts if comp_counts[find(v.index)] < max(25, int(main_size * 0.025))]
         if scrap_verts:
             bmesh.ops.delete(bm, geom=scrap_verts, context="VERTS")
         print(f"    Cleanup: removidas {len(faces_del)} faces arma/capa + {len(scrap_verts)} verts de ilhas soltas", flush=True)
 
-    # Fecha automaticamente todas as lacunas/buracos abertos pelo corte de espada/capa!
-    # Primeiro solda vertices duplicados na borda (UV seams) e fecha loops abertos com triangulacao limpa.
-    bm.verts.ensure_lookup_table()
-    bm.edges.ensure_lookup_table()
-    boundary_verts = [v for v in bm.verts if any(e.is_boundary for e in v.link_edges)]
-    if boundary_verts:
-        bmesh.ops.remove_doubles(bm, verts=boundary_verts, dist=max(1e-4, 0.0025 * H))
-    bm.edges.ensure_lookup_table()
-    boundary_edges = [e for e in bm.edges if e.is_boundary]
+    # Fecha automaticamente lacunas pequenas/medias abertas pelo corte de espada/capa.
+    # Limita sides=48 e ignora malhas com milhares de bordas abertas nao-manifold (evita SIGSEGV do bpy 4.2).
     filled_count = 0
-    if boundary_edges:
-        res = bmesh.ops.holes_fill(bm, edges=boundary_edges, sides=256)
-        new_faces = res.get("faces") or []
-        filled_count = len(new_faces)
-        if new_faces:
-            bmesh.ops.triangulate(bm, faces=new_faces)
-            bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    if fill_holes:
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        boundary_edges = [e for e in bm.edges if e.is_boundary]
+        if 0 < len(boundary_edges) <= 3500:
+            boundary_verts = list({v for e in boundary_edges for v in e.verts})
+            bmesh.ops.remove_doubles(bm, verts=boundary_verts, dist=max(1e-4, 0.002 * H))
+            bm.edges.ensure_lookup_table()
+            boundary_edges = [e for e in bm.edges if e.is_boundary]
+            if 0 < len(boundary_edges) <= 3500:
+                res = bmesh.ops.holes_fill(bm, edges=boundary_edges, sides=64)
+                new_faces = res.get("faces") or []
+                filled_count = len(new_faces)
+                if new_faces:
+                    bmesh.ops.triangulate(bm, faces=new_faces)
+                    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     print(f"    🩹 Lacunas fechadas: {filled_count} buracos preenchidos!", flush=True)
 
     bm.to_mesh(mesh_obj.data)
@@ -515,7 +559,7 @@ def normalize_to_apose(mesh_obj, arm_obj, rig_info):
     print("    ✅ A-Pose aplicada como nova Rest Pose!", flush=True)
 
 
-def process_file(src_glb, dst_glb, rot_y_deg=0.0, strip_weapons=True, strip_capes=True, apply_apose=True):
+def process_file(src_glb, dst_glb, rot_y_deg=0.0, strip_weapons=True, strip_capes=True, apply_apose=True, fill_holes=True, burly=False):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=src_glb)
 
@@ -556,7 +600,12 @@ def process_file(src_glb, dst_glb, rot_y_deg=0.0, strip_weapons=True, strip_cape
             flush=True,
         )
         if strip_weapons or strip_capes:
-            strip_weapons_and_capes(mesh_obj, arm_obj, rig_info, strip_weapons=strip_weapons, strip_capes=strip_capes)
+            strip_weapons_and_capes(mesh_obj, arm_obj, rig_info, strip_weapons=strip_weapons, strip_capes=strip_capes, fill_holes=fill_holes, burly=burly)
+        else:
+            # Garante doubleSided=True mesmo quando nao ha corte de arma/capa
+            for mat in mesh_obj.data.materials:
+                if mat:
+                    mat.use_backface_culling = False
         if apply_apose:
             normalize_to_apose(mesh_obj, arm_obj, rig_info)
 
@@ -587,14 +636,16 @@ def process_file(src_glb, dst_glb, rot_y_deg=0.0, strip_weapons=True, strip_cape
 
 
 if __name__ == "__main__":
-    # Uso: python unirig_normalize_humanoid.py <src.glb> <dst.glb> [rotYDeg] [stripWeapons=1] [stripCapes=1] [applyAPose=1]
+    # Uso: python unirig_normalize_humanoid.py <src.glb> <dst.glb> [rotYDeg] [stripWeapons=1] [stripCapes=1] [applyAPose=1] [fillHoles=1] [burly=0]
     src = sys.argv[1]
     dst = sys.argv[2]
     rot_y = float(sys.argv[3]) if len(sys.argv) > 3 else 0.0
     sw = (sys.argv[4] != "0") if len(sys.argv) > 4 else True
     sc = (sys.argv[5] != "0") if len(sys.argv) > 5 else True
     ap = (sys.argv[6] != "0") if len(sys.argv) > 6 else True
-    process_file(src, dst, rot_y_deg=rot_y, strip_weapons=sw, strip_capes=sc, apply_apose=ap)
+    fh = (sys.argv[7] != "0") if len(sys.argv) > 7 else True
+    bu = (sys.argv[8] == "1") if len(sys.argv) > 8 else False
+    process_file(src, dst, rot_y_deg=rot_y, strip_weapons=sw, strip_capes=sc, apply_apose=ap, fill_holes=fh, burly=bu)
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(0)

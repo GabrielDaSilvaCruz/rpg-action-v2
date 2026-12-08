@@ -162,6 +162,62 @@ function canMiniOccupy(
   return true;
 }
 
+/**
+ * Procura a posição livre mais próxima de (x, z) na cena de destino, dando
+ * preferência para a frente do personagem. Evita que ele chegue em cima da
+ * porta/parede (com colisão) e fique travado sem conseguir andar.
+ */
+function findFreeArrivalSpot(
+  state: RoomState,
+  sceneId: string,
+  mini: MiniatureData,
+  x: number,
+  z: number,
+  rotationY: number
+): { x: number; z: number } {
+  const scene = state.scenes?.[sceneId];
+  // Cena recém-criada ainda não está no estado: mantém o destino escolhido.
+  if (!scene) return { x, z };
+  const firstSceneId = Object.keys(state.scenes || {})[0];
+  const sceneMinis: Record<string, MiniatureData> = {};
+  for (const [id, m] of Object.entries(state.miniatures || {})) {
+    if (id === mini.id) continue;
+    const mScene = m.sceneId || firstSceneId;
+    if (mScene === sceneId) sceneMinis[id] = m;
+  }
+  const sceneState: RoomState = {
+    ...state,
+    cols: scene.cols || state.cols,
+    rows: scene.rows || state.rows,
+    tiles: scene.tiles || {},
+    miniatures: sceneMinis,
+  };
+  const probe: MiniatureData = { ...mini, rotationY };
+  if (canMiniOccupy(sceneState, probe, x, z)) return { x, z };
+
+  const fwdX = Math.sin(rotationY);
+  const fwdZ = Math.cos(rotationY);
+  let best: { x: number; z: number } | null = null;
+  let bestScore = Infinity;
+  for (let r = 1; r <= 5 && !best; r += 1) {
+    for (let dx = -r; dx <= r; dx += 1) {
+      for (let dz = -r; dz <= r; dz += 1) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+        const cx = x + dx;
+        const cz = z + dz;
+        if (!canMiniOccupy(sceneState, probe, cx, cz)) continue;
+        const dist = Math.hypot(dx, dz);
+        const score = dist - ((dx * fwdX + dz * fwdZ) / dist) * 0.75;
+        if (score < bestScore) {
+          bestScore = score;
+          best = { x: cx, z: cz };
+        }
+      }
+    }
+  }
+  return best || { x, z };
+}
+
 const PLAYER_CAMERA_COOKIE = 'rpg_vtt_player_camera';
 
 function readSavedPlayerCamera(): FollowCameraMode {
@@ -266,6 +322,17 @@ export default function App() {
   const [npcTalk, setNpcTalk] = useState<{ npcId: string; playerMiniId: string } | null>(null);
   const [hasAiAccount, setHasAiAccount] = useState(() => Boolean(readAiSessionToken()));
   const [npcVoiceOn, setNpcVoiceOn] = useState(() => npcTts.isEnabled);
+  // Fala dos NPCs com volume pela distância: diz ao TTS onde cada NPC está.
+  useEffect(() => {
+    npcTts.setPositionResolver((miniId) => {
+      const mini = roomStateRef.current.miniatures?.[miniId];
+      if (!mini) return null;
+      // Em outra cena: longe demais para ouvir.
+      if (mini.sceneId && mini.sceneId !== viewSceneIdRef.current) return { x: 1e6, z: 1e6 };
+      return { x: mini.x, z: mini.z };
+    });
+    return () => npcTts.setPositionResolver(null);
+  }, []);
   const [pendingAttack, setPendingAttack] = useState<{
     attackerId: string;
     name: string;
@@ -342,6 +409,15 @@ export default function App() {
   } | null>(null);
   const [doorTransition, setDoorTransition] = useState<DoorTransitionState | null>(null);
   const doorTimersRef = useRef<number[]>([]);
+  // Enquanto a porta anima/carrega, ignora passos (evita andar na cena velha
+  // e disparar o portal de novo no meio da troca).
+  const doorActiveRef = useRef(false);
+  doorActiveRef.current = Boolean(doorTransition);
+  // Portal em que cada personagem está "dentro" agora: o prompt só abre ao
+  // ENTRAR no raio, não a cada passo, e quem chega em cima de um portal
+  // precisa sair dele antes de poder usá-lo de novo (sem ida-e-volta).
+  const portalInsideRef = useRef<Record<string, string>>({});
+  const portalCooldownRef = useRef<Record<string, number>>({});
   const portalReturnStackRef = useRef<
     Record<
       string,
@@ -1486,7 +1562,14 @@ export default function App() {
                   shout: speech.shout,
                 });
               } else if (speech.voice) {
-                audioSynth.playNpcVoice(speech.voice);
+                // Vem de onde o NPC está: perto alto, longe baixinho; de outra
+                // cena, não se ouve.
+                if (!speaker || (speaker.sceneId || viewSceneIdRef.current) === viewSceneIdRef.current) {
+                  audioSynth.playNpcVoice(
+                    speech.voice,
+                    speaker ? { x: speaker.x, z: speaker.z } : undefined
+                  );
+                }
               }
             }
             break;
@@ -1815,6 +1898,7 @@ export default function App() {
     (id: string, x: number, z: number, rotationY?: number) => {
       const existing = roomStateRef.current.miniatures[id];
       if (!existing) return;
+      if (doorActiveRef.current) return;
       if (role === 'player') {
         if (playerPhotoMode) return;
         if (existing.isPropOnly || existing.ownerName === '__GM__') return;
@@ -1844,7 +1928,10 @@ export default function App() {
           typeof rotationY === 'number' ? { ...existing, rotationY } : existing,
           x,
           z
-        )
+        ) &&
+        // Já está dentro de algo sólido (ex.: chegou em cima da porta): deixa
+        // sair andando em vez de travar o personagem no lugar.
+        canMiniOccupy(sceneFilteredRoomState, existing, existing.x, existing.z)
       ) {
         const now = Date.now();
         const entry: BlockedMovementLogEntry = {
@@ -1929,8 +2016,16 @@ export default function App() {
           Math.hypot(x - a.x, z - a.z) <= Math.max(0.65, (a.radius || 1) * 0.95)
       );
       if (portal && portal.targetMap) {
-        handleTriggerPortal(portal, id);
+        // Só abre o prompt ao entrar no raio (não a cada passo do modo Game,
+        // que re-renderizava a mesa inteira ~14x/s) e nunca logo após chegar
+        // por uma porta.
+        const wasInside = portalInsideRef.current[id] === portal.id;
+        portalInsideRef.current[id] = portal.id;
+        if (!wasInside && Date.now() >= (portalCooldownRef.current[id] || 0)) {
+          handleTriggerPortal(portal, id);
+        }
       } else {
+        delete portalInsideRef.current[id];
         setActivePortalPrompt((curr) => (curr && curr.miniId === id ? null : curr));
       }
     },
@@ -3644,6 +3739,26 @@ export default function App() {
       const nextRotY = typeof targetRotY === 'number' && Number.isFinite(targetRotY)
         ? targetRotY
         : existing.rotationY;
+      // Nunca chega dentro de parede/porta com colisão (era o que travava o
+      // personagem ao voltar por uma porta).
+      if (!existing.isPropOnly) {
+        const spot = findFreeArrivalSpot(roomStateRef.current, sceneId, existing, targetX, targetZ, nextRotY);
+        targetX = spot.x;
+        targetZ = spot.z;
+      }
+      // Quem acabou de atravessar não reabre o prompt do portal onde chegou:
+      // precisa sair do raio dele primeiro.
+      portalCooldownRef.current[miniId] = Date.now() + 1200;
+      const arrivalAnns = roomStateRef.current.scenes?.[sceneId]?.annotations || {};
+      const arrivalPortal = Object.values(arrivalAnns).find(
+        (a) =>
+          a.kind === 'portal' &&
+          a.targetMap &&
+          Math.hypot(targetX - a.x, targetZ - a.z) <= Math.max(0.65, (a.radius || 1) * 0.95)
+      );
+      if (arrivalPortal) portalInsideRef.current[miniId] = arrivalPortal.id;
+      else delete portalInsideRef.current[miniId];
+      if (gameOrderRef.current?.actorId === miniId) gameOrderRef.current = null;
       const updated: MiniatureData = {
         ...existing,
         sceneId,
@@ -3807,11 +3922,14 @@ export default function App() {
             miniId,
             lastOrigin.entryRotY + Math.PI
           );
+          // Sai um passo à frente da porta (de costas para ela), não em cima dela.
+          const exitX = lastOrigin.x + Math.round(Math.sin(arrivalRot));
+          const exitZ = lastOrigin.z + Math.round(Math.cos(arrivalRot));
           runDoorTransition(
             lastOrigin.sceneName || scenes[lastOrigin.sceneId].name,
             lastOrigin.sceneId,
             () => {
-              handleMoveMiniToScene(miniId, lastOrigin.sceneId, lastOrigin.x, lastOrigin.z, arrivalRot);
+              handleMoveMiniToScene(miniId, lastOrigin.sceneId, exitX, exitZ, arrivalRot);
               if (role === 'gm') setViewSceneId(lastOrigin.sceneId);
             },
             miniId

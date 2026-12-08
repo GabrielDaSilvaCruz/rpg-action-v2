@@ -53,7 +53,7 @@ import {
   getOutdoorSkyTexture,
   isInteriorEnvironment,
 } from '../engine/skyEnvironments';
-import { audioSynth } from '../engine/audioSynth';
+import { audioSynth, FootstepSurface } from '../engine/audioSynth';
 import {
   getMiniGridBounds,
   getMiniCollisionDimensions,
@@ -207,6 +207,8 @@ interface MiniVisualEntry {
   walkPhase: number;
   walkBlend: number;
   walkHoldTimer: number;
+  /** Distância andada desde o último passo (som de passo por distância). */
+  stepDistAccum?: number;
   /** Opacidade atual (morrendo = meio apagado; morto = vai a 0 e some). */
   fadeOpacity?: number;
   idleElapsed: number;
@@ -220,6 +222,9 @@ interface MiniVisualEntry {
   speedSmooth?: number;
   /** Ritmo dos passos recebidos (casas/s): o visual anda a velocidade constante. */
   moveSpeed?: number;
+  /** Velocidade real de quem este cliente está pilotando no modo Game (sem estimar). */
+  drivenSpeed?: number;
+  drivenUntil?: number;
   lastTargetAt?: number;
   lastPosX?: number;
   lastPosZ?: number;
@@ -712,11 +717,20 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const _camPanForward = new THREE.Vector3();
     const _camPanRight = new THREE.Vector3();
     const _camPanDelta = new THREE.Vector3();
-    const _gameForward = new THREE.Vector3();
-    const _gameRight = new THREE.Vector3();
-    const _gameDirection = new THREE.Vector3();
     let gameMoveAccum = 0;
     let gameFootstepAccum = 0;
+    // Controle estilo Resident Evil 5: o personagem sempre olha para onde a
+    // câmera do ombro aponta. W/S andam para frente/trás, A/D (e o mouse)
+    // giram o corpo, Shift corre e Shift+S faz o giro rápido de 180°.
+    let gameQuickTurnLeft = 0;
+    let gameRotSendAccum = 0;
+    const _listenerForward = new THREE.Vector3();
+    const getFootSurface = (x: number, z: number): FootstepSurface => {
+      const tiles = propsRef.current.roomState?.tiles;
+      const terrain = tiles?.[tileKey(Math.round(x), Math.round(z))]?.terrain;
+      return (terrain as FootstepSurface | undefined) || 'stone';
+    };
+    let gameLastFollowPos: { x: number; z: number; sceneId: string } | null = null;
     let gameCameraYaw = 0;
     let gameCameraPitch = -0.12;
     let gameCameraFollowId: string | null = null;
@@ -2688,7 +2702,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             const stepDist = Math.hypot(targetX - existing.targetX, targetZ - existing.targetZ);
             const gap = nowT - (existing.lastTargetAt ?? 0);
             existing.lastTargetAt = nowT;
-            if (stepDist <= 1.6 && gap >= 80 && gap <= 1200) {
+            if (existing.drivenSpeed && (existing.drivenUntil ?? 0) > nowT && stepDist <= 1.6) {
+              // Personagem pilotado aqui: usa a velocidade exata, não a medida
+              // pelo intervalo entre pacotes (que oscila e dava trancos).
+              existing.moveSpeed = existing.drivenSpeed;
+            } else if (stepDist <= 1.6 && gap >= 40 && gap <= 1200) {
               const measured = Math.min(9, Math.max(1.5, (stepDist / gap) * 1000));
               existing.moveSpeed = existing.moveSpeed
                 ? existing.moveSpeed * 0.4 + measured * 0.6
@@ -2705,10 +2723,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           existing.pose = mini.pose === 'lying' ? 'lying' : 'standing';
           if (moved) {
             existing.manualFacingOverride = false;
+            // No modo Tabuleiro o personagem também "pula" como peça; no modo
+            // Game o pulo é ignorado e vale a caminhada.
+            existing.hopProgress = 0;
             if (existing.isCharacter) {
               existing.walkHoldTimer = 0.26;
-            } else {
-              existing.hopProgress = 0;
             }
           }
 
@@ -3181,7 +3200,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
 
     const triggerAttackVisual = (effect: AttackEffectEvent) => {
-      audioSynth.playAttackExplosion();
+      audioSynth.playAttackExplosion(
+        { x: effect.fromX, y: 1.2, z: effect.fromZ },
+        { x: effect.toX, y: 0.9, z: effect.toZ }
+      );
 
       // Animacao dos personagens: quem ataca golpeia, quem leva o golpe reage.
       {
@@ -3600,46 +3622,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     const handlePointerMove = (e: PointerEvent) => {
       if (propsRef.current.isLobby) return;
-      // Modo Game (estilo Skyrim): basta mover o mouse para olhar em volta,
-      // sem precisar clicar nem segurar botão (e com Pointer Lock gira 360° livres).
-      if (propsRef.current.toolMode === 'game' && !propsRef.current.playerPhotoMode) {
-        const active = document.activeElement;
-        const typingInInput =
-          active instanceof HTMLInputElement ||
-          active instanceof HTMLTextAreaElement ||
-          active instanceof HTMLSelectElement ||
-          (active instanceof HTMLElement && active.isContentEditable);
-        if (!typingInInput) {
-          const isLocked = document.pointerLockElement === renderer.domElement;
-          let deltaX = 0;
-          let deltaY = 0;
-          if (isLocked) {
-            deltaX = e.movementX || 0;
-            deltaY = e.movementY || 0;
-          } else {
-            if (gameLookLastX !== null && gameLookLastY !== null) {
-              deltaX = e.clientX - gameLookLastX;
-              deltaY = e.clientY - gameLookLastY;
-              // Ignora saltos bruscos quando o mouse entra na tela pela borda
-              if (Math.hypot(deltaX, deltaY) > 120) {
-                deltaX = 0;
-                deltaY = 0;
-              }
-            }
-            gameLookLastX = e.clientX;
-            gameLookLastY = e.clientY;
-          }
-          if (deltaX !== 0 || deltaY !== 0) {
-            gameCameraYaw -= deltaX * (isLocked ? 0.0028 : 0.0045);
-            gameCameraPitch = THREE.MathUtils.clamp(
-              gameCameraPitch - deltaY * (isLocked ? 0.0022 : 0.0035),
-              -Math.PI * 0.3,
-              Math.PI * 0.28
-            );
-          }
-          return;
-        }
-      }
+      // Modo Game: o mouse NÃO gira mais a câmera nem o personagem (só A/D).
+      // Para olhar em volta livremente, usa-se o modo de visualização.
+      if (propsRef.current.toolMode === 'game' && !propsRef.current.playerPhotoMode) return;
       if (isFpLooking && propsRef.current.followCameraMode === 'first-person') {
         const deltaX = e.clientX - fpLookLastX;
         const deltaY = e.clientY - fpLookLastY;
@@ -3789,11 +3774,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (e.button === 2) {
         rightDownPos = { x: e.clientX, y: e.clientY };
         if (propsRef.current.toolMode === 'game') {
-          // Clique direito alterna Pointer Lock (360° infinitos estilo Skyrim; Esc solta o mouse)
+          // Sem mouse-look no modo Game: clique direito não prende o cursor.
           if (document.pointerLockElement === renderer.domElement) {
             document.exitPointerLock?.();
-          } else {
-            renderer.domElement.requestPointerLock?.();
           }
           return;
         }
@@ -4336,6 +4319,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         gameKey === 'arrowright';
       if (propsRef.current.toolMode === 'game' && (isGameMoveKey || gameKey === 'shift')) {
         e.preventDefault();
+        // Giro rápido (RE5): trás + correr ao mesmo tempo vira 180° de uma vez.
+        if (!e.repeat && gameQuickTurnLeft === 0) {
+          const back = gameKey === 's' || gameKey === 'arrowdown';
+          const backHeld = gameMoveKeys.has('s') || gameMoveKeys.has('arrowdown');
+          if ((back && (e.shiftKey || gameMoveKeys.has('shift'))) || (gameKey === 'shift' && backHeld)) {
+            gameQuickTurnLeft = Math.PI;
+          }
+        }
         gameMoveKeys.add(gameKey);
         if (isGameMoveKey) propsRef.current.onGameManualMove?.();
         return;
@@ -4480,7 +4471,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               const largest = movedChars.reduce((best, cur) =>
                 cur.footprint * cur.scaleMultiplier > best.footprint * best.scaleMultiplier ? cur : best
               );
-              audioSynth.playFootstep(largest.footprint, largest.scaleMultiplier);
+              audioSynth.playFootstep(largest.footprint, largest.scaleMultiplier, {
+                position: { x: largest.x, z: largest.z },
+                surface: getFootSurface(largest.x, largest.z),
+                sourceId: largest.id,
+              });
             } else {
               audioSynth.playCursorMove();
             }
@@ -4518,7 +4513,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 : mini.rotationY;
               propsRef.current.onMoveMini(mini.id, targetX, targetZ, nextRot);
               if (!mini.isPropOnly) {
-                audioSynth.playFootstep(mini.footprint, mini.scaleMultiplier);
+                audioSynth.playFootstep(mini.footprint, mini.scaleMultiplier, {
+                  position: { x: targetX, z: targetZ },
+                  surface: getFootSurface(targetX, targetZ),
+                  sourceId: mini.id,
+                });
               } else {
                 audioSynth.playCursorMove();
               }
@@ -4842,6 +4841,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       setSpacePanMode(false);
       cameraPanKeys.clear();
       gameMoveKeys.clear();
+      gameQuickTurnLeft = 0;
       isGameLooking = false;
       gameLookLastX = null;
       gameLookLastY = null;
@@ -5011,9 +5011,30 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const shouldCheckLod = lodCheckAccum >= 0.5;
       if (shouldCheckLod) lodCheckAccum = 0;
 
-      // Exploração livre estilo RPG: movimento contínuo relativo à câmera.
+      // Atravessou uma porta / teleportou: a câmera assume a direção de chegada
+      // (de costas para a porta) em vez de virar o personagem de volta.
+      if (isGameMode && gameCameraFollowId) {
+        const followed = propsRef.current.roomState?.miniatures?.[gameCameraFollowId];
+        if (followed) {
+          const jumped =
+            gameLastFollowPos !== null &&
+            Math.hypot(followed.x - gameLastFollowPos.x, followed.z - gameLastFollowPos.z) > 2.2;
+          if (jumped || (gameLastFollowPos !== null && (followed.sceneId || '') !== gameLastFollowPos.sceneId)) {
+            gameCameraYaw = followed.rotationY;
+            gameQuickTurnLeft = 0;
+            gameRotSendAccum = 0;
+          }
+          gameLastFollowPos = { x: followed.x, z: followed.z, sceneId: followed.sceneId || '' };
+        }
+      } else {
+        gameLastFollowPos = null;
+      }
+
+      // Movimentação estilo Resident Evil 5 ("tanque" com câmera no ombro):
+      // A/D e o mouse giram o personagem, W anda para onde ele olha, S recua
+      // devagar sem virar, Shift corre e Shift+S dá o giro rápido de 180°.
       // O envio é limitado a ~14 Hz; a interpolação visual mantém o movimento suave.
-      if (isGameMode && gameMoveKeys.size > 0) {
+      if (isGameMode && (gameMoveKeys.size > 0 || gameQuickTurnLeft > 0)) {
         const state = propsRef.current.roomState;
         const selectedId = propsRef.current.selectedMiniId;
         const selected = selectedId ? state?.miniatures?.[selectedId] : undefined;
@@ -5024,75 +5045,119 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 (mini) => !mini.isPropOnly && canUserControlMini(mini)
               );
         let moveForward = 0;
-        let moveRight = 0;
+        let turn = 0;
         if (gameMoveKeys.has('w') || gameMoveKeys.has('arrowup')) moveForward += 1;
         if (gameMoveKeys.has('s') || gameMoveKeys.has('arrowdown')) moveForward -= 1;
-        if (gameMoveKeys.has('d') || gameMoveKeys.has('arrowright')) moveRight += 1;
-        if (gameMoveKeys.has('a') || gameMoveKeys.has('arrowleft')) moveRight -= 1;
+        if (gameMoveKeys.has('d') || gameMoveKeys.has('arrowright')) turn -= 1;
+        if (gameMoveKeys.has('a') || gameMoveKeys.has('arrowleft')) turn += 1;
+        const sprinting = gameMoveKeys.has('shift');
 
-        if (state && actor && (moveForward !== 0 || moveRight !== 0)) {
-          gameMoveAccum += dt;
-          gameFootstepAccum += dt;
-          if (gameMoveAccum >= 0.07) {
-            const stepDt = Math.min(0.12, gameMoveAccum);
-            gameMoveAccum = 0;
-            camera.getWorldDirection(_gameForward);
-            _gameForward.y = 0;
-            if (_gameForward.lengthSq() < 0.0001) {
-              _gameForward.set(Math.sin(gameCameraYaw), 0, Math.cos(gameCameraYaw));
-            } else {
-              _gameForward.normalize();
-            }
-            _gameRight.crossVectors(_gameForward, THREE.Object3D.DEFAULT_UP).normalize();
-            _gameDirection
-              .set(0, 0, 0)
-              .addScaledVector(_gameForward, moveForward)
-              .addScaledVector(_gameRight, moveRight);
-            if (_gameDirection.lengthSq() > 0.0001) {
-              _gameDirection.normalize();
-              const sprinting = gameMoveKeys.has('shift');
-              const speed = sprinting ? 4.8 : 2.55;
-              const distance = speed * stepDt;
-              const rotationY = Math.atan2(_gameDirection.x, _gameDirection.z);
-              const rawX = actor.x + _gameDirection.x * distance;
-              const rawZ = actor.z + _gameDirection.z * distance;
-              let nextX = rawX;
-              let nextZ = rawZ;
+        if (gameQuickTurnLeft > 0) {
+          // Giro rápido: ~0,35 s, sem andar enquanto vira.
+          const step = Math.min(gameQuickTurnLeft, (Math.PI / 0.35) * dt);
+          gameCameraYaw += step;
+          gameQuickTurnLeft -= step;
+          if (gameQuickTurnLeft <= 0.0001) gameQuickTurnLeft = 0;
+          moveForward = 0;
+          turn = 0;
+        } else if (turn !== 0) {
+          // Correndo gira um pouco mais aberto, como no RE5.
+          gameCameraYaw += turn * (sprinting && moveForward > 0 ? 2.1 : 2.6) * dt;
+        }
 
-              // Desliza pela parede quando apenas um dos eixos está livre.
-              if (!canGameOccupy(state, actor, rawX, rawZ, rotationY)) {
-                const canX = canGameOccupy(state, actor, rawX, actor.z, rotationY);
-                const canZ = canGameOccupy(state, actor, actor.x, rawZ, rotationY);
-                if (canX) nextZ = actor.z;
-                else if (canZ) nextX = actor.x;
-                else {
-                  nextX = actor.x;
-                  nextZ = actor.z;
-                }
-              }
+        gameMoveAccum += dt;
+        gameRotSendAccum += dt;
+        if (moveForward !== 0) gameFootstepAccum += dt;
 
-              if (nextX !== actor.x || nextZ !== actor.z) {
-                propsRef.current.onMoveMini(
-                  actor.id,
-                  Number(nextX.toFixed(3)),
-                  Number(nextZ.toFixed(3)),
-                  rotationY
-                );
-                const footstepEvery = sprinting ? 0.24 : 0.39;
-                if (gameFootstepAccum >= footstepEvery) {
-                  gameFootstepAccum = 0;
-                  audioSynth.playFootstep(actor.footprint, actor.scaleMultiplier);
-                }
+        if (state && actor && gameMoveAccum >= 0.07) {
+          const stepDt = Math.min(0.12, gameMoveAccum);
+          gameMoveAccum = 0;
+          const rotationY = gameCameraYaw;
+          let nextX = actor.x;
+          let nextZ = actor.z;
+
+          if (moveForward !== 0) {
+            // Recuar é sempre andando e mais lento; correr só para frente.
+            const speed = moveForward > 0 ? (sprinting ? 4.6 : 2.35) : 1.35;
+            const distance = speed * stepDt * Math.sign(moveForward);
+            const dirX = Math.sin(rotationY);
+            const dirZ = Math.cos(rotationY);
+            const rawX = actor.x + dirX * distance;
+            const rawZ = actor.z + dirZ * distance;
+            nextX = rawX;
+            nextZ = rawZ;
+
+            // Se já está dentro de algo sólido (ex.: chegou em cima de uma
+            // porta), deixa sair andando em vez de travar no lugar.
+            const alreadyStuck = !canGameOccupy(state, actor, actor.x, actor.z, rotationY);
+            // Desliza pela parede quando apenas um dos eixos está livre.
+            if (!alreadyStuck && !canGameOccupy(state, actor, rawX, rawZ, rotationY)) {
+              const canX = canGameOccupy(state, actor, rawX, actor.z, rotationY);
+              const canZ = canGameOccupy(state, actor, actor.x, rawZ, rotationY);
+              if (canX) nextZ = actor.z;
+              else if (canZ) nextX = actor.x;
+              else {
+                nextX = actor.x;
+                nextZ = actor.z;
               }
             }
           }
-        } else {
-          gameMoveAccum = 0;
-          gameFootstepAccum = 0;
+
+          let rotDiff = rotationY - actor.rotationY;
+          while (rotDiff > Math.PI) rotDiff -= Math.PI * 2;
+          while (rotDiff < -Math.PI) rotDiff += Math.PI * 2;
+          const moved = nextX !== actor.x || nextZ !== actor.z;
+          const turned = Math.abs(rotDiff) > 0.03 && gameRotSendAccum >= 0.1;
+
+          if (moved || turned) {
+            gameRotSendAccum = 0;
+            if (moved) {
+              const drivenEntry = miniEntries.get(actor.id);
+              if (drivenEntry) {
+                drivenEntry.drivenSpeed = Math.hypot(nextX - actor.x, nextZ - actor.z) / stepDt;
+                drivenEntry.drivenUntil = performance.now() + 300;
+              }
+            }
+            propsRef.current.onMoveMini(
+              actor.id,
+              moved ? Number(nextX.toFixed(3)) : actor.x,
+              moved ? Number(nextZ.toFixed(3)) : actor.z,
+              rotationY
+            );
+            // Passos: gerados no loop de animação pela distância percorrida
+            // (de todos os personagens, cada um na sua posição).
+          }
         }
+        if (moveForward === 0) gameFootstepAccum = 0;
       } else {
         gameMoveAccum = 0;
         gameFootstepAccum = 0;
+        // Mouse parado e teclas soltas: ainda envia a última rotação feita pelo
+        // mouse, para o corpo acompanhar a câmera (RE5).
+        if (isGameMode && gameCameraFollowId) {
+          const state = propsRef.current.roomState;
+          const actor = state?.miniatures?.[gameCameraFollowId];
+          gameRotSendAccum += dt;
+          if (actor && !actor.isPropOnly && canUserControlMini(actor) && gameRotSendAccum >= 0.12) {
+            let rotDiff = gameCameraYaw - actor.rotationY;
+            while (rotDiff > Math.PI) rotDiff -= Math.PI * 2;
+            while (rotDiff < -Math.PI) rotDiff += Math.PI * 2;
+            const followEntry = miniEntries.get(actor.id);
+            const walkingByOrder =
+              followEntry &&
+              Math.hypot(
+                followEntry.targetX - followEntry.group.position.x,
+                followEntry.targetZ - followEntry.group.position.z
+              ) > 0.05;
+            if (walkingByOrder) {
+              // Andando por clique: a câmera volta suave para trás do personagem.
+              gameCameraYaw -= rotDiff * (1 - Math.exp(-6 * dt));
+            } else if (Math.abs(rotDiff) > 0.03) {
+              gameRotSendAccum = 0;
+              propsRef.current.onMoveMini(actor.id, actor.x, actor.z, gameCameraYaw);
+            }
+          }
+        }
         if (propsRef.current.toolMode !== 'game') {
           gameMoveKeys.clear();
           if (isGameLooking) {
@@ -5221,10 +5286,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           // Spring Arm (Colisão de Câmera em 3ª Pessoa igual jogos AAA):
           // otimizado para máquinas mais fracas: roda a ~20Hz e testa apenas objetos num raio de 7 casas
           _shoulderPivot.set(pos.x, pos.y + 1.35, pos.z);
+          // Modo Game: câmera colada sobre o ombro direito (RE5).
+          const armBack = isGameCamera ? 2.6 : 3.1;
+          const armSide = isGameCamera ? 0.8 : 0.65;
+          const armUp = isGameCamera ? 2.0 : 2.35;
           _shoulderDesired.set(
-            pos.x - sinY * 3.1 - cosY * 0.65,
-            pos.y + 2.35,
-            pos.z - cosY * 3.1 + sinY * 0.65
+            pos.x - sinY * armBack - cosY * armSide,
+            pos.y + armUp,
+            pos.z - cosY * armBack + sinY * armSide
           );
           _shoulderRayDir.subVectors(_shoulderDesired, _shoulderPivot);
           const fullDist = _shoulderRayDir.length();
@@ -5391,6 +5460,31 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
       }
 
+      // Ouvidos do jogador (áudio 3D): no modo Game ficam na cabeça do
+      // personagem seguido, virados para onde a câmera olha; no Tabuleiro,
+      // sobre o ponto que a câmera olha, mais alto quanto mais afastado o zoom
+      // (de longe, tudo fica mais baixinho).
+      {
+        camera.getWorldDirection(_listenerForward);
+        const followEntryForEars =
+          isGameMode && gameCameraFollowId ? miniEntries.get(gameCameraFollowId) : undefined;
+        if (isFirstPersonActive) {
+          audioSynth.setListener(camera.position.x, camera.position.y, camera.position.z, _listenerForward.x, _listenerForward.z);
+        } else if (followEntryForEars) {
+          const p = followEntryForEars.group.position;
+          audioSynth.setListener(p.x, p.y + 1.6, p.z, _listenerForward.x, _listenerForward.z);
+        } else {
+          const zoomLift = Math.min(10, camera.position.distanceTo(controls.target) * 0.35);
+          audioSynth.setListener(
+            controls.target.x,
+            controls.target.y + 1.6 + zoomLift,
+            controls.target.z,
+            _listenerForward.x,
+            _listenerForward.z
+          );
+        }
+      }
+
       // Frustum + Distance Culling: não renderiza nem anima objetos fora da visão ou muito distantes
       camera.updateMatrixWorld();
       _cullProjScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -5548,7 +5642,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const dist = Math.hypot(dx, dz);
         if (dist > 0.015) anyMiniMoved = true;
 
-        if (entry.isCharacter && entry.moveSpeed && dist > 0.0005 && dist < 2.6) {
+        // Modo Tabuleiro: personagens se movem como peças de jogo (desliza com
+        // um pulinho de casa em casa, sem animação de caminhada). A caminhada
+        // contínua fica para o modo Game.
+        const movesLikePiece = entry.isCharacter && !isGameMode;
+        const prevPosX = entry.group.position.x;
+        const prevPosZ = entry.group.position.z;
+        if (entry.isCharacter && !movesLikePiece && entry.moveSpeed && dist > 0.0005 && dist < 2.6) {
           // Velocidade constante (sem acelerar/frear a cada casa): passos
           // consecutivos viram uma caminhada continua, sem escorregar.
           const v = entry.moveSpeed * (1 + 0.5 * Math.max(0, dist - 1));
@@ -5556,9 +5656,36 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           entry.group.position.x += (dx / dist) * stepLen;
           entry.group.position.z += (dz / dist) * stepLen;
         } else {
-          const factor = entry.isCharacter ? charMoveFactor : propMoveFactor;
+          const factor = entry.isCharacter && !movesLikePiece ? charMoveFactor : propMoveFactor;
           entry.group.position.x += dx * factor;
           entry.group.position.z += dz * factor;
+        }
+
+        // Passos com som 3D: cada personagem andando (jogador, NPC, monstro)
+        // pisa na sua posição e no seu chão; de longe soa baixinho e abafado.
+        if (entry.isCharacter && !movesLikePiece && entry.pose !== 'lying') {
+          const traveled = Math.hypot(entry.group.position.x - prevPosX, entry.group.position.z - prevPosZ);
+          const md = roomMinisMap?.[miniId];
+          const sizeK = Math.max(0.6, Math.min(3, (md?.footprint || 1) * (md?.scaleMultiplier || 1)));
+          const speedNow = dt > 0 ? traveled / dt : 0;
+          const running = speedNow > 3.3;
+          const stride = (running ? 1.15 : 0.78) * Math.sqrt(sizeK);
+          if (traveled > 0.0004 && traveled < 0.6) {
+            entry.stepDistAccum = (entry.stepDistAccum ?? stride * 0.6) + traveled;
+            if (entry.stepDistAccum >= stride) {
+              entry.stepDistAccum = 0;
+              const p = entry.group.position;
+              audioSynth.playFootstep(md?.footprint || 1, md?.scaleMultiplier || 1, {
+                position: { x: p.x, y: p.y + 0.05, z: p.z },
+                surface: getFootSurface(p.x, p.z),
+                running,
+                sourceId: miniId,
+              });
+            }
+          } else if (traveled <= 0.0004) {
+            // Parado: o primeiro passo ao voltar a andar sai logo.
+            entry.stepDistAccum = stride * 0.6;
+          }
         }
 
         let isVisible = true;
@@ -5604,15 +5731,24 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             dt
           );
         } else {
+          let pieceArc = 0;
+          if (movesLikePiece) {
+            if (entry.hopProgress < 1) {
+              entry.hopProgress = Math.min(1, entry.hopProgress + dt * 3.4);
+            }
+            pieceArc = Math.sin(entry.hopProgress * Math.PI) * 0.34 * Math.min(1, dist + 0.3);
+          }
           // Keep character feet grounded smoothly while walking across elevations
           entry.group.position.y = THREE.MathUtils.damp(
             entry.group.position.y,
-            entry.targetY,
+            entry.targetY + pieceArc,
             14,
             dt
           );
 
-          if (dist > 0.045) {
+          if (movesLikePiece) {
+            entry.walkHoldTimer = 0;
+          } else if (dist > 0.045) {
             entry.walkHoldTimer = Math.max(entry.walkHoldTimer, 0.2);
           } else if (entry.walkHoldTimer > 0) {
             entry.walkHoldTimer = Math.max(0, entry.walkHoldTimer - dt);
@@ -5620,7 +5756,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
           if (isVisible) {
             const isLying = entry.pose === 'lying';
-            const isWalking = !isLying && (dist > 0.035 || entry.walkHoldTimer > 0);
+            const isWalking =
+              !isLying && !movesLikePiece && (dist > 0.035 || entry.walkHoldTimer > 0);
             // Base e sombra pertencem à miniatura em pé; na cama pareciam
             // uma peça solta no colchão.
             for (const child of entry.group.children) {
@@ -5671,7 +5808,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               }
               entry.lastPosX = entry.group.position.x;
               entry.lastPosZ = entry.group.position.z;
-              const sp = entry.speedSmooth ?? 0;
+              // Peça do tabuleiro não corre nem anda: só desliza/pula.
+              const sp = movesLikePiece ? 0 : entry.speedSmooth ?? 0;
               entry.running = entry.running ? sp > 2.9 : sp > 3.5;
 
               const dead = Boolean(miniNow && typeof miniNow.hp === 'number' && miniNow.hp <= 0);

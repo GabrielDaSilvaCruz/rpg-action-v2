@@ -39,11 +39,18 @@ async def tts(request: web.Request) -> web.Response:
     key = hashlib.sha1(f"{voice}|{rate}|{pitch}|{text}".encode()).hexdigest()
     audio = CACHE.get(key)
     if audio is None:
-        try:
-            async with LIMIT:
-                audio = await asyncio.wait_for(synth(text, voice, rate, pitch), timeout=20)
-        except Exception as exc:  # noqa: BLE001
-            print(f"[tts] falhou ({voice}): {exc!r}")
+        audio = None
+        # O serviço da Microsoft as vezes fecha a conexão sem audio: tenta de novo.
+        for attempt in range(2):
+            try:
+                async with LIMIT:
+                    audio = await asyncio.wait_for(synth(text, voice, rate, pitch), timeout=20)
+                if audio:
+                    break
+            except Exception as exc:  # noqa: BLE001
+                print(f"[tts] falhou ({voice}, tentativa {attempt + 1}): {exc!r}")
+                await asyncio.sleep(0.4)
+        if audio is None:
             return web.json_response({"error": "falha na sintese"}, status=502)
         if not audio:
             return web.json_response({"error": "sem audio"}, status=502)

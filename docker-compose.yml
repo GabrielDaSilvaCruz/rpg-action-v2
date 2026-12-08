@@ -69,11 +69,11 @@ services:
       NPC_AI_MODE: "${NPC_AI_MODE:-hybrid}"
       OLLAMA_ENABLED: "${OLLAMA_ENABLED:-true}"
       OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://host.docker.internal:11435/v1}"
-      OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen2.5-coder:1.5b}"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen2.5:1.5b}"
       # 0 = roda 100% na CPU (0% VRAM/GPU) para nunca travar o WebGL 3D do jogo
-      OLLAMA_NUM_GPU: "${OLLAMA_NUM_GPU:-0}"
-      OLLAMA_NUM_CTX: "${OLLAMA_NUM_CTX:-1024}"
-      OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-90s}"
+      OLLAMA_NUM_GPU: "${OLLAMA_NUM_GPU:-99}"
+      OLLAMA_NUM_CTX: "${OLLAMA_NUM_CTX:-3072}"
+      OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-15m}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
