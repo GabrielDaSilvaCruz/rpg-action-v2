@@ -62,7 +62,7 @@ import {
   miniCoversCell,
 } from '../utils/collision';
 import { shouldUseHumanoidRig } from '../utils/humanoidRig';
-import { getEffectiveCatalogItem } from '../utils/assetCatalog';
+import { resolveCatalogItemForMini } from '../utils/assetCatalog';
 
 export type CameraPreset = 'iso' | 'top' | 'dramatic';
 export type FollowCameraMode = 'none' | 'shoulder' | 'first-person';
@@ -2406,23 +2406,32 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         loadedLevel = 'high';
       }
 
-      const catOverride = mini.assetId?.startsWith('cat:')
-        ? getEffectiveCatalogItem(mini.assetId.slice(4))
-        : undefined;
+      const catOverride = resolveCatalogItemForMini(mini.assetId, mini.remoteUrl);
+      const isNativeNormalized = Boolean(catOverride?.nativeNormalized);
+      const effectiveRigConfig = isNativeNormalized
+        ? null
+        : mini.rigConfig ?? catOverride?.rigConfig ?? null;
+      const effectiveAutoRig = isNativeNormalized
+        ? true
+        : typeof mini.autoRig === 'boolean'
+          ? mini.autoRig
+          : typeof catOverride?.autoRig === 'boolean'
+            ? catOverride.autoRig
+            : shouldUseHumanoidRig(mini);
       const { normalizedRoot } = normalizeAndDimensionModel(rawObj, {
         footprint: mini.footprint,
         scaleMultiplier: mini.scaleMultiplier,
-        fixZUp: mini.fixZUp,
-        modelRotX: mini.modelRotX || catOverride?.modelRotX || 0,
-        modelRotY: mini.modelRotY || catOverride?.modelRotY || 0,
-        modelRotZ: mini.modelRotZ || catOverride?.modelRotZ || 0,
+        fixZUp: isNativeNormalized ? false : mini.fixZUp,
+        modelRotX: isNativeNormalized ? 0 : mini.modelRotX || catOverride?.modelRotX || 0,
+        modelRotY: isNativeNormalized ? 0 : mini.modelRotY || catOverride?.modelRotY || 0,
+        modelRotZ: isNativeNormalized ? 0 : mini.modelRotZ || catOverride?.modelRotZ || 0,
         showBase: mini.showBase,
         finish: mini.finish,
         color: mini.color,
         isPropOnly: mini.isPropOnly,
         enableWalkAnimation: !mini.isPropOnly,
-        autoRig: shouldUseHumanoidRig(mini),
-        rigConfig: mini.rigConfig ?? catOverride?.rigConfig ?? null,
+        autoRig: effectiveAutoRig,
+        rigConfig: effectiveRigConfig,
         resinBump: textures.resinBump,
         stoneMap: textures.chessStoneMap,
         stoneBump: textures.chessStoneBump,

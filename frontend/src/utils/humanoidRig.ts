@@ -6,10 +6,23 @@ const NON_HUMANOID_CATALOG_MODELS = [
   '/characters/monsters/gorethrax_cerberus.glb',
   '/characters/monsters/mimic_chest_monster.glb',
   '/characters/monsters/scourger_beast.glb',
+  '/characters/monsters/werewolf_awil.glb',
+  'cat:dragon01',
+  'cat:skeleton-dragon',
+  'cat:elemental-spider',
+  'cat:gorethrax-cerberus',
+  'cat:mimic-chest-monster',
+  'cat:scourger-beast',
+  'cat:werewolf-awil',
 ];
 
 const HUMANOID_DESCRIPTION_RE =
   /humano|human|humanoid|an[aã]o|dwarf|elf|goblin|orc|esqueleto|skeleton|vampir|lich|bruxa|witch|mago|mage|monge|monk|guerreiro|warrior|cavaleiro|knight|assassin|ladino|rogue|minotaur|lobisomem|werewolf|cultist|priest|paladin|guarda|guard/i;
+
+export function isNonHumanoidModelSource(assetId?: string, remoteUrl?: string): boolean {
+  const source = `${assetId || ''} ${remoteUrl || ''}`.toLowerCase();
+  return NON_HUMANOID_CATALOG_MODELS.some((path) => source.includes(path));
+}
 
 /**
  * Reconhece os modelos bípedes do catálogo que podem usar o rig humanoide.
@@ -18,7 +31,7 @@ const HUMANOID_DESCRIPTION_RE =
 export function isHumanoidModelSource(assetId?: string, remoteUrl?: string): boolean {
   const source = `${assetId || ''} ${remoteUrl || ''}`.toLowerCase();
   if (!source.includes('/characters/')) return false;
-  return !NON_HUMANOID_CATALOG_MODELS.some((path) => source.includes(path));
+  return !isNonHumanoidModelSource(assetId, remoteUrl);
 }
 
 /**
@@ -29,6 +42,7 @@ export function shouldUseHumanoidRig(mini: MiniatureData): boolean {
   if (mini.isPropOnly || mini.format === 'image') return false;
   if (mini.rigConfig?.enabled) return true;
   if (typeof mini.autoRig === 'boolean') return mini.autoRig;
+  if (isNonHumanoidModelSource(mini.assetId, mini.remoteUrl)) return false;
   if (mini.format === 'builtin') return true;
   if (isHumanoidModelSource(mini.assetId, mini.remoteUrl)) return true;
 

@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ==============================================================================
+# Batch UniRig (VAST AI / SIGGRAPH) via Google Colab CLI (GPU T4 / L4 / A100)
+#
+# Uso:
+#   ./tools/run_unirig_colab.sh fallen_paladin.glb        # testa 1 modelo
+#   ./tools/run_unirig_colab.sh --all                     # processa todos os 52!
+#
+# Variaveis opcionais:
+#   COLAB_SESSION=unirig-batch   (nome da sessao Colab CLI)
+#   COLAB_GPU=A100               (T4 | L4 | A100 — padrao: T4)
+#   UNIRIG_TARGET_FACES=40000    (faces alvo apos decimate)
+# ==============================================================================
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+CHARS_DIR="$(cd "$REPO_DIR/../rpg-objetos-3d/characters" && pwd)"
+BACKUP_DIR="$(cd "$REPO_DIR/../rpg-objetos-3d" && pwd)/characters_backup_original"
+TMP_DIR="/tmp/unirig_batch_local"
+SESSION="${COLAB_SESSION:-unirig-batch}"
+GPU="${COLAB_GPU:-T4}"
+
+# Usa python3.12 do pipx venv do google-colab-cli se disponivel
+COLAB_PY="/usr/bin/python3.12"
+COLAB_BIN="$HOME/.local/bin/colab"
+COLAB_SITE="$HOME/.local/share/pipx/venvs/google-colab-cli/lib/python3.12/site-packages"
+
+run_colab() {
+  if [[ -x "$COLAB_PY" && -d "$COLAB_SITE" ]]; then
+    PYTHONPATH="$COLAB_SITE" "$COLAB_PY" "$COLAB_BIN" "$@"
+  else
+    colab "$@"
+  fi
+}
+
+if [[ $# -lt 1 ]]; then
+  echo "Uso: $0 <nome_ou_caminho.glb ...> | --all"
+  exit 1
+fi
+
+mkdir -p "$TMP_DIR"
+IN_ZIP="$TMP_DIR/characters_in.zip"
+OUT_ZIP="$TMP_DIR/characters_rigged.zip"
+rm -f "$IN_ZIP" "$OUT_ZIP"
+
+# 1. Backup de seguranca (apenas uma vez, nunca sobrescreve os originais!)
+if [[ ! -d "$BACKUP_DIR" ]]; then
+  echo "💾 Criando backup dos personagens originais em $BACKUP_DIR..."
+  cp -a "$CHARS_DIR" "$BACKUP_DIR"
+else
+  echo "💾 Backup original preservado em $BACKUP_DIR"
+fi
+
+# 2. Empacota os .glb selecionados preservando subpastas relativas
+echo "📦 Empacotando modelos para envio..."
+python3 - "$CHARS_DIR" "$IN_ZIP" "$@" <<'PY'
+import os, sys, zipfile
+
+chars_dir = sys.argv[1]
+out_zip = sys.argv[2]
+args = sys.argv[3:]
+skip_native = {
+    "skeleton_dragon.glb",
+    "minotaur_berserker.glb",
+    "scourger_beast.glb",
+    "cursed_skeleton_knight.glb",
+}
+
+all_glbs = []
+for root, _, fnames in os.walk(chars_dir):
+    for fn in sorted(fnames):
+        if fn.lower().endswith(".glb") and not fn.startswith("."):
+            all_glbs.append(os.path.join(root, fn))
+
+if "--all" in args:
+    selected = [p for p in all_glbs if os.path.basename(p) not in skip_native]
+else:
+    selected = []
+    for a in args:
+        matches = [p for p in all_glbs if a in os.path.relpath(p, chars_dir)]
+        selected.extend(matches)
+    selected = sorted(set(selected))
+
+if not selected:
+    print("Nenhum arquivo .glb correspondente encontrado!", file=sys.stderr)
+    sys.exit(1)
+
+with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+    for p in selected:
+        rel = os.path.relpath(p, chars_dir)
+        zf.write(p, rel)
+print(f"✅ {len(selected)} modelo(s) empacotados ({os.path.getsize(out_zip)/1e6:.2f} MB)")
+PY
+
+# 3. Cria ou reutiliza sessao GPU no Colab
+if ! run_colab sessions 2>&1 | grep -q "\[$SESSION\]"; then
+  echo "🚀 Criando sessao Colab '$SESSION' com GPU $GPU..."
+  if ! run_colab new -s "$SESSION" --gpu "$GPU"; then
+    if [[ "$GPU" != "T4" ]]; then
+      echo "⚠️  GPU $GPU indisponivel; tentando T4..."
+      GPU="T4"
+      run_colab new -s "$SESSION" --gpu T4
+    else
+      exit 1
+    fi
+  fi
+else
+  echo "♻️  Reutilizando sessao Colab '$SESSION'..."
+fi
+
+# 4. Envia ZIP + script worker
+echo "⬆️  Enviando lote para o Colab..."
+run_colab upload -s "$SESSION" "$IN_ZIP" /content/characters_in.zip
+
+# 5. Executa o pipeline UniRig na GPU do Colab (sem timeout)
+echo "🦴 Executando Decimate + UniRig na GPU do Colab ($GPU)..."
+run_colab exec -s "$SESSION" --timeout 0 \
+  --env "UNIRIG_TARGET_FACES=${UNIRIG_TARGET_FACES:-40000}" \
+  --env "UNIRIG_MAX_TEX=${UNIRIG_MAX_TEX:-1024}" \
+  -f "$SCRIPT_DIR/unirig_remote_worker.py"
+
+# 6. Baixa os .glb riggados e aplica na pasta do catalogo
+echo "⬇️  Baixando modelos riggados..."
+run_colab download -s "$SESSION" /content/characters_rigged.zip "$OUT_ZIP"
+
+echo "📂 Aplicando modelos otimizados e riggados em $CHARS_DIR..."
+python3 - "$OUT_ZIP" "$CHARS_DIR" <<'PY'
+import os, sys, zipfile
+
+zip_path, dst_dir = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(zip_path, "r") as zf:
+    members = [m for m in zf.namelist() if m.lower().endswith(".glb")]
+    for m in members:
+        target = os.path.normpath(os.path.join(dst_dir, m))
+        if not target.startswith(os.path.normpath(dst_dir) + os.sep):
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with zf.open(m) as src, open(target, "wb") as out:
+            out.write(src.read())
+        print(f"  ✅ Atualizado: {m} ({os.path.getsize(target)/1e6:.2f} MB)")
+print(f"\n🎉 {len(members)} personagem(ns) atualizados! De F5 no jogo para testar.")
+PY

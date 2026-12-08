@@ -3,6 +3,12 @@ import { AiService } from '../../ai/ai.service';
 import { isHurt, profileOf, socialProfileOf, SpeechSituation } from './npc-personality';
 import type { MiniatureData, RoomScene } from './npc-ai.types';
 import { limitNpcSpeech, NPC_SPEECH_MAX_CHARACTERS } from './npc-speech-policy';
+import {
+  classifyActionIntentNlp,
+  compactMemoryNlp,
+  generateNpcReplyNlp,
+  planAutonomousThinkNlp,
+} from './npc-nlp';
 
 /**
  * Falas dos NPCs geradas pela IA generativa, usando o provedor de IA (chave)
@@ -262,8 +268,15 @@ export class NpcDialogueService {
 
   constructor(private readonly ai: AiService) {}
 
-  /** A conta tem chave de IA? (cache curto para nao consultar o banco a cada fala) */
+  private getNpcAiMode(): 'nlp' | 'hybrid' | 'llm' {
+    const raw = (process.env.NPC_AI_MODE || 'hybrid').trim().toLowerCase();
+    if (raw === 'nlp' || raw === 'llm') return raw;
+    return 'hybrid';
+  }
+
+  /** A conta tem chave de IA ou modo NLP ativo? */
   async canGenerate(userId: string): Promise<boolean> {
+    if (this.getNpcAiMode() !== 'llm') return true;
     const cached = this.providerCache.get(userId);
     if (cached && Date.now() - cached.at < PROVIDER_CACHE_MS) return cached.has;
     let has = false;
@@ -276,8 +289,10 @@ export class NpcDialogueService {
     return has;
   }
 
-  /** Entende a intenção de uma frase livre sem exigir uma palavra-chave. */
+  /** Entende a intenção de uma frase livre (NLP local instantaneo em hybrid/nlp, zero GPU). */
   async detectActionIntent(userId: string, text: string): Promise<NpcActionIntent | undefined> {
+    const nlpIntent = classifyActionIntentNlp(text);
+    if (nlpIntent || this.getNpcAiMode() !== 'llm') return nlpIntent;
     if (!(await this.canGenerate(userId))) return undefined;
     const system = `Classifique a intenção de uma fala dirigida a um NPC de RPG.
 Responda somente com UMA destas opções: follow, stop-follow, recruit, dismiss, expel, rest, talk-to, order-search, order-arrest, order-attack, order-escort, order-guard, order-release, order-return, none.
@@ -373,10 +388,21 @@ Não marque ação se for só uma pergunta, hipótese, história ou se a pessoa 
       mem.recent = mem.recent.slice(-MEMORY_HARD_MAX);
     }
     if (mem.recent.length < MEMORY_COMPACT_AT || mem.summarizing) return;
+    const batch = mem.recent.slice(0, MEMORY_COMPACT_BATCH);
+    if (this.getNpcAiMode() !== 'llm') {
+      mem.summary = compactMemoryNlp(
+        mem.summary,
+        batch.map((l) => this.formatLine(l, miniId)),
+        MEMORY_SUMMARY_MAX_CHARS
+      );
+      mem.summaryAt = Date.now();
+      const resumed = new Set(batch);
+      mem.recent = mem.recent.filter((l) => !resumed.has(l));
+      return;
+    }
     const userId = this.roomSponsor.get(roomId);
     if (!userId || this.summarizingRooms.has(roomId)) return;
 
-    const batch = mem.recent.slice(0, MEMORY_COMPACT_BATCH);
     mem.summarizing = true;
     this.summarizingRooms.add(roomId);
     const prompt = [
@@ -413,6 +439,9 @@ Não marque ação se for só uma pergunta, hipótese, história ou se a pessoa 
    * ele vê, lembra e sente. Devolve null se a IA não respondeu.
    */
   async think(req: ThinkRequest): Promise<ThinkResult | null> {
+    if (this.getNpcAiMode() !== 'llm') {
+      return planAutonomousThinkNlp(req);
+    }
     if (!(await this.canGenerate(req.userId))) return null;
     this.roomSponsor.set(req.roomId, req.userId);
     const mem = this.memoryOf(req.roomId, req.speaker.id);
@@ -466,24 +495,35 @@ Não marque ação se for só uma pergunta, hipótese, história ou se a pessoa 
     }
   }
 
-  /** Gera a fala; devolve null se nao deu (sem chave, erro, tempo esgotado). */
+  /** Gera a fala; em modo hybrid/nlp evita travar a GPU e usa NLP instantaneo ou LLM leve na CPU. */
   async generate(req: DialogueRequest): Promise<string | null> {
-    if (!(await this.canGenerate(req.userId))) return null;
+    const mode = this.getNpcAiMode();
+    if (mode === 'nlp') {
+      return generateNpcReplyNlp(req);
+    }
+    // Em modo hybrid, falas de saudacao/ambiente/ouviu-por-perto respondem instantaneamente em NLP (0ms, 0% GPU).
+    // Apenas conversa direta do jogador com o NPC chama o LLM leve (CPU).
+    if (mode === 'hybrid' && req.situation !== 'playerTalk') {
+      return generateNpcReplyNlp(req);
+    }
+    if (!(await this.canGenerate(req.userId))) {
+      return mode === 'hybrid' ? generateNpcReplyNlp(req) : null;
+    }
     this.roomSponsor.set(req.roomId, req.userId);
     const prompt = this.buildPrompt(req);
     try {
       const raw = await this.ai.quickLine(req.userId, SYSTEM_PROMPT, prompt, {
-        maxTokens: 120,
-        timeoutMs: req.timeoutMs ?? 15000,
+        maxTokens: mode === 'hybrid' ? 90 : 120,
+        timeoutMs: req.timeoutMs ?? 12000,
       });
       const line = raw ? this.cleanLine(raw, req.speaker.name) : '';
-      if (!line) return null;
+      if (!line) return mode === 'hybrid' ? generateNpcReplyNlp(req) : null;
       return line;
     } catch (err) {
       // Nunca registra chave nem prompt: so o motivo.
       const message = err instanceof Error ? err.message : String(err);
-      console.warn(`[IA NPC] fala de ${req.speaker.name} sem IA generativa: ${message.slice(0, 160)}`);
-      return null;
+      console.warn(`[IA NPC] fala de ${req.speaker.name} em reserva NLP: ${message.slice(0, 160)}`);
+      return mode === 'hybrid' ? generateNpcReplyNlp(req) : null;
     }
   }
 

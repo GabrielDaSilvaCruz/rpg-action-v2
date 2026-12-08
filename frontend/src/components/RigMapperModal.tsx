@@ -40,6 +40,7 @@ import {
   MiniAnimationControl,
   normalizeAndDimensionModel,
 } from '../engine/modelNormalizer';
+import { resolveCatalogItemForMini } from '../utils/assetCatalog';
 import { createBuiltinMiniature } from '../engine/proceduralModels';
 import { shouldUseHumanoidRig } from '../utils/humanoidRig';
 
@@ -255,7 +256,10 @@ export const RigMapperModal: React.FC<RigMapperModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [hasNativeSkeleton, setHasNativeSkeleton] = useState(false);
 
-  const [rigConfig, setRigConfig] = useState<RigConfig | null>(mini.rigConfig ?? null);
+  const catalogDefault = resolveCatalogItemForMini(mini.assetId, mini.remoteUrl);
+  const [rigConfig, setRigConfig] = useState<RigConfig | null>(
+    mini.rigConfig ?? catalogDefault?.rigConfig ?? null
+  );
   const [selectedJoint, setSelectedJoint] = useState<AnyMarkerKey>('groin');
   const [mirrorSymmetry, setMirrorSymmetry] = useState(false);
   const [xrayMesh, setXrayMesh] = useState(true);
@@ -269,13 +273,13 @@ export const RigMapperModal: React.FC<RigMapperModalProps> = ({
   markerScaleRef.current = markerScale;
   const [modelSettings, setModelSettings] = useState<RigModelSettings>(() => ({
     scaleMultiplier:
-      mini.rigConfig?.enabled && Number.isFinite(mini.scaleMultiplier) && mini.scaleMultiplier > 0
+      Number.isFinite(mini.scaleMultiplier) && mini.scaleMultiplier > 0
         ? mini.scaleMultiplier
-        : 1,
+        : catalogDefault?.scaleMultiplier || 1,
     fixZUp: Boolean(mini.fixZUp),
-    modelRotX: normalizeDegrees(mini.modelRotX || 0),
-    modelRotY: normalizeDegrees(mini.modelRotY || 0),
-    modelRotZ: normalizeDegrees(mini.modelRotZ || 0),
+    modelRotX: normalizeDegrees(mini.modelRotX || catalogDefault?.modelRotX || 0),
+    modelRotY: normalizeDegrees(mini.modelRotY || catalogDefault?.modelRotY || 0),
+    modelRotZ: normalizeDegrees(mini.modelRotZ || catalogDefault?.modelRotZ || 0),
   }));
   const [renderSettings, setRenderSettings] = useState<RigModelSettings>(modelSettings);
   const modelSettingsRef = useRef(modelSettings);

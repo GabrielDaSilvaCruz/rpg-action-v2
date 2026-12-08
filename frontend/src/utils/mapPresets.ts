@@ -68,6 +68,8 @@ function fromCatalog(
     collision: overrides.collision ?? item.collision,
     collisionWidth: overrides.collisionWidth ?? item.collisionWidth,
     collisionDepth: overrides.collisionDepth ?? item.collisionDepth,
+    autoRig: overrides.autoRig ?? item.autoRig,
+    rigConfig: overrides.rigConfig ?? item.rigConfig ?? undefined,
     sheet: isPropOnly
       ? undefined
       : overrides.sheet ?? createDefaultSheet(isMonster, `${catalogId} ${overrides.name || item.name}`),

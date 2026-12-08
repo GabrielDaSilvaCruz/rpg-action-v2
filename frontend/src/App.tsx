@@ -3447,6 +3447,8 @@ export default function App() {
               collision: asset.collision,
               collisionWidth: asset.collisionWidth,
               collisionDepth: asset.collisionDepth,
+              autoRig: asset.autoRig,
+              rigConfig: asset.rigConfig ?? undefined,
               sceneId: targetSceneId,
             });
             continue;

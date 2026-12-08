@@ -6,6 +6,7 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { clone as cloneSkinnedObject } from 'three/addons/utils/SkeletonUtils.js';
 import { createAutoRig, detectHumanoidForwardYaw } from './autoRig';
+import { createNativeSkeletonAnimator } from './nativeSkeletonAnimator';
 import {
   FootprintSize,
   MiniFinish,
@@ -905,10 +906,25 @@ export function normalizeAndDimensionModel(
     inner.rotation.z = rotZRad;
   }
 
-  // Modelo estatico (sem clipes) ou rig mapeado manualmente pelo usuario:
-  // aplica o esqueleto humanoide de 18 ossos.
+  // 1. Se o GLB ja tem esqueleto nativo + pesos de skinning (UniRig, AccuRIG, Mixamo, UE5)
+  // mas nao trouxe clipes de animacao, anima diretamente os ossos nativos sem sobrescrever os pesos!
+  if (!animControl && !options.isPropOnly && options.enableWalkAnimation !== false) {
+    try {
+      const invRot = new THREE.Quaternion()
+        .setFromEuler(new THREE.Euler(rotXRad, rotYRad, rotZRad, 'XYZ'))
+        .invert();
+      const up = new THREE.Vector3(0, 1, 0).applyQuaternion(invRot);
+      const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(invRot);
+      const nativeRigged = createNativeSkeletonAnimator(inner, up, forward);
+      if (nativeRigged) animControl = nativeRigged;
+    } catch (err) {
+      console.warn('[NativeSkeleton] falhou ao animar esqueleto nativo:', err);
+    }
+  }
+
+  // 2. Modelo estatico (sem esqueleto nativo nem clipes): aplica o auto-rig humanoide de 24 ossos.
   if (
-    (hasManualRig || !animControl) &&
+    !animControl &&
     wantRig &&
     !options.isPropOnly &&
     options.enableWalkAnimation !== false

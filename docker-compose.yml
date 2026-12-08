@@ -65,9 +65,15 @@ services:
       ALLOWED_ORIGINS: "http://localhost:3000"
       JWT_EXPIRES_IN: "7d"
       STORAGE_DRIVER: local
+      # Modo de IA dos NPCs: hybrid (NLP local 0% GPU + LLM leve na CPU so ao conversar) | nlp (100% NLP, zero LLM) | llm (completo)
+      NPC_AI_MODE: "${NPC_AI_MODE:-hybrid}"
       OLLAMA_ENABLED: "${OLLAMA_ENABLED:-true}"
       OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://host.docker.internal:11435/v1}"
-      OLLAMA_MODEL: "${OLLAMA_MODEL:-llama3.2:3b}"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen2.5-coder:1.5b}"
+      # 0 = roda 100% na CPU (0% VRAM/GPU) para nunca travar o WebGL 3D do jogo
+      OLLAMA_NUM_GPU: "${OLLAMA_NUM_GPU:-0}"
+      OLLAMA_NUM_CTX: "${OLLAMA_NUM_CTX:-1024}"
+      OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-90s}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

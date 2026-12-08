@@ -1185,6 +1185,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       collision: item.collision,
       collisionWidth: item.collisionWidth,
       collisionDepth: item.collisionDepth,
+      autoRig: item.autoRig,
+      rigConfig: item.rigConfig ?? undefined,
       sheet: defaultSheet,
     };
     onCreateMini(newMini);
@@ -1216,6 +1218,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       collision: item.collision,
       collisionWidth: item.collisionWidth,
       collisionDepth: item.collisionDepth,
+      autoRig: item.autoRig,
+      rigConfig: item.rigConfig ?? null,
     });
     setGmTab('scale');
   };
@@ -1225,9 +1229,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       MONSTER_SHEET_TEMPLATES.find((t) => t.id === newMonsterTplId) ||
       MONSTER_SHEET_TEMPLATES[0];
     const catItem =
-      CATALOG_BY_ID[newMonsterAssetId] ||
-      (tpl.catalogAssetId && CATALOG_BY_ID[tpl.catalogAssetId]) ||
-      CATALOG_BY_ID['goblin-shaman'] ||
+      getEffectiveCatalogItem(newMonsterAssetId) ||
+      (tpl.catalogAssetId && getEffectiveCatalogItem(tpl.catalogAssetId)) ||
+      getEffectiveCatalogItem('goblin-shaman') ||
       CURATED_3D_CATALOG.find((c) => c.category === 'monster')!;
 
     const offset = catItem.footprint % 2 === 0 ? 0.5 : 0;
@@ -1274,6 +1278,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       footprint: catItem.footprint,
       scaleMultiplier: format === 'image' ? 1 : catItem.scaleMultiplier,
       fixZUp,
+      modelRotX: format === 'image' ? 0 : catItem.modelRotX || 0,
+      modelRotY: format === 'image' ? 0 : catItem.modelRotY || 0,
+      modelRotZ: format === 'image' ? 0 : catItem.modelRotZ || 0,
       showBase,
       baseStyle: catItem.baseStyle,
       color: format === 'image' ? '#ef4444' : catItem.color,
@@ -1282,6 +1289,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       maxHp: tpl.suggestedHp,
       ownerName: '__GM__',
       isPropOnly: false,
+      autoRig: format === 'image' ? false : catItem.autoRig,
+      rigConfig: format === 'image' ? null : catItem.rigConfig ?? undefined,
       sheet: cloneSheet(tpl.sheet),
     };
     onCreateMini(newMini);
@@ -1302,8 +1311,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     const tpl =
       HERO_SHEET_TEMPLATES.find((t) => t.id === gmHeroTplId) || HERO_SHEET_TEMPLATES[0];
     const catItem =
-      (tpl.catalogAssetId && CATALOG_BY_ID[tpl.catalogAssetId]) ||
-      CATALOG_BY_ID['eirvana-barbarian'] ||
+      (tpl.catalogAssetId && getEffectiveCatalogItem(tpl.catalogAssetId)) ||
+      getEffectiveCatalogItem('eirvana-barbarian') ||
       CURATED_3D_CATALOG.find((c) => c.category === 'character')!;
 
     const existingCount = Object.values(roomState?.miniatures || {}).length;
@@ -1352,6 +1361,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       footprint: catItem.footprint,
       scaleMultiplier: format === 'image' ? 1 : catItem.scaleMultiplier,
       fixZUp,
+      modelRotX: format === 'image' ? 0 : catItem.modelRotX || 0,
+      modelRotY: format === 'image' ? 0 : catItem.modelRotY || 0,
+      modelRotZ: format === 'image' ? 0 : catItem.modelRotZ || 0,
       showBase,
       baseStyle: catItem.baseStyle,
       color: format === 'image' ? '#0ea5e9' : catItem.color,
@@ -1360,6 +1372,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       maxHp: tpl.suggestedHp,
       ownerName: gmHeroOwner,
       isPropOnly: false,
+      autoRig: format === 'image' ? false : catItem.autoRig,
+      rigConfig: format === 'image' ? null : catItem.rigConfig ?? undefined,
       sheet: cloneSheet(tpl.sheet),
     };
     onCreateMini(newMini);
@@ -1397,6 +1411,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       let modelRotX = catItem.modelRotX || 0;
       let modelRotY = catItem.modelRotY || 0;
       let modelRotZ = catItem.modelRotZ || 0;
+      let autoRig = catItem.autoRig;
+      let rigConfig = catItem.rigConfig ?? undefined;
       let aiDescription: string | undefined = catItem.description;
 
       if (playerTokenMode === 'tazo') {
@@ -1439,6 +1455,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         modelRotX = 0;
         modelRotY = 0;
         modelRotZ = 0;
+        autoRig = false;
+        rigConfig = undefined;
         aiDescription = undefined;
       } else if (playerCustomFile) {
         const ext = playerCustomFile.name.split('.').pop()?.toLowerCase() || '';
@@ -1529,6 +1547,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         modelRotX = 0;
         modelRotY = 0;
         modelRotZ = 0;
+        autoRig = undefined;
+        rigConfig = undefined;
         aiDescription = undefined;
       }
 
@@ -1562,6 +1582,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         ownerName: userName,
         ownerUid: firebaseUser?.uid,
         isPropOnly: false,
+        autoRig,
+        rigConfig,
         aiDescription,
         sheet: {
           ...cloneSheet(tpl.sheet),

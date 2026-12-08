@@ -22,7 +22,7 @@ const damp = (cur: number, target: number, rate: number, dt: number) =>
   target + (cur - target) * Math.exp(-rate * dt);
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
-const MAX_VERTICES = 1_500_000;
+const MAX_VERTICES = 2_500_000;
 
 export type RigLandmarkKey =
   | 'chin'
@@ -424,8 +424,8 @@ export function analyzeModelForRig(
       if (misses >= 3) break;
     }
   }
-  let hipH = hMin + (lastBimodal >= 0 ? ((lastBimodal + 1.5) / SLICES) * H : 0.45 * H);
-  hipH = clamp(hipH, hMin + 0.2 * H, hMin + 0.56 * H);
+  let hipH = hMin + (lastBimodal >= 0 ? ((lastBimodal + 1.5) / SLICES) * H : 0.46 * H);
+  hipH = clamp(hipH, hMin + 0.4 * H, hMin + 0.56 * H);
 
   const neckH = hMin + 0.78 * H;
   const shoulderH = hipH + 0.85 * (neckH - hipH);
@@ -767,8 +767,9 @@ export function createAutoRig(
   const legLatR = pKneeR.dot(L);
   const legFwdR = pKneeR.dot(F);
   const ankleFwdMin = Math.min(pAnkleL.dot(F), pAnkleR.dot(F));
-  const capeBackLimit = Math.min(pGroin.dot(F), legFwdL, legFwdR, ankleFwdMin) - 0.055 * H;
-  const eps = 0.01 * H;
+  const capeBackLimit = Math.min(pGroin.dot(F), legFwdL, legFwdR, ankleFwdMin) - 0.078 * H;
+  const eps = 0.012 * H;
+  const hasCustomRig = Boolean(customRig?.enabled);
   const idx = new Uint16Array(4);
   const wgt = new Float32Array(4);
   const skinnedMeshes: THREE.SkinnedMesh[] = [];
@@ -791,26 +792,52 @@ export function createAutoRig(
       const pF = p.dot(F);
       const isLeft = pA >= ac;
 
-      // 0. Acessorios mapeados manualmente tem prioridade absoluta!
-      if (weaponRSeg && distToSegmentSq(p, weaponRSeg.a, weaponRSeg.b) <= weaponRSeg.r * weaponRSeg.r) {
-        heldVertsR += 1;
-        skinIndex[i * 4] = B.palmR;
-        skinWeight[i * 4] = 1;
-        continue;
+      // Distancia real aos segmentos das pernas e pes: protege botas, joelhos e canelas
+      // de serem puxados por capa ou ponta de espada proxima.
+      const dLegSegL = Math.sqrt(
+        Math.min(
+          distToSegmentSq(p, hipL, pKneeL),
+          distToSegmentSq(p, pKneeL, pAnkleL),
+          distToSegmentSq(p, pAnkleL, pToeL)
+        )
+      );
+      const dLegSegR = Math.sqrt(
+        Math.min(
+          distToSegmentSq(p, hipR, pKneeR),
+          distToSegmentSq(p, pKneeR, pAnkleR),
+          distToSegmentSq(p, pAnkleR, pToeR)
+        )
+      );
+      const minLegSegDist = Math.min(dLegSegL, dLegSegR);
+      const inProtectedLegCore = pH < groinH + 0.02 * H && minLegSegDist < 0.088 * H;
+
+      // 0. Acessorios mapeados manualmente tem prioridade, mas NUNCA roubam vertices da bota/perna!
+      if (weaponRSeg && !inProtectedLegCore) {
+        const dW = Math.sqrt(distToSegmentSq(p, weaponRSeg.a, weaponRSeg.b));
+        if (dW <= weaponRSeg.r && (pH >= groinH || dW < minLegSegDist * 0.72)) {
+          heldVertsR += 1;
+          skinIndex[i * 4] = B.palmR;
+          skinWeight[i * 4] = 1;
+          continue;
+        }
       }
-      if (weaponLSeg && distToSegmentSq(p, weaponLSeg.a, weaponLSeg.b) <= weaponLSeg.r * weaponLSeg.r) {
-        heldVertsL += 1;
-        skinIndex[i * 4] = B.palmL;
-        skinWeight[i * 4] = 1;
-        continue;
+      if (weaponLSeg && !inProtectedLegCore) {
+        const dW = Math.sqrt(distToSegmentSq(p, weaponLSeg.a, weaponLSeg.b));
+        if (dW <= weaponLSeg.r && (pH >= groinH || dW < minLegSegDist * 0.72)) {
+          heldVertsL += 1;
+          skinIndex[i * 4] = B.palmL;
+          skinWeight[i * 4] = 1;
+          continue;
+        }
       }
       if (
         capeSeg &&
-        pF < ankleFwdMin - 0.025 * H &&
+        !inProtectedLegCore &&
+        pF < capeBackLimit &&
         distToSegmentSq(p, capeSeg.a, capeSeg.b) <= capeSeg.r * capeSeg.r
       ) {
         // Capa mapeada: distribui o tecido em tres segmentos flexiveis,
-        // sem capturar a frente das botas/pes.
+        // bem atras dos calcanhares para nunca puxar botas/pes.
         const capeTopH = capeSeg.a.dot(U);
         const capeBotH = capeSeg.b.dot(U);
         const span = Math.max(0.05 * H, capeTopH - capeBotH);
@@ -837,43 +864,60 @@ export function createAutoRig(
         continue;
       }
 
-      // 1. Arma / cajado / espada rigida na mao (deteccao automatica caso nao mapeada):
-      // nunca entortar no meio (ex.: ponta do cajado perto do pe).
-      const dLegL = Math.hypot(pA - legLatL, pF - legFwdL);
-      const dLegR = Math.hypot(pA - legLatR, pF - legFwdR);
-      const dWristL = Math.hypot(pA - wristLatL, pF - wristFwdL);
-      const dWristR = Math.hypot(pA - wristLatR, pF - wristFwdR);
-      const isHeldItemL =
-        isLeft &&
-        dLegL > 0.13 * H &&
-        ((pA > Math.max(shoulderLatL, legLatL) + 0.08 * H &&
-          pA >= wristLatL - 0.07 * H &&
-          Math.abs(pF - wristFwdL) < 0.24 * H) ||
-          (dWristL < 0.095 * H && Math.abs(pH - wristHL) > 0.045 * H));
-      const isHeldItemR =
-        !isLeft &&
-        dLegR > 0.13 * H &&
-        ((pA < Math.min(shoulderLatR, legLatR) - 0.08 * H &&
-          pA <= wristLatR + 0.07 * H &&
-          Math.abs(pF - wristFwdR) < 0.24 * H) ||
-          (dWristR < 0.095 * H && Math.abs(pH - wristHR) > 0.045 * H));
+      // 1. Arma / cajado / espada rigida na mao (somente quando NAO ha rig manual mapeado):
+      // exige distancia segura das pernas/botas para nunca puxar vertices dos pes!
+      if (!hasCustomRig && !inProtectedLegCore) {
+        const dLegL = Math.hypot(pA - legLatL, pF - legFwdL);
+        const dLegR = Math.hypot(pA - legLatR, pF - legFwdR);
+        const isHeldItemL =
+          !weaponLSeg &&
+          isLeft &&
+          dLegL > 0.17 * H &&
+          pA > Math.max(shoulderLatL, legLatL) + 0.09 * H &&
+          pA >= wristLatL - 0.06 * H &&
+          Math.abs(pF - wristFwdL) < 0.22 * H;
+        const isHeldItemR =
+          !weaponRSeg &&
+          !isLeft &&
+          dLegR > 0.17 * H &&
+          pA < Math.min(shoulderLatR, legLatR) - 0.09 * H &&
+          pA <= wristLatR + 0.06 * H &&
+          Math.abs(pF - wristFwdR) < 0.22 * H;
 
-      if (isHeldItemL) {
-        heldVertsL += 1;
-        skinIndex[i * 4] = B.palmL;
-        skinWeight[i * 4] = 1;
+        if (isHeldItemL) {
+          heldVertsL += 1;
+          skinIndex[i * 4] = B.palmL;
+          skinWeight[i * 4] = 1;
+          continue;
+        }
+        if (isHeldItemR) {
+          heldVertsR += 1;
+          skinIndex[i * 4] = B.palmR;
+          skinWeight[i * 4] = 1;
+          continue;
+        }
+      }
+
+  // 2. Asas / halo atras das costas e capa atras das pernas:
+      const chestFwd = pChest.dot(F);
+      const maxShoulderSpan = Math.max(Math.abs(shoulderLatL - ac), Math.abs(shoulderLatR - ac));
+      const inBackWingZone =
+        pF < chestFwd - 0.08 * H &&
+        pH >= groinH - 0.02 * H &&
+        Math.abs(pA - ac) > maxShoulderSpan + 0.03 * H;
+      if (inBackWingZone) {
+        // Asas/auras nas costas acompanham o peito (sem serem rasgadas por bracos/pernas).
+        const outerFrac = clamp((Math.abs(pA - ac) - maxShoulderSpan) / (0.35 * H), 0, 1);
+        skinIndex[i * 4] = B.chest;
+        skinWeight[i * 4] = 1 - outerFrac * 0.22;
+        skinIndex[i * 4 + 1] = B.capeTop;
+        skinWeight[i * 4 + 1] = outerFrac * 0.22;
         continue;
       }
-      if (isHeldItemR) {
-        heldVertsR += 1;
-        skinIndex[i * 4] = B.palmR;
-        skinWeight[i * 4] = 1;
-        continue;
-      }
 
-      // 2. Capa atras das costas/pernas: acompanha o tronco (peito/coluna/pelvis)
+      // Capa atras das costas/pernas: acompanha o tronco (peito/coluna/pelvis)
       // para nao rasgar nem esticar entre as duas pernas ao caminhar.
-      const inCapeZone = pF < capeBackLimit && pH < chinH;
+      const inCapeZone = !inProtectedLegCore && pF < capeBackLimit && pH < chinH;
       const inLowerLegs = !inCapeZone && pH < groinH - 0.02 * H;
       const inHeadZone = pH > chinH + 0.03 * H;
       const outsideArmL = !inCapeZone && pA > shoulderLatL + 0.01 * H && pH >= groinH - 0.06 * H;
@@ -967,30 +1011,40 @@ export function createAutoRig(
   const localFrom = (pw: THREE.Quaternion, G: THREE.Quaternion) =>
     pw.clone().invert().multiply(G).multiply(pw);
 
-  // So abaixa o braco se ele estiver em pose T reta (> 70 graus) e SEM cajado/espada.
-  // Modelos ja em pose natural ou segurando arma mantem a postura natural!
+  // So abaixa o braco se ele estiver em pose T horizontal real (apontando para fora lateralmente)
+  // e SEM arma/escudo. Bracos levantados (machado nos ombros) ou estendidos a frente (besta/adagas)
+  // mantem sua pose natural sem nunca serem puxados para baixo!
   const hasHeldItem: Record<number, boolean> = {
     1: Boolean(weaponLSeg) || heldVertsL > 40,
     [-1]: Boolean(weaponRSeg) || heldVertsR > 40,
   };
+  const armFlexAxis = L.clone().negate().normalize();
   const armSetup: Record<
     number,
-    { drop: THREE.Quaternion; swingAxis: THREE.Vector3; dir: THREE.Vector3 }
+    { drop: THREE.Quaternion; swingAxis: THREE.Vector3; dir: THREE.Vector3; poseScale: number }
   > = {};
   for (const sd of sides) {
     const dir = armDirs[sd.sgn];
     const down = U.clone().negate();
+    const lateralAlign = Math.abs(dir.dot(L));
+    const upAlign = dir.dot(U);
+    const fwdAlign = dir.dot(F);
     const elevation = Math.acos(clamp(dir.dot(down), -1, 1));
     const dropAxis = dir.clone().cross(down);
-    const shouldDrop = !hasHeldItem[sd.sgn] && dropAxis.lengthSq() > 1e-6 && elevation > 1.22;
-    const dropQ = shouldDrop
-      ? q(dropAxis.normalize(), (elevation - 0.35) * 0.85)
+    const isHorizontalTPose =
+      !hasHeldItem[sd.sgn] &&
+      lateralAlign > 0.8 &&
+      Math.abs(upAlign) < 0.38 &&
+      Math.abs(fwdAlign) < 0.38 &&
+      dropAxis.lengthSq() > 1e-6;
+    const dropQ = isHorizontalTPose
+      ? q(dropAxis.normalize(), (elevation - 0.36) * 0.82)
       : new THREE.Quaternion();
-    const dropped = dir.clone().applyQuaternion(dropQ);
-    const swingAxis = dropped.clone().cross(F);
-    if (swingAxis.lengthSq() < 1e-4) swingAxis.copy(L);
-    swingAxis.normalize();
-    armSetup[sd.sgn] = { drop: dropQ, swingAxis, dir };
+    // Se o braco ja esta em pose especifica (levantado ou projetado a frente),
+    // reduz o balanco para nao deslocar a mao da arma ou do corpo.
+    const isPosedHighOrFwd = !isHorizontalTPose && (upAlign > -0.15 || fwdAlign > 0.35);
+    const poseScale = isPosedHighOrFwd ? 0.2 : 1;
+    armSetup[sd.sgn] = { drop: dropQ, swingAxis: armFlexAxis, dir, poseScale };
   }
 
   let t = 0;
@@ -1122,53 +1176,53 @@ export function createAutoRig(
     bones[B.capeTip].quaternion.copy(localFrom(WcapeMid, GcapeTip));
 
     // ---- Bracos ----
+    const hasLongDownWeapon: Record<number, boolean> = {
+      1: Boolean(weaponLSeg && Math.min(weaponLSeg.a.dot(U), weaponLSeg.b.dot(U)) < hMin + 0.28 * H),
+      [-1]: Boolean(weaponRSeg && Math.min(weaponRSeg.a.dot(U), weaponRSeg.b.dot(U)) < hMin + 0.28 * H),
+    };
     for (const sd of sides) {
       const isRight = sd.sgn === -1;
       const setup = armSetup[sd.sgn];
       const carrying = hasHeldItem[sd.sgn];
-      const carryScale = carrying ? 0.32 : 1;
+      const carryScale = (hasLongDownWeapon[sd.sgn] ? 0.1 : carrying ? 0.32 : 1) * setup.poseScale;
       const armPhaseSin = sd.sgn === 1 ? sinR : sinL;
       let swing = armSwingAmp * armPhaseSin * carryScale;
-      let elbow = (lerp(0.22, 1.05, run) * walkB + 0.14 * idle) * carryScale;
-      swing += alertB * 0.58 * carryScale;
-      elbow += alertB * 1.05 * carryScale;
+      let elbow = (lerp(0.2, 0.88, run) * walkB + 0.1 * idle) * carryScale;
+      swing += alertB * 0.5 * carryScale;
+      elbow += alertB * 0.85 * carryScale;
       if (isRight) {
-        swing += talkB * (0.55 + 0.25 * Math.sin(t * 2.6));
-        elbow += talkB * (0.9 + 0.4 * Math.sin(t * 3.4 + 1));
+        swing += talkB * (0.45 + 0.2 * Math.sin(t * 2.6)) * setup.poseScale;
+        elbow += talkB * (0.7 + 0.3 * Math.sin(t * 3.4 + 1)) * setup.poseScale;
       }
       if (atkW > 0) {
         if (isRight) {
           const sw =
             atkP < 0.35
-              ? lerp(0, -1.15, smooth(atkP / 0.35))
+              ? lerp(0, -1.05, smooth(atkP / 0.35))
               : atkP < 0.6
-                ? lerp(-1.15, 1.75, smooth((atkP - 0.35) / 0.25))
-                : lerp(1.75, 0, smooth((atkP - 0.6) / 0.4));
+                ? lerp(-1.05, 1.55, smooth((atkP - 0.35) / 0.25))
+                : lerp(1.55, 0, smooth((atkP - 0.6) / 0.4));
           const el =
             atkP < 0.35
-              ? lerp(0, 1.35, smooth(atkP / 0.35))
+              ? lerp(0, 1.15, smooth(atkP / 0.35))
               : atkP < 0.6
-                ? lerp(1.35, 0.25, smooth((atkP - 0.35) / 0.25))
-                : lerp(0.25, 0, smooth((atkP - 0.6) / 0.4));
-          swing = lerp(swing, sw, atkW);
-          elbow = lerp(elbow, el, atkW);
+                ? lerp(1.15, 0.2, smooth((atkP - 0.35) / 0.25))
+                : lerp(0.2, 0, smooth((atkP - 0.6) / 0.4));
+          swing = lerp(swing, sw * Math.max(0.45, setup.poseScale), atkW);
+          elbow = lerp(elbow, el * Math.max(0.45, setup.poseScale), atkW);
         } else {
-          swing = lerp(swing, 0.55, atkW);
-          elbow = lerp(elbow, 1.1, atkW);
+          swing = lerp(swing, 0.45 * setup.poseScale, atkW);
+          elbow = lerp(elbow, 0.85 * setup.poseScale, atkW);
         }
       }
-      swing -= hitW * 0.7;
-      swing = lerp(swing, -0.6, fall);
-      elbow = lerp(elbow, 0.2, fall);
+      swing -= hitW * 0.55 * setup.poseScale;
+      swing = lerp(swing, -0.45 * setup.poseScale, fall);
+      elbow = lerp(elbow, 0.15 * setup.poseScale, fall);
 
       const Gs = q(setup.swingAxis, swing).multiply(setup.drop);
       bones[sd.u].quaternion.copy(localFrom(Wch, Gs));
       const Wu = Gs.clone().multiply(Wch);
-      const dW = setup.dir.clone().applyQuaternion(Gs);
-      const elbowAxis = dW.clone().cross(F);
-      if (elbowAxis.lengthSq() < 1e-4) elbowAxis.copy(L);
-      elbowAxis.normalize();
-      const Gf = q(elbowAxis, elbow);
+      const Gf = q(armFlexAxis, elbow);
       bones[sd.f].quaternion.copy(localFrom(Wu, Gf));
       const wristMotion = carrying
         ? 0

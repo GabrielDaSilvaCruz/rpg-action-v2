@@ -377,11 +377,13 @@ export class AiService {
         const data = (await res.json()) as { models?: Array<{ name?: string }> };
         const names = (data.models || []).map((m) => m.name || '').filter(Boolean);
         const picked =
-          names.find((n) => /^qwen2\.5:3b/i.test(n)) ||
+          names.find((n) => /^qwen2\.5:0\.5b/i.test(n)) ||
+          names.find((n) => /^llama3\.2:1b/i.test(n)) ||
+          names.find((n) => /^qwen2\.5:1\.5b/i.test(n)) ||
+          names.find((n) => /^qwen2\.5-coder:1\.5b/i.test(n)) ||
           names.find((n) => /^llama3\.2:3b/i.test(n)) ||
-          names.find((n) => /qwen2\.5|llama3\.2/i.test(n)) ||
-          names[0] ||
-          'qwen2.5:3b';
+          names.find((n) => !/embed/i.test(n)) ||
+          'qwen2.5-coder:1.5b';
         this.ollamaDetectedModel = { model: picked, checkedAt: now };
         return picked;
       }
@@ -398,21 +400,39 @@ export class AiService {
     systemPrompt: string,
     opts: CallOptions = {}
   ): Promise<string> {
-    const endpoint = baseUrl.endsWith('/chat/completions')
-      ? baseUrl
-      : `${baseUrl}/chat/completions`;
+    // Usa o endpoint nativo /api/chat do Ollama para controlar num_gpu (padrao 0 = CPU, 0% GPU!)
+    // e num_ctx reduzido (1024), evitando travar a placa de video do jogo 3D.
+    const rootUrl = baseUrl.replace(/\/v1\/?$/, '').replace(/\/+$/, '');
+    const numGpuEnv = process.env.OLLAMA_NUM_GPU;
+    const numGpu = numGpuEnv !== undefined && numGpuEnv !== '' ? Number(numGpuEnv) : 0;
+    const numCtx = Math.max(512, Number(process.env.OLLAMA_NUM_CTX) || 1024);
+    const keepAlive = (process.env.OLLAMA_KEEP_ALIVE || '90s').trim();
+    const formatted = this.formatOpenAiMessages(messages, systemPrompt).map((m) => ({
+      role: m.role,
+      content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+    }));
     const data = (await this.postJson(
-      endpoint,
+      `${rootUrl}/api/chat`,
       {},
       {
         model,
-        messages: this.formatOpenAiMessages(messages, systemPrompt),
-        max_tokens: opts.maxTokens ?? 400,
+        messages: formatted,
         stream: false,
+        keep_alive: keepAlive,
+        options: {
+          ...(Number.isFinite(numGpu) ? { num_gpu: numGpu } : {}),
+          num_ctx: numCtx,
+          num_predict: opts.maxTokens ?? 120,
+          temperature: 0.7,
+        },
       },
       { ...opts, noRetry: true }
-    )) as OpenAiResponse;
-    return this.extractOpenAiText(data, false);
+    )) as { message?: { content?: string }; response?: string };
+    const text = (data?.message?.content || data?.response || '').trim();
+    if (!text) {
+      throw new BadGatewayException('O Ollama local não retornou texto.');
+    }
+    return text;
   }
 
   private getServerDefaultGroq(): { apiKey: string; model: string; baseUrl: string } | null {

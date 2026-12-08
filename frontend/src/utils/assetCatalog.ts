@@ -1,4 +1,5 @@
 import { BaseStyle, FootprintSize, MiniFinish, ModelFormat, RigConfig } from '../types/vtt';
+import { CHARACTER_RIG_PRESETS } from './characterRigPresets';
 
 export type CatalogCategory =
   | 'home'
@@ -32,6 +33,7 @@ export interface CuratedAssetItem {
   collisionWidth: number;
   collisionDepth: number;
   autoRig?: boolean;
+  nativeNormalized?: boolean;
   rigConfig?: RigConfig | null;
   sourceLabel: string;
 }
@@ -3814,6 +3816,20 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
   }
 ];
 
+// Aplica as configuracoes homologadas de frente, proporcao e esqueleto 3D em todos os personagens/monstros
+for (const item of CURATED_3D_CATALOG) {
+  const preset = CHARACTER_RIG_PRESETS[item.id];
+  if (!preset) continue;
+  if (preset.modelRotX !== undefined) item.modelRotX = preset.modelRotX;
+  if (preset.modelRotY !== undefined) item.modelRotY = preset.modelRotY;
+  if (preset.modelRotZ !== undefined) item.modelRotZ = preset.modelRotZ;
+  if (preset.scaleMultiplier !== undefined) item.scaleMultiplier = preset.scaleMultiplier;
+  if (preset.footprint !== undefined) item.footprint = preset.footprint;
+  item.autoRig = preset.autoRig;
+  item.nativeNormalized = preset.nativeNormalized;
+  item.rigConfig = preset.rigConfig;
+}
+
 export const CATALOG_BY_ID: Record<string, CuratedAssetItem> = Object.fromEntries(
   CURATED_3D_CATALOG.map((item) => [item.id, item])
 );
@@ -3872,6 +3888,21 @@ export function getEffectiveCatalogItem(id: string): CuratedAssetItem | undefine
     title: ov.title ?? base.title,
     name: ov.title ?? ov.name ?? base.name,
   };
+}
+
+export function resolveCatalogItemForMini(
+  assetId?: string,
+  remoteUrl?: string
+): CuratedAssetItem | undefined {
+  if (assetId?.startsWith('cat:')) {
+    const byId = getEffectiveCatalogItem(assetId.slice(4));
+    if (byId) return byId;
+  }
+  if (remoteUrl) {
+    const found = CURATED_3D_CATALOG.find((item) => item.url === remoteUrl);
+    if (found) return getEffectiveCatalogItem(found.id);
+  }
+  return undefined;
 }
 
 export function getEffectiveCatalog(): CuratedAssetItem[] {
