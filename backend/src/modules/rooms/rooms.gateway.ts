@@ -85,6 +85,8 @@ interface ClientSession {
   /** Conversa com NPC em andamento (uma por vez) e quando pode falar de novo. */
   npcTalkBusy?: boolean;
   npcTalkNextAt?: number;
+  /** Fala enviada enquanto o NPC ainda respondia: respondida logo depois. */
+  npcTalkPending?: { kind: 'npc:interact' | 'npc:talk'; payload: { npcId?: string; playerMiniId?: string; text?: string } };
 }
 
 interface BattleMemoryEvent {
@@ -1492,6 +1494,12 @@ export class RoomsGateway
   async handleConnection(client: WebSocket, req: IncomingMessage) {
     const url = new URL(req.url || '/ws', `http://${req.headers.host || 'localhost'}`);
     const roomId = (url.searchParams.get('room') || 'MESA-01').trim().toUpperCase() || 'MESA-01';
+    // O navegador manda user:join assim que conecta; enquanto a sala carrega
+    // do banco (lento após reiniciar) essas mensagens se perdiam e a sessão
+    // ficava como "Aventureiro"/jogador. Guarda e reprocessa depois.
+    const earlyMessages: any[] = [];
+    const queueEarly = (raw: any) => earlyMessages.push(raw);
+    client.on('message', queueEarly);
     const currentRoom = await this.getOrCreateLiveRoom(roomId);
 
     const session: ClientSession = {
@@ -1509,6 +1517,13 @@ export class RoomsGateway
       this.roomClients.set(currentRoom.roomId, new Set());
     }
     this.roomClients.get(currentRoom.roomId)!.add(session);
+
+    client.off('message', queueEarly);
+    // Microtarefa: roda logo após registrar o handler abaixo, antes de
+    // qualquer mensagem nova, mantendo a ordem.
+    queueMicrotask(() => {
+      for (const raw of earlyMessages) client.emit('message', raw);
+    });
 
     client.on('message', (raw: any) => {
       let msg: any;
@@ -3096,20 +3111,41 @@ export class RoomsGateway
     const player = payload.playerMiniId
       ? (room.miniatures?.[payload.playerMiniId] as MiniatureData | undefined)
       : undefined;
-    if (!npc || !player || npc.id === player.id || npc.isPropOnly) return;
+    const skip = (reason: string) =>
+      console.warn(`[IA NPC] ${kind} ignorado (${npc?.name || payload.npcId || '?'}): ${reason}`);
+    if (!npc || !player || npc.id === player.id || npc.isPropOnly) {
+      skip(!npc ? 'NPC não encontrado' : !player ? 'personagem do jogador não encontrado' : 'alvo inválido');
+      return;
+    }
     const npcScene = this.sceneOfMini(room, npc);
     const playerScene = this.sceneOfMini(room, player);
-    if (npcScene.id !== playerScene.id || Math.hypot(npc.x - player.x, npc.z - player.z) > 5) return;
+    if (npcScene.id !== playerScene.id) {
+      skip(`cenas diferentes (${npcScene.id} x ${playerScene.id})`);
+      return;
+    }
+    const talkDist = Math.hypot(npc.x - player.x, npc.z - player.z);
+    if (talkDist > 5) {
+      skip(`longe demais (${talkDist.toFixed(1)} casas, máx. 5)`);
+      return;
+    }
 
     // So fala pelo proprio personagem (o Mestre fala por qualquer um).
     const isGm = session.user.role === 'gm';
     const ownerName = String(player.ownerName || '').toLowerCase();
-    if (!isGm && ownerName && ownerName !== session.user.name.toLowerCase()) return;
+    if (!isGm && ownerName && ownerName !== session.user.name.toLowerCase()) {
+      skip(`personagem pertence a ${player.ownerName}`);
+      return;
+    }
 
     const now = Date.now();
-    if (session.npcTalkBusy || now < (session.npcTalkNextAt || 0)) return;
+    if (session.npcTalkBusy) {
+      // Não descarta: guarda a última fala e responde assim que terminar.
+      if (kind === 'npc:talk' || !session.npcTalkPending) session.npcTalkPending = { kind, payload };
+      console.log(`[IA NPC] ${kind} na fila (${npc.name}): ainda respondendo a anterior`);
+      return;
+    }
     session.npcTalkBusy = true;
-    session.npcTalkNextAt = now + 1500;
+    session.npcTalkNextAt = now;
 
     try {
       const text = kind === 'npc:talk' ? String(payload.text || '').replace(/\s+/g, ' ').trim().slice(0, 200) : '';
@@ -3433,6 +3469,9 @@ export class RoomsGateway
       }
     } finally {
       session.npcTalkBusy = false;
+      const pending = session.npcTalkPending;
+      session.npcTalkPending = undefined;
+      if (pending) void this.handleNpcConversation(session, room, pending.kind, pending.payload);
     }
   }
 

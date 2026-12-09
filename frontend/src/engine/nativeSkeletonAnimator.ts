@@ -132,10 +132,13 @@ function mapBonesByName(bones: THREE.Bone[]): Partial<MappedHumanoidBones> {
       sideEntries.find((e) => /\bhip\b/.test(e.norm))?.bone;
     assign(side === 'L' ? 'thighL' : 'thighR', thigh);
 
+    // Mixamo chama a canela de "LeftLeg" ("leftleg" normalizado): `\bleg\b`
+    // não casava (não há limite de palavra entre "left" e "leg") e o joelho
+    // nunca dobrava. Aceita "leg" no fim do nome, exceto a coxa (UpLeg).
     const shin = sideEntries.find(
       (e) =>
         !used.has(e.bone) &&
-        /(shin|calf|lowerleg|lower_leg|knee|\bleg\b)/.test(e.norm) &&
+        (/(shin|calf|lowerleg|lower_leg|knee)/.test(e.norm) || /leg$/.test(e.norm)) &&
         !/(upleg|up_leg|thigh)/.test(e.norm)
     )?.bone;
     assign(side === 'L' ? 'shinL' : 'shinR', shin);
@@ -449,6 +452,65 @@ function mapBonesByTopology(
  * diretamente sobre o esqueleto NATIVO de um GLB ja skineado (UniRig, AccuRIG, Mixamo, UE5).
  * Devolve `null` se o modelo nao tiver um esqueleto humanoide mapeavel.
  */
+/*
+ * Curvas de marcha real (graus por fração do ciclo de UMA perna), baseadas
+ * nos dados clássicos de biomecânica (Winter; Novacheck para corrida).
+ * Caminhada: 0 = toque do calcanhar, apoio 0-0.6, balanço 0.6-1.
+ * Corrida:   0 = toque do pé,       apoio 0-0.38, voo/balanço 0.38-1.
+ * Coxa: + = à frente. Joelho: + = dobrado. Tornozelo: + = ponta para cima.
+ */
+type GaitCurve = ReadonlyArray<readonly [number, number]>;
+const WALK_THIGH: GaitCurve = [
+  [0, 25], [0.1, 22], [0.2, 15], [0.3, 6], [0.4, -3], [0.5, -10], [0.56, -11],
+  [0.62, -6], [0.7, 5], [0.8, 18], [0.88, 25], [0.95, 26],
+];
+const WALK_KNEE: GaitCurve = [
+  [0, 5], [0.08, 15], [0.15, 18], [0.25, 10], [0.38, 5], [0.48, 10], [0.55, 22],
+  [0.62, 40], [0.7, 58], [0.75, 62], [0.82, 50], [0.9, 22], [0.96, 7],
+];
+const WALK_ANKLE: GaitCurve = [
+  [0, 0], [0.06, -6], [0.12, -2], [0.25, 6], [0.4, 10], [0.48, 8], [0.55, -4],
+  [0.62, -18], [0.68, -12], [0.76, -2], [0.85, 2], [0.95, 1],
+];
+const RUN_THIGH: GaitCurve = [
+  [0, 26], [0.1, 16], [0.2, 3], [0.3, -11], [0.38, -20], [0.46, -17], [0.55, -4],
+  [0.65, 14], [0.75, 33], [0.84, 44], [0.92, 38],
+];
+const RUN_KNEE: GaitCurve = [
+  [0, 22], [0.09, 36], [0.17, 42], [0.27, 30], [0.36, 18], [0.44, 42], [0.54, 82],
+  [0.63, 100], [0.71, 95], [0.79, 72], [0.87, 45], [0.94, 26],
+];
+const RUN_ANKLE: GaitCurve = [
+  [0, 2], [0.1, 14], [0.2, 16], [0.3, 4], [0.38, -20], [0.45, -24], [0.55, -10],
+  [0.68, 0], [0.82, 6], [0.93, 4],
+];
+const DEG = Math.PI / 180;
+
+/** Valor da curva (em radianos) na fração `p` do ciclo, com Catmull-Rom circular. */
+function gait(curve: GaitCurve, p: number): number {
+  const n = curve.length;
+  const x = ((p % 1) + 1) % 1;
+  let i = n - 1;
+  for (let k = 0; k < n; k += 1) {
+    if (curve[k][0] <= x) i = k;
+    else break;
+  }
+  const at = (k: number) => curve[((k % n) + n) % n];
+  const t0 = at(i)[0];
+  const t1 = i + 1 < n ? at(i + 1)[0] : at(i + 1)[0] + 1;
+  const xx = x < t0 ? x + 1 : x;
+  const u = clamp((xx - t0) / Math.max(1e-6, t1 - t0), 0, 1);
+  const p0 = at(i - 1)[1];
+  const p1 = at(i)[1];
+  const p2 = at(i + 1)[1];
+  const p3 = at(i + 2)[1];
+  const u2 = u * u;
+  const u3 = u2 * u;
+  const v =
+    0.5 * (2 * p1 + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u2 + (-p0 + 3 * p1 - 3 * p2 + p3) * u3);
+  return v * DEG;
+}
+
 export function createNativeSkeletonAnimator(
   inner: THREE.Object3D,
   upIn: THREE.Vector3,
@@ -588,16 +650,18 @@ export function createNativeSkeletonAnimator(
     return dTarget;
   };
 
-  // Detecta se os bracos estao em T-pose horizontal para abaixar suavemente
+  // Braços abertos (T-pose ou A-pose) são abaixados até ficarem junto ao
+  // corpo: ARM_REST_ANGLE é o quanto o braço fica afastado do tronco.
+  const ARM_REST_ANGLE = 0.28; // ~16°
   const armFlexAxis = L.clone().negate().normalize();
-  const computeArmSetup = (uarm?: THREE.Bone, fore?: THREE.Bone, hand?: THREE.Bone) => {
-    if (!uarm) return { drop: new THREE.Quaternion(), poseScale: 1 };
+  type ArmSetup = { dropAxis: THREE.Vector3 | null; dropAngle: number; maxDrop: number; poseScale: number };
+  const computeArmSetup = (uarm?: THREE.Bone, fore?: THREE.Bone, hand?: THREE.Bone): ArmSetup => {
+    const none: ArmSetup = { dropAxis: null, dropAngle: 0, maxDrop: 0, poseScale: 1 };
+    if (!uarm) return none;
     const pU = bonePosInInner.get(uarm)!;
     const tipBone = hand || fore;
     const pTip = tipBone ? bonePosInInner.get(tipBone) : null;
-    if (!pTip || pTip.distanceToSquared(pU) < 1e-6) {
-      return { drop: new THREE.Quaternion(), poseScale: 1 };
-    }
+    if (!pTip || pTip.distanceToSquared(pU) < 1e-6) return none;
     const dir = pTip.clone().sub(pU).normalize();
     const down = U.clone().negate();
     const lateralAlign = Math.abs(dir.dot(L));
@@ -605,22 +669,93 @@ export function createNativeSkeletonAnimator(
     const fwdAlign = dir.dot(F);
     const elevation = Math.acos(clamp(dir.dot(down), -1, 1));
     const dropAxis = dir.clone().cross(down);
-    const isHorizontalTPose =
-      lateralAlign > 0.78 &&
-      Math.abs(upAlign) < 0.4 &&
-      Math.abs(fwdAlign) < 0.4 &&
+    // Aberto para o lado (T-pose horizontal ou A-pose inclinada), sem estar
+    // apontando para cima nem para a frente.
+    const isOpenArm =
+      lateralAlign > 0.35 &&
+      upAlign < 0.4 &&
+      Math.abs(fwdAlign) < 0.45 &&
+      elevation > ARM_REST_ANGLE + 0.05 &&
       dropAxis.lengthSq() > 1e-6;
-    const drop = isHorizontalTPose
-      ? q(dropAxis.normalize(), (elevation - 0.36) * 0.82)
-      : new THREE.Quaternion();
-    const isPosed = !isHorizontalTPose && (upAlign > -0.15 || fwdAlign > 0.35);
-    return { drop, poseScale: isPosed ? 0.25 : 1 };
+    const isPosed = !isOpenArm && (upAlign > -0.15 || fwdAlign > 0.35);
+    return {
+      dropAxis: isOpenArm ? dropAxis.normalize() : null,
+      dropAngle: isOpenArm ? elevation - ARM_REST_ANGLE : 0,
+      // Nunca passa da vertical (o braço entraria no tronco).
+      maxDrop: isOpenArm ? elevation - 0.06 : 0,
+      poseScale: isPosed ? 0.25 : 1,
+    };
   };
 
   const armSetupL = computeArmSetup(rig.uarmL, rig.foreL, rig.handL);
   const armSetupR = computeArmSetup(rig.uarmR, rig.foreR, rig.handR);
   const hipRel = Math.max(0.2 * H, (bonePosInInner.get(rig.pelvis)?.dot(U) ?? hMin + 0.48 * H) - hMin);
   const pelvisRestLocalPos = restMap.get(rig.pelvis)!.restLocalPos.clone();
+  // Comprimentos da coxa e da canela, para manter o pé de apoio no chão.
+  const segLen = (a?: THREE.Bone, b?: THREE.Bone) => {
+    const pa = a ? bonePosInInner.get(a) : undefined;
+    const pb = b ? bonePosInInner.get(b) : undefined;
+    return pa && pb ? pa.distanceTo(pb) : 0;
+  };
+  const thighLen = (segLen(rig.thighL, rig.shinL) + segLen(rig.thighR, rig.shinR)) / 2;
+  const shinLen = (segLen(rig.shinL, rig.footL) + segLen(rig.shinR, rig.footR)) / 2;
+  const canGroundLock = thighLen > 0.05 * H && shinLen > 0.05 * H;
+  // Queda do quadril na caminhada (perna de apoio = a mais esticada),
+  // pré-calculada e filtrada por Fourier: mantém só os harmônicos baixos do
+  // passo. O máximo entre as pernas tem uma quina a cada troca de pé, que
+  // aparecia como um tranco vertical (tremor); a série truncada é lisa.
+  const walkDropFourier = (() => {
+    if (!canGroundLock) return null;
+    const N = 128;
+    const full = thighLen + shinLen;
+    const legH = (p: number) => {
+      const th = gait(WALK_THIGH, p);
+      return thighLen * Math.cos(th) + shinLen * Math.cos(th - gait(WALK_KNEE, p));
+    };
+    const samples: number[] = [];
+    for (let i = 0; i < N; i++) {
+      const p = i / N;
+      samples.push(full - Math.max(legH(p), legH((p + 0.5) % 1)));
+    }
+    const a0 = samples.reduce((s, v) => s + v, 0) / N;
+    const terms: Array<{ k: number; a: number; b: number }> = [];
+    for (const k of [2, 4, 6]) {
+      let a = 0;
+      let b = 0;
+      for (let i = 0; i < N; i++) {
+        const w = (2 * Math.PI * k * i) / N;
+        a += samples[i] * Math.cos(w);
+        b += samples[i] * Math.sin(w);
+      }
+      terms.push({ k, a: (2 * a) / N, b: (2 * b) / N });
+    }
+    return (p: number) => {
+      let v = a0;
+      for (const t of terms) {
+        const w = 2 * Math.PI * t.k * p;
+        v += t.a * Math.cos(w) + t.b * Math.sin(w);
+      }
+      return v;
+    };
+  })();
+  // Pés que já vêm abertos no modelo (comum em malhas geradas por IA):
+  // mede para onde a ponta aponta e gira para dentro até ~4° de abertura.
+  const footYawFix = (foot: THREE.Bone | undefined, isLeft: boolean) => {
+    if (!foot) return 0;
+    const toe = foot.children.find((c) => (c as THREE.Bone).isBone) as THREE.Bone | undefined;
+    const pf = bonePosInInner.get(foot);
+    const pt = toe ? bonePosInInner.get(toe) : undefined;
+    if (!pf || !pt) return 0;
+    const d = pt.clone().sub(pf);
+    const fwd = d.dot(F);
+    const side = d.dot(L) * (isLeft ? 1 : -1); // + = ponta para fora
+    if (fwd <= 1e-6) return 0;
+    const out = Math.atan2(side, fwd);
+    const excess = clamp(out - 4 * DEG, 0, 0.35);
+    return (isLeft ? -1 : 1) * excess; // gira para dentro
+  };
+  const footFixL = footYawFix(rig.footL, true);
+  const footFixR = footYawFix(rig.footR, false);
 
   let t = 0;
   let phase = 0;
@@ -630,8 +765,18 @@ export function createNativeSkeletonAnimator(
   let talking = false;
   let dead = false;
   let speedCps = 2.3;
+  let bobF1 = 0;
+  let bobF2 = 0;
+  /** 0 = masculino (quadril travado, balanço nos ombros), 1 = feminino (rebolado). */
+  let fem = 0;
   let walkB = 0;
   let runB = 0;
+  /** Giro do corpo (rad/s, + = virando à esquerda), filtrado. */
+  let turnTarget = 0;
+  let turnF = 0;
+  /** Virando parado: dá passinhos curtos no lugar. */
+  let stepping = false;
+  let stepK = 0;
   let alertB = 0;
   let talkB = 0;
   let deadK = 0;
@@ -641,13 +786,19 @@ export function createNativeSkeletonAnimator(
   const update = (dt: number) => {
     const step = Math.min(dt, 0.1);
     t += step;
-    walkB = damp(walkB, walking && !dead ? 1 : 0, 10, step);
+    turnF = damp(turnF, turnTarget, 8, step);
+    stepping = !walking && !dead && Math.abs(turnF) > (stepping ? 0.35 : 0.6);
+    stepK = damp(stepK, stepping ? 1 : 0, 10, step);
+    // Passo curto ao virar parado (pé gira no lugar, sem marchar).
+    const strideK = 1 - 0.78 * stepK;
+    walkB = damp(walkB, (walking || stepping) && !dead ? 1 : 0, 10, step);
     runB = damp(runB, walking && running && !dead ? 1 : 0, 8, step);
     alertB = damp(alertB, alert && !dead ? 1 : 0, 6, step);
     talkB = damp(talkB, talking && !dead ? 1 : 0, 5, step);
     deadK = damp(deadK, dead ? 1 : 0, dead ? 4.2 : 3, step);
     if (walkB > 0.02) {
-      const cyclesPerSec = clamp(speedCps / 1.75, 0.65, 2.8);
+      const strideCells = lerp(1.75, 2.7, runB);
+      const cyclesPerSec = lerp(clamp(speedCps / strideCells, 0.65, 2.2), 1.45, stepK);
       phase += step * cyclesPerSec * Math.PI * 2;
     }
 
@@ -672,18 +823,20 @@ export function createNativeSkeletonAnimator(
     const fall = smooth(deadK);
     const run = runB;
 
-    const sinL = Math.sin(phase);
-    const sinR = Math.sin(phase + Math.PI);
-    const cosL = Math.cos(phase);
-    const cosR = Math.cos(phase + Math.PI);
+    // Fração do ciclo da perna esquerda (a direita está meio ciclo à frente).
+    const pct = (((phase / (Math.PI * 2)) % 1) + 1) % 1;
+    const TAU = Math.PI * 2;
+    const wave = (center: number) => Math.cos(TAU * (pct - center));
 
-    const legSwing = lerp(0.36, 0.62, run) * walkB;
-    const kneeFlexAmp = lerp(0.55, 0.92, run) * walkB;
-    const armSwingAmp = lerp(0.36, 0.72, run) * walkB;
-    const bobAmp = (0.014 + 0.015 * run) * H * walkB;
+    const bobAmp = (0.02 + 0.022 * run) * H * walkB;
     const crouch = alertB * 0.8;
+    // Olha para o lado da curva: cabeça primeiro, tronco acompanha.
+    const turnLookHead = clamp(turnF * 0.2, -0.38, 0.38);
+    const turnLookChest = clamp(turnF * 0.08, -0.16, 0.16);
     const lean =
-      run * 0.2 +
+      walkB * lerp(0.04, 0.24, run) * strideK +
+      // Correndo o tronco inclina um pouco mais a cada pisada.
+      run * walkB * 0.03 * Math.cos(2 * TAU * (pct - 0.1)) +
       alertB * 0.14 +
       atkW *
         (atkP < 0.35
@@ -694,8 +847,16 @@ export function createNativeSkeletonAnimator(
     const idleLook = Math.sin(t * 0.65) * 0.08 * idle * (1 - alertB);
 
     // ---- Pelvis ----
-    const pelvisTwist = Math.sin(phase) * 0.1 * walkB * (1 + run * 0.45);
-    const pelvisSway = Math.cos(phase) * 0.011 * H * walkB;
+    // Pelve: gira levando o quadril da perna que vai à frente, desce do lado
+    // da perna em balanço e desloca sobre a perna de apoio.
+    // Homem: quadril travado (pouca inclinação/deslocamento lateral).
+    // Mulher: mais inclinação, deslocamento e giro do quadril (rebolado).
+    const pelvisYawAmp = lerp(lerp(0.05, 0.09, run), lerp(0.11, 0.13, run), fem) * walkB;
+    const pelvisTwist = -pelvisYawAmp * wave(lerp(0.93, 0.86, run));
+    const pelvisList =
+      lerp(lerp(0.025, 0.03, run), lerp(0.1, 0.075, run), fem) * walkB * wave(lerp(0.2, 0.15, run));
+    const pelvisSway =
+      lerp(lerp(0.006, 0.003, run), lerp(0.018, 0.009, run), fem) * H * walkB * wave(lerp(0.25, 0.18, run));
     const attackTwist =
       atkW *
       (atkP < 0.35
@@ -704,10 +865,52 @@ export function createNativeSkeletonAnimator(
           ? lerp(-0.5, 0.6, smooth((atkP - 0.35) / 0.25))
           : lerp(0.6, 0, smooth((atkP - 0.6) / 0.4)));
     const identityQ = new THREE.Quaternion();
-    const dPelvis = q(L, -Math.PI * 0.5 * fall).multiply(q(U, pelvisTwist + attackTwist * 0.38));
+    const dFall = q(L, -Math.PI * 0.5 * fall);
+    const dPelvis = dFall
+      .clone()
+      .multiply(q(U, pelvisTwist + attackTwist * 0.38))
+      .multiply(q(F, pelvisList));
     applyBoneWorldDelta(rig.pelvis, identityQ, dPelvis);
 
-    const bob = bobAmp * 0.5 * (1 + Math.cos(2 * phase));
+    // Altura do quadril pela perna de apoio: desce até o pé encostar no chão
+    // (pêndulo invertido da caminhada sai disso naturalmente). Na corrida,
+    // quando nenhum pé está no chão, faz um arco de voo entre as pisadas.
+    let bob: number;
+    if (canGroundLock && walkB > 0.001) {
+      const legHeight = (legPct: number, mode: 'walk' | 'run') => {
+        const th = (mode === 'walk' ? gait(WALK_THIGH, legPct) : gait(RUN_THIGH, legPct)) * walkB;
+        const kn = (mode === 'walk' ? gait(WALK_KNEE, legPct) : gait(RUN_KNEE, legPct)) * walkB;
+        return thighLen * Math.cos(th) + shinLen * Math.cos(th - kn);
+      };
+      const full = thighLen + shinLen;
+      const frac = (x: number) => ((x % 1) + 1) % 1;
+      const pL = pct;
+      const pR = frac(pct + 0.5);
+      // Caminhada: o corpo apoia na perna mais esticada. Máximo SUAVE entre
+      // as duas (o máximo seco fazia uma quina a cada troca de perna = tremor).
+      const soft = 0.012 * H;
+      const hL = legHeight(pL, 'walk');
+      const hR = legHeight(pR, 'walk');
+      const hMax = Math.max(hL, hR);
+      const softMax =
+        hMax + soft * Math.log(Math.exp((hL - hMax) / soft) + Math.exp((hR - hMax) / soft)) - soft * 0.35;
+      const walkDrop = walkDropFourier ? walkDropFourier(pct) * walkB : full - softMax;
+      // Corrida: onda suave (mais baixo no meio do apoio, mais alto no voo),
+      // calibrada para o pé de apoio encostar no chão no meio da pisada.
+      const dropMid = full - legHeight(0.19, 'run');
+      const flightW = 0.5 * (1 + Math.cos(2 * TAU * (pct - 0.44)));
+      const runDrop = dropMid + 0.006 * H - flightW * 0.045 * H;
+      bob = -lerp(walkDrop, runDrop, run) * strideK;
+      // Dois filtros em série (amortecimento crítico): tira qualquer degrau
+      // que sobrar sem atrasar o movimento de forma visível.
+      bobF1 = damp(bobF1, bob, 55, step);
+      bobF2 = damp(bobF2, bobF1, 55, step);
+      bob = bobF2;
+    } else {
+      const walkBob = 0.5 * (1 + Math.cos(2 * TAU * (pct - 0.25)));
+      const runBob = 0.5 * (1 + Math.cos(2 * TAU * (pct - 0.44)));
+      bob = bobAmp * lerp(walkBob, runBob, run);
+    }
     const lunge =
       atkW *
       (atkP > 0.3 && atkP < 0.7 ? 0.11 * H * Math.sin(((atkP - 0.3) / 0.4) * Math.PI) : 0);
@@ -721,15 +924,21 @@ export function createNativeSkeletonAnimator(
     rig.pelvis.position.copy(pelvisRestLocalPos).add(deltaWorld);
 
     // ---- Coluna / Peito / Cabeca ----
-    const dSpine = q(L, lean * 0.5).multiply(dPelvis);
+    // A coluna desfaz a inclinação lateral da pelve (ombros ficam nivelados).
+    const dSpine = q(F, -pelvisList * 0.85).multiply(q(L, lean * 0.5)).multiply(dPelvis);
     const afterSpine = applyBoneWorldDelta(rig.spine, dPelvis, dSpine);
-    const chestTwist = -Math.sin(phase) * 0.12 * walkB + attackTwist * 0.55;
-    const dChest = q(U, chestTwist).multiply(q(L, lean * 0.42 + breath)).multiply(afterSpine);
+    // Peito gira ao contrário da pelve, acompanhando os braços.
+    // Homem balança mais os ombros; mulher, menos (o movimento fica no quadril).
+    const chestNetAmp = lerp(lerp(0.1, 0.18, run), lerp(0.06, 0.12, run), fem) * walkB;
+    const chestTwist =
+      (chestNetAmp + pelvisYawAmp) * wave(lerp(0.93, 0.86, run)) + attackTwist * 0.55;
+    const dChest = q(U, chestTwist + turnLookChest).multiply(q(L, lean * 0.42 + breath)).multiply(afterSpine);
     const afterChest = applyBoneWorldDelta(rig.chest, afterSpine, dChest);
     const afterNeck = applyBoneWorldDelta(rig.neck, afterChest, afterChest);
     const nod = Math.sin(t * 2.4) * 0.07 * talkB;
     const dHead = q(L, -lean * 0.65 + nod - hitW * 0.28)
-      .multiply(q(U, -chestTwist * 0.5 + idleLook))
+      // Cabeça estável: desfaz o giro do peito e continua olhando à frente.
+      .multiply(q(U, -(chestTwist - pelvisTwist) * 0.85 - pelvisTwist + idleLook + turnLookHead))
       .multiply(afterNeck);
     applyBoneWorldDelta(rig.head, afterNeck, dHead);
 
@@ -739,13 +948,20 @@ export function createNativeSkeletonAnimator(
       uarm: THREE.Bone | undefined,
       fore: THREE.Bone | undefined,
       hand: THREE.Bone | undefined,
-      setup: { drop: THREE.Quaternion; poseScale: number }
+      setup: ArmSetup
     ) => {
       if (!uarm) return;
-      const armSin = isRight ? sinL : sinR;
+      // O braço vai à frente junto com a perna do outro lado.
+      const armPct = isRight ? pct + 0.5 : pct;
+      const armWave = Math.cos(TAU * (armPct - lerp(0.5, 0.42, run)));
       const ps = setup.poseScale;
-      let swing = armSwingAmp * armSin * ps;
-      let elbow = (lerp(0.18, 0.85, run) * walkB + 0.08 * idle) * ps;
+      const walkSwing = (4 + 18 * armWave) * DEG;
+      const runSwing = (4 + 30 * armWave) * DEG; // mão vem até o peito, não ao queixo
+      let swing = lerp(walkSwing, runSwing, run) * walkB * strideK * ps;
+      // Cotovelo dobra mais quando o braço vai à frente.
+      const walkElbow = (14 + 14 * (0.5 + 0.5 * armWave)) * DEG;
+      const runElbow = (85 + 10 * armWave) * DEG;
+      let elbow = (lerp(walkElbow, runElbow, run) * walkB + 0.08 * idle) * ps;
       swing += alertB * 0.45 * ps;
       elbow += alertB * 0.8 * ps;
       if (isRight) {
@@ -777,9 +993,20 @@ export function createNativeSkeletonAnimator(
       swing = lerp(swing, -0.45 * ps, fall);
       elbow = lerp(elbow, 0.15 * ps, fall);
 
-      const dUarm = q(armFlexAxis, swing).multiply(setup.drop).multiply(afterChest);
+      // Correndo, o braço fecha mais um pouco junto ao corpo.
+      const drop = setup.dropAxis
+        ? q(
+            setup.dropAxis,
+            Math.min(setup.maxDrop, setup.dropAngle + 0.05 * run * walkB + lerp(-0.04, 0.05, fem))
+          )
+        : identityQ;
+      const dUarm = q(armFlexAxis, swing).multiply(drop).multiply(afterChest);
       const afterUarm = applyBoneWorldDelta(uarm, afterChest, dUarm);
-      const dFore = q(armFlexAxis, elbow).multiply(afterUarm);
+      // Antebraço dobrado aponta para a frente e um pouco para dentro (sem
+      // herdar o afastamento do braço, que abria a mão para fora).
+      const inward =
+        (isRight ? 1 : -1) * (ARM_REST_ANGLE + 0.1) * Math.sin(clamp(elbow, 0, Math.PI / 2)) * ps;
+      const dFore = q(U, inward).multiply(q(armFlexAxis, elbow)).multiply(afterUarm);
       const afterFore = applyBoneWorldDelta(fore, afterUarm, dFore);
       const wristRoll =
         Math.sin(t * 1.8 + (isRight ? 0.8 : 0)) * 0.03 * idle + talkB * (isRight ? 0.1 : 0.03);
@@ -795,23 +1022,38 @@ export function createNativeSkeletonAnimator(
       shin: THREE.Bone | undefined,
       foot: THREE.Bone | undefined
     ) => {
-      const s = isLeft ? sinL : sinR;
-      const c = isLeft ? cosL : cosR;
-      let thighA = legSwing * s;
-      const swingKnee = kneeFlexAmp * Math.max(0, c);
-      const pushOffKnee = kneeFlexAmp * 0.26 * Math.max(0, -s);
-      let kneeA = swingKnee + pushOffKnee;
+      const legPct = isLeft ? pct : pct + 0.5;
+      // Curvas de marcha real (caminhada e corrida misturadas pela velocidade).
+      let thighA = lerp(gait(WALK_THIGH, legPct), gait(RUN_THIGH, legPct), run) * walkB * strideK;
+      let kneeA = lerp(gait(WALK_KNEE, legPct), gait(RUN_KNEE, legPct), run) * walkB * (1 - 0.45 * stepK);
+      const ankleA = lerp(gait(WALK_ANKLE, legPct), gait(RUN_ANKLE, legPct), run) * walkB * strideK;
       thighA += crouch * 0.32;
       kneeA += crouch * 0.65;
       thighA = lerp(thighA, 0.1, fall);
       kneeA = lerp(kneeA, 0.22, fall);
 
-      const dThigh = q(L, -thighA).multiply(dPelvis);
+      // Mulher: passo mais para a linha do centro (um pé à frente do outro).
+      const adduct = (isLeft ? -1 : 1) * 0.03 * fem * walkB;
+      // O quadril desloca de lado sobre o pé de apoio: a perna inclina para o
+      // pé ficar parado no chão em vez de escorregar junto.
+      const legLat = canGroundLock ? -pelvisSway / (thighLen + shinLen) : 0;
+      const legRoll = adduct + legLat;
+      // A coxa NÃO herda o giro nem a inclinação lateral da pelve: a perna
+      // balança sempre para a frente (herdando, o pé fazia um arco de lado,
+      // parecendo pedalar, e a ponta girava para fora).
+      const dThigh = q(F, legRoll).multiply(q(L, -thighA)).multiply(dFall);
       const afterThigh = applyBoneWorldDelta(thigh, dPelvis, dThigh);
       const dShin = q(L, kneeA).multiply(afterThigh);
       const afterShin = applyBoneWorldDelta(shin, afterThigh, dShin);
-      const footLevel = c <= 0 ? 0.9 : 0.52;
-      const dFoot = q(L, (thighA - kneeA) * footLevel).multiply(afterShin);
+      // Tornozelo relativo à canela (calcanhar → pé plano → ponta). Parado,
+      // o pé fica nivelado como antes.
+      const levelIdle = (thighA - kneeA) * 0.9 * (1 - walkB);
+      // Desfaz a inclinação lateral da perna no pé (sola plana). A correção de
+      // pés abertos vai na pose original (à direita), antes de qualquer giro.
+      const dFoot = q(F, -legRoll)
+        .multiply(q(L, levelIdle - ankleA))
+        .multiply(afterShin)
+        .multiply(q(U, isLeft ? footFixL : footFixR));
       applyBoneWorldDelta(foot, afterShin, dFoot);
     };
     animateLeg(true, rig.thighL, rig.shinL, rig.footL);
@@ -854,6 +1096,12 @@ export function createNativeSkeletonAnimator(
     },
     setRunning(value: boolean) {
       running = value;
+    },
+    setGaitStyle(femininity: number) {
+      fem = clamp(femininity, 0, 1);
+    },
+    setTurnRate(radPerSec: number) {
+      turnTarget = clamp(Number.isFinite(radPerSec) ? radPerSec : 0, -6, 6);
     },
     setLocomotionSpeed(cellsPerSec: number) {
       if (cellsPerSec > 0.3) speedCps = cellsPerSec;

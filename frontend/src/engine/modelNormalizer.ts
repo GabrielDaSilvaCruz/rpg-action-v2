@@ -659,6 +659,10 @@ export interface MiniAnimationControl {
   setDead: (dead: boolean) => void;
   /** Usa o clip de conversa do GLB (se houver) enquanto parado. */
   setTalking: (talking: boolean) => void;
+  /** Jeito de andar: 0 = masculino (quadril travado), 1 = feminino (mais rebolado). */
+  setGaitStyle?: (femininity: number) => void;
+  /** Velocidade de giro do corpo (rad/s, + = esquerda): passinhos ao virar parado, olhar na curva. */
+  setTurnRate?: (radPerSec: number) => void;
 }
 
 export function normalizeAndDimensionModel(

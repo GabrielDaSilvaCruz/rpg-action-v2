@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { isFeminineCharacter } from '../utils/npcTts';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -225,6 +226,18 @@ interface MiniVisualEntry {
   /** Velocidade real de quem este cliente está pilotando no modo Game (sem estimar). */
   drivenSpeed?: number;
   drivenUntil?: number;
+  /** Distância até o alvo, filtrada (folga de interpolação). */
+  lagDistF?: number;
+  /** Velocidade de deslocamento suavizada (acelera/desacelera ao trocar andar↔correr). */
+  speedVis?: number;
+  /** Modo Tabuleiro: eixo do trecho atual do movimento em L e o destino dele. */
+  pieceAxis?: 'x' | 'z';
+  /** Personagem pilotado aqui no modo Game: giro direto da câmera, sem esperar pacote. */
+  drivenRotY?: number;
+  drivenRotUntil?: number;
+  /** Velocidade de giro do corpo (rad/s), filtrada. */
+  yawRateF?: number;
+  pieceAxisKey?: string;
   lastTargetAt?: number;
   lastPosX?: number;
   lastPosZ?: number;
@@ -246,6 +259,9 @@ interface MiniVisualEntry {
 interface TileVisualEntry {
   group: THREE.Group;
   signature: string;
+  cap?: THREE.Mesh;
+  cliff?: THREE.Mesh;
+  terrain?: TerrainKind;
   pointLight?: THREE.PointLight;
   flameMesh?: THREE.Mesh;
 }
@@ -761,6 +777,27 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     let shoulderCurrentDist = 3.5;
     let shoulderTargetDist = 3.5;
     let shoulderRayAccum = 0.05;
+    // Câmera que segue o personagem: presa a ele no plano horizontal e só o
+    // deslocamento relativo (giro/colisão) e a altura são suavizados. Seguir
+    // com lerp na posição absoluta deixa um atraso ~v·dt/2 que muda a cada
+    // quadro e faz o personagem tremer na tela ao andar/correr.
+    const _followRelPos = new THREE.Vector3();
+    const _followRelLook = new THREE.Vector3();
+    const _followPivot = new THREE.Vector3();
+    let followCamKey: string | null = null;
+    let followPivotY = 0;
+    const updateFollowPivot = (key: string, pos: THREE.Vector3, dt: number, lookNow: THREE.Vector3) => {
+      if (followCamKey !== key) {
+        followCamKey = key;
+        followPivotY = pos.y;
+        _followPivot.set(pos.x, followPivotY, pos.z);
+        _followRelPos.subVectors(camera.position, _followPivot);
+        _followRelLook.subVectors(lookNow, _followPivot);
+      }
+      followPivotY = THREE.MathUtils.damp(followPivotY, pos.y, 10, dt);
+      _followPivot.set(pos.x, followPivotY, pos.z);
+      return _followPivot;
+    };
     const _lastCamPos = new THREE.Vector3(Infinity, Infinity, Infinity);
     const _lastCamQuat = new THREE.Quaternion();
     let tilesCullDirty = true;
@@ -2155,6 +2192,47 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         metalness: 0.02,
       }),
     };
+    // Modo Game: chão contínuo, sem as linhas do tabuleiro. Placas inteiras
+    // (sem chanfro nem vão) e textura pela posição no mundo, então o desenho
+    // continua de uma casa para a outra em vez de recomeçar em cada uma.
+    const flatCapGeo = new THREE.BoxGeometry(1.002, BASE_THICKNESS, 1.002);
+    const WORLD_UV_SCALE = 0.5; // uma textura cobre 2x2 casas
+    const makeWorldUvMaterial = <M extends THREE.MeshStandardMaterial>(base: M): M => {
+      const m = base.clone() as M;
+      m.onBeforeCompile = (shader) => {
+        shader.vertexShader = shader.vertexShader.replace(
+          '#include <uv_vertex>',
+          `#include <uv_vertex>
+          vec2 worldTileUv = (modelMatrix * vec4(position, 1.0)).xz * ${WORLD_UV_SCALE.toFixed(3)};
+          #ifdef USE_MAP
+            vMapUv = (mapTransform * vec3(worldTileUv, 1.0)).xy;
+          #endif
+          #ifdef USE_BUMPMAP
+            vBumpMapUv = (bumpMapTransform * vec3(worldTileUv, 1.0)).xy;
+          #endif
+          #ifdef USE_EMISSIVEMAP
+            vEmissiveMapUv = (emissiveMapTransform * vec3(worldTileUv, 1.0)).xy;
+          #endif`
+        );
+      };
+      m.customProgramCacheKey = () => 'world-uv-tile';
+      return m;
+    };
+    const gameTerrainMaterials = Object.fromEntries(
+      Object.entries(terrainMaterials).map(([k, m]) => [k, makeWorldUvMaterial(m)])
+    ) as Record<TerrainKind, THREE.MeshStandardMaterial>;
+    let tileLookGame = false;
+    const applyTileLook = (entry: TileVisualEntry, game: boolean) => {
+      if (entry.cap && entry.terrain) {
+        entry.cap.geometry = game ? flatCapGeo : topCapGeo;
+        entry.cap.material = game ? gameTerrainMaterials[entry.terrain] : terrainMaterials[entry.terrain];
+      }
+      if (entry.cliff) {
+        const k = game ? 1 / 0.97 + 0.002 : 1;
+        entry.cliff.scale.x = k;
+        entry.cliff.scale.z = k;
+      }
+    };
     const cliffSideMat = new THREE.MeshStandardMaterial({
       map: textures.cliffMap,
       bumpMap: textures.cliffBump,
@@ -2203,8 +2281,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         group.userData = { gridX: cell.x, gridZ: cell.z };
 
         const elevHeight = isVoid ? 0 : cell.elevation * ELEVATION_STEP;
+        let cliffMesh: THREE.Mesh | undefined;
         if (elevHeight > 0.01) {
           const cliff = new THREE.Mesh(unitBoxGeo, cliffSideMat);
+          cliffMesh = cliff;
           cliff.scale.set(1, elevHeight, 1);
           cliff.position.y = elevHeight / 2;
           cliff.castShadow = true;
@@ -2241,7 +2321,17 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
 
         tilesRoot.add(group);
-        tileEntries.set(key, { group, signature: sig, pointLight, flameMesh });
+        const tileEntry: TileVisualEntry = {
+          group,
+          signature: sig,
+          pointLight,
+          flameMesh,
+          cap: isVoid ? undefined : cap,
+          cliff: cliffMesh,
+          terrain: cell.terrain,
+        };
+        applyTileLook(tileEntry, tileLookGame);
+        tileEntries.set(key, tileEntry);
       }
 
       for (const [key, entry] of tileEntries.entries()) {
@@ -2616,6 +2706,20 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           if (modelEntry) {
             modelEntry.animVisual = normalizedRoot;
             modelEntry.animControl = normalizedRoot.userData?.animControl as MiniAnimationControl | undefined;
+            // Jeito de andar: homem com quadril travado, mulher mais rebolado.
+            modelEntry.animControl?.setGaitStyle?.(
+              isFeminineCharacter([
+                mini.name,
+                mini.assetName,
+                mini.assetId,
+                mini.remoteUrl,
+                mini.aiDescription,
+                String(mini.sheet?.raceOrType || ''),
+                String(mini.sheet?.classOrRole || ''),
+              ])
+                ? 1
+                : 0
+            );
             modelEntry.lodLevel = loadedLevel;
           }
           containerGroup.traverse((child) => {
@@ -4874,6 +4978,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const clock = new THREE.Clock();
     const maxFrameInterval = 1000 / 60;
     let lastRenderedAt = 0;
+    // Intervalo real da tela (média) e quantas atualizações pular: em 120/144 Hz
+    // desenha sempre a cada N quadros (intervalos iguais), em vez de alternar
+    // 14/21 ms para segurar 60 fps, o que dava trepidação.
+    let vsyncIntervalEst = 1000 / 60;
+    let lastVsyncAt = 0;
+    let vsyncCount = 0;
+    // Tempo da simulação pelo carimbo do quadro (rAF), não pelo relógio na hora
+    // em que o código roda: um render pesado do React logo antes atrasava o
+    // tick, um quadro andava o dobro e o seguinte quase nada (tremor).
+    let lastTickAt = 0;
     let fpsSampleStartedAt = 0;
     let fpsSampleFrames = 0;
     let lastQualityChangeAt = 0;
@@ -4964,6 +5078,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (disposed) return;
       if (typeof document !== 'undefined' && document.hidden) {
         lastRenderedAt = 0;
+        lastTickAt = 0;
         fpsSampleStartedAt = 0;
         fpsSampleFrames = 0;
         clock.getDelta();
@@ -4974,23 +5089,31 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       // requestAnimationFrame follows the display refresh rate. Explicitly cap
       // high-refresh monitors at 60 FPS so 120/144 Hz screens do not double the
       // GPU cost for no gameplay benefit.
-      if (lastRenderedAt > 0) {
-        const sinceLastRender = now - lastRenderedAt;
-        if (sinceLastRender < maxFrameInterval - 0.5) {
-          scheduleNextFrame(tick);
-          return;
-        }
-        // Preserve the fractional remainder so 90/144 Hz displays alternate
-        // frame gaps instead of accidentally settling at 45/48 FPS.
-        lastRenderedAt = now - (sinceLastRender % maxFrameInterval);
-      } else {
-        lastRenderedAt = now;
+      if (lastVsyncAt > 0) {
+        const gap = now - lastVsyncAt;
+        if (gap > 2 && gap < 40) vsyncIntervalEst += (gap - vsyncIntervalEst) * 0.05;
       }
+      lastVsyncAt = now;
+      const vsyncDivisor = Math.max(1, Math.floor(maxFrameInterval / vsyncIntervalEst + 0.25));
+      vsyncCount += 1;
+      if (lastRenderedAt > 0 && vsyncCount < vsyncDivisor) {
+        scheduleNextFrame(tick);
+        return;
+      }
+      vsyncCount = 0;
+      lastRenderedAt = now;
       updateAdaptiveResolution(now);
-      const rawDt = clock.getDelta();
+      clock.getDelta();
+      const rawDt = lastTickAt > 0 ? Math.max(0, (now - lastTickAt) / 1000) : 1 / 60;
+      lastTickAt = now;
       const dt = Math.min(rawDt, 0.05);
       const elapsed = clock.elapsedTime;
       const isGameMode = propsRef.current.toolMode === 'game';
+      if (isGameMode !== tileLookGame) {
+        tileLookGame = isGameMode;
+        tileEntries.forEach((entry) => applyTileLook(entry, isGameMode));
+        markShadowsDirty();
+      }
       if (isGameMode && !wasGameMode) {
         boardCameraSnapshot = {
           position: camera.position.clone(),
@@ -5063,6 +5186,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         } else if (turn !== 0) {
           // Correndo gira um pouco mais aberto, como no RE5.
           gameCameraYaw += turn * (sprinting && moveForward > 0 ? 2.1 : 2.6) * dt;
+        }
+        if (actor) {
+          // O corpo gira junto com a tecla a cada quadro; o pacote para a sala
+          // só sai a cada ~70-100 ms (girar por ele dava giro em degraus).
+          const drivenEntry = miniEntries.get(actor.id);
+          if (drivenEntry) {
+            drivenEntry.drivenRotY = gameCameraYaw;
+            drivenEntry.drivenRotUntil = performance.now() + 250;
+          }
         }
 
         gameMoveAccum += dt;
@@ -5152,7 +5284,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             if (walkingByOrder) {
               // Andando por clique: a câmera volta suave para trás do personagem.
               gameCameraYaw -= rotDiff * (1 - Math.exp(-6 * dt));
-            } else if (Math.abs(rotDiff) > 0.03) {
+            } else if (followEntry && (followEntry.drivenRotUntil ?? 0) > performance.now()) {
+              followEntry.drivenRotY = gameCameraYaw;
+            }
+            if (!walkingByOrder && Math.abs(rotDiff) > 0.03) {
               gameRotSendAccum = 0;
               propsRef.current.onMoveMini(actor.id, actor.x, actor.z, gameCameraYaw);
             }
@@ -5256,16 +5391,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const dirY = Math.sin(activePitch);
           const dirZ = Math.cos(yaw) * cosPitch;
 
-          _fpDesiredPos.set(pos.x, pos.y + eyeHeight, pos.z);
-          _fpDesiredLook.set(
-            pos.x + dirX * 6,
-            pos.y + eyeHeight + dirY * 6,
-            pos.z + dirZ * 6
-          );
+          const pivot = updateFollowPivot(`fp:${followId}`, pos, dt, fpLookTarget);
+          _fpDesiredPos.set(0, pos.y - pivot.y + eyeHeight, 0);
+          _fpDesiredLook.set(dirX * 6, pos.y - pivot.y + eyeHeight + dirY * 6, dirZ * 6);
           const posK = 1 - Math.exp(-12 * dt);
           const lookK = 1 - Math.exp(-18 * dt);
-          camera.position.lerp(_fpDesiredPos, posK);
-          fpLookTarget.lerp(_fpDesiredLook, lookK);
+          _followRelPos.lerp(_fpDesiredPos, posK);
+          _followRelLook.lerp(_fpDesiredLook, lookK);
+          camera.position.addVectors(pivot, _followRelPos);
+          fpLookTarget.addVectors(pivot, _followRelLook);
           controls.target.copy(fpLookTarget);
           camera.lookAt(fpLookTarget);
         } else if (followEntry && followMode === 'shoulder') {
@@ -5339,8 +5473,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           }
 
           const targetDist = Math.min(fullDist, shoulderTargetDist);
+          // Encostou de verdade numa parede (com folga: fullDist é recalculado
+          // por seno/cosseno a cada quadro e diferia do valor do raycast por
+          // 1e-16, o que trocava a taxa da câmera de 8 para 18 em quadros
+          // soltos = câmera aos trancos ao virar).
+          const blockedByWall = targetDist < fullDist - 0.02;
           // Puxa rápido ao encostar na parede (sem clip) e volta suave ao sair
-          const armDamp = targetDist < shoulderCurrentDist ? 20 : 7;
+          const armDamp = targetDist < shoulderCurrentDist - 0.02 ? 20 : 7;
           shoulderCurrentDist = THREE.MathUtils.damp(shoulderCurrentDist, targetDist, armDamp, dt);
           _shoulderDesired.copy(_shoulderPivot).addScaledVector(_shoulderRayDir, shoulderCurrentDist);
 
@@ -5349,11 +5488,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             pos.y + 1.15 + (isGameCamera ? Math.tan(gameCameraPitch) * 2.2 : 0),
             pos.z + cosY * 2.2 + sinY * 0.2
           );
-          const posK = 1 - Math.exp(-(targetDist < fullDist ? 18 : 8) * dt);
+          const posK = 1 - Math.exp(-(blockedByWall ? 18 : 8) * dt);
           const lookK = 1 - Math.exp(-9 * dt);
-          camera.position.lerp(_shoulderDesired, posK);
-          controls.target.lerp(_shoulderLook, lookK);
+          const pivot = updateFollowPivot(`sh:${followId}`, pos, dt, controls.target);
+          _followRelPos.lerp(_shoulderDesired.sub(pivot), posK);
+          _followRelLook.lerp(_shoulderLook.sub(pivot), lookK);
+          camera.position.addVectors(pivot, _followRelPos);
+          controls.target.addVectors(pivot, _followRelLook);
         } else {
+          followCamKey = null;
           restoreHiddenFirstPersonMini();
           if (wasGameShoulder) {
             controls.enabled = true;
@@ -5366,6 +5509,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           }
         }
       } else {
+        followCamKey = null;
         restoreHiddenFirstPersonMini();
         gameCameraFollowId = null;
         if (wasGameShoulder) {
@@ -5649,16 +5793,40 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const prevPosX = entry.group.position.x;
         const prevPosZ = entry.group.position.z;
         if (entry.isCharacter && !movesLikePiece && entry.moveSpeed && dist > 0.0005 && dist < 2.6) {
-          // Velocidade constante (sem acelerar/frear a cada casa): passos
-          // consecutivos viram uma caminhada continua, sem escorregar.
-          const v = entry.moveSpeed * (1 + 0.5 * Math.max(0, dist - 1));
+          // Folga de ~1 pacote atrás do alvo, medida pela distância FILTRADA
+          // (a instantânea sobe e desce a cada pacote e fazia a velocidade
+          // oscilar): se um pacote atrasa, desacelera suave em vez de parar.
+          entry.lagDistF =
+            entry.lagDistF === undefined ? dist : THREE.MathUtils.damp(entry.lagDistF, dist, 3, dt);
+          entry.speedVis =
+            entry.speedVis === undefined ? entry.moveSpeed : THREE.MathUtils.damp(entry.speedVis, entry.moveSpeed, 7, dt);
+          const lagGoal = Math.max(0.08, entry.speedVis * 0.12);
+          const catchUp = THREE.MathUtils.clamp(0.8 + 0.2 * (entry.lagDistF / lagGoal), 0.8, 1.35);
+          const v = entry.speedVis * catchUp * (1 + 0.5 * Math.max(0, dist - 1));
           const stepLen = Math.min(dist, v * dt);
           entry.group.position.x += (dx / dist) * stepLen;
           entry.group.position.z += (dz / dist) * stepLen;
+        } else if (movesLikePiece && Math.abs(dx) > 0.03 && Math.abs(dz) > 0.03) {
+          // Modo Tabuleiro: peça anda só na horizontal ou na vertical (em L),
+          // primeiro no eixo mais longo, com um pulinho em cada trecho.
+          const key = `${entry.targetX},${entry.targetZ}`;
+          if (entry.pieceAxisKey !== key) {
+            entry.pieceAxisKey = key;
+            entry.pieceAxis = Math.abs(dx) >= Math.abs(dz) ? 'x' : 'z';
+          }
+          if (entry.pieceAxis === 'x') entry.group.position.x += dx * propMoveFactor;
+          else entry.group.position.z += dz * propMoveFactor;
         } else {
+          if (movesLikePiece && entry.pieceAxisKey) {
+            // Terminou o primeiro trecho do L: encaixa e pula de novo pro segundo.
+            if (Math.abs(dx) <= 0.03 && Math.abs(dz) > 0.03) entry.group.position.x = entry.targetX;
+            if (Math.abs(dz) <= 0.03 && Math.abs(dx) > 0.03) entry.group.position.z = entry.targetZ;
+            if (dist > 0.03) entry.hopProgress = 0;
+            entry.pieceAxisKey = undefined;
+          }
           const factor = entry.isCharacter && !movesLikePiece ? charMoveFactor : propMoveFactor;
-          entry.group.position.x += dx * factor;
-          entry.group.position.z += dz * factor;
+          entry.group.position.x += (entry.targetX - entry.group.position.x) * factor;
+          entry.group.position.z += (entry.targetZ - entry.group.position.z) * factor;
         }
 
         // Passos com som 3D: cada personagem andando (jogador, NPC, monstro)
@@ -5824,6 +5992,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               ctl.setAlert(alert);
               ctl.setTalking(isSpeaker);
               ctl.setLocomotionSpeed(sp);
+              if (isWalking || Math.abs(entry.yawRateF ?? 0) > 0.3) anyMiniMoved = true;
+              ctl.setTurnRate?.(movesLikePiece || isLying || dead ? 0 : entry.yawRateF ?? 0);
               ctl.mixer.update(dt);
             }
 
@@ -5875,7 +6045,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                   visual.rotation.x = 0.075 * b;
                   visual.rotation.y = Math.cos(entry.walkPhase) * 0.055 * b;
                 } else {
-                  visual.rotation.set(0, 0, 0);
+                  // Inclina o corpo para dentro da curva (mais forte correndo).
+                  const bank = isGameMode
+                    ? THREE.MathUtils.clamp(-(entry.yawRateF ?? 0) * (entry.speedSmooth ?? 0) * 0.012, -0.14, 0.14)
+                    : 0;
+                  visual.rotation.set(0, 0, bank);
                 }
               } else {
                 entry.idleElapsed += dt;
@@ -5935,14 +6109,36 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         while (diffRot > Math.PI) diffRot -= Math.PI * 2;
         while (diffRot < -Math.PI) diffRot += Math.PI * 2;
         const isAmbientTurn = desiredRotY !== entry.targetRotY;
-        entry.group.rotation.y += diffRot * (1 - Math.exp(-(isAmbientTurn ? 6.5 : 14) * dt));
+        const rotBefore = entry.group.rotation.y;
+        if (
+          entry.drivenRotY !== undefined &&
+          (entry.drivenRotUntil ?? 0) > performance.now() &&
+          isGameMode
+        ) {
+          let dDriven = entry.drivenRotY - entry.group.rotation.y;
+          while (dDriven > Math.PI) dDriven -= Math.PI * 2;
+          while (dDriven < -Math.PI) dDriven += Math.PI * 2;
+          entry.group.rotation.y += dDriven * (1 - Math.exp(-22 * dt));
+        } else {
+          entry.group.rotation.y += diffRot * (1 - Math.exp(-(isAmbientTurn ? 6.5 : 14) * dt));
+        }
+        if (entry.isCharacter && dt > 0) {
+          entry.yawRateF = THREE.MathUtils.damp(
+            entry.yawRateF ?? 0,
+            THREE.MathUtils.clamp((entry.group.rotation.y - rotBefore) / dt, -8, 8),
+            10,
+            dt
+          );
+        }
       });
 
       // Atualiza o mapa de sombras apenas quando houver mudança na cena ou movimento (limitado a ~15fps durante movimento)
       if (!isSoftwareGl && renderer.shadowMap.enabled) {
         if (anyMiniMoved) {
           shadowRefreshAccum += dt;
-          if (shadowRefreshAccum >= 0.066) {
+          // Modo Game: sombra a cada quadro (a 15 fps a sombra do corpo e das
+          // pernas ia aos pulinhos e parecia tremor). Tabuleiro: ~30 fps.
+          if (isGameMode || shadowRefreshAccum >= 0.033) {
             shadowRefreshAccum = 0;
             shadowsDirty = true;
           }
@@ -6492,6 +6688,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
       disposeSharedDiceResources();
       Object.values(terrainMaterials).forEach((m) => m.dispose());
+      Object.values(gameTerrainMaterials).forEach((m) => m.dispose());
       cliffSideMat.dispose();
       collisionOverlayGeometry.dispose();
       collisionOverlayMaterial.dispose();
@@ -6521,6 +6718,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       weatherTexture.dispose();
       unitBoxGeo.dispose();
       topCapGeo.dispose();
+      flatCapGeo.dispose();
       beamGeo.dispose();
       beamMat.dispose();
       turnHaloGeo.dispose();

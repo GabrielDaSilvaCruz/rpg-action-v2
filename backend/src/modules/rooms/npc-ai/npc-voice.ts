@@ -262,7 +262,7 @@ export function voiceStyleOf(mini: MiniatureData): NpcVoiceStyle {
     `Frases ${sentences}.`,
     `Mania: ${quirk}.`,
     `Chama os outros de "${addressing}" (às vezes).`,
-    `Bordões dele (use de vez em quando, sem repetir sempre): ${catchphrases.map((c) => `"${c}"`).join(', ')}.`,
+    // Sem bordões fixos: o modelo pequeno repetia sempre as mesmas frases.
   ].join(' ');
 
   return { archetype, temperament, register, sentences, quirk, catchphrases, addressing, promptText };

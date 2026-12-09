@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { InteractPrompt } from './InteractPrompt';
 import { createPortal } from 'react-dom';
 import type * as THREE from 'three';
 import { User } from 'firebase/auth';
@@ -558,6 +559,16 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [showSources, setShowSources] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [dicePaletteOpen, setDicePaletteOpen] = useState(false);
+
+  // Esc fecha o aviso de porta (substitui o antigo botão ✕).
+  useEffect(() => {
+    if (!activePortalPrompt || !onCancelPortalTeleport) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancelPortalTeleport();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activePortalPrompt, onCancelPortalTeleport]);
 
   useEffect(() => {
     setBoardCols(String(roomState?.cols || 16));
@@ -4730,38 +4741,18 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       )}
 
       {/* 🌀 Aviso flutuante discreto de Portal (sem bloquear a tela — pressione Enter para entrar) */}
+      {/* Porta/portal no estilo Skyrim: destino + [Enter] Entrar (Esc fecha). */}
       {activePortalPrompt && (
-        <div className="pointer-events-auto fixed top-20 left-1/2 -translate-x-1/2 z-[90] flex items-center gap-2.5 px-4 py-2 bg-[#0e1522]/95 border border-cyan-400/70 rounded-2xl shadow-[0_8px_30px_rgba(6,182,212,0.28)] backdrop-blur-md text-xs text-stone-100">
-          <DoorOpen className="w-4 h-4 text-cyan-300 shrink-0 animate-pulse" />
-          <div className="flex items-center gap-1.5 whitespace-nowrap">
-            <span>Pressione</span>
-            <kbd className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/70 text-cyan-200 font-mono font-bold text-[11px]">
-              Enter
-            </kbd>
-            <span>para entrar em</span>
-            <span className="font-bold text-cyan-200 max-w-[200px] truncate">
-              {activePortalPrompt.portal.targetMapName ||
-                activePortalPrompt.portal.label ||
-                activePortalPrompt.portal.targetMap ||
-                'Portal'}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onConfirmPortalTeleport}
-            className="px-3 py-1 bg-cyan-500 hover:bg-cyan-400 text-stone-950 font-bold rounded-lg cursor-pointer transition-colors"
-          >
-            Entrar
-          </button>
-          <button
-            type="button"
-            onClick={onCancelPortalTeleport}
-            title="Fechar aviso"
-            className="p-1 text-stone-400 hover:text-white rounded-lg cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <InteractPrompt
+          target={
+            activePortalPrompt.portal.targetMapName ||
+            activePortalPrompt.portal.label ||
+            activePortalPrompt.portal.targetMap ||
+            'Porta'
+          }
+          action="Entrar"
+          onActivate={onConfirmPortalTeleport}
+        />
       )}
 
       {/* 💾 Modal Salvar Cenário Atual */}

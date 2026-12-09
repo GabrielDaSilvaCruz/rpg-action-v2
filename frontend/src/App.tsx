@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { findInteractTarget, shortName, type InteractTarget } from './utils/interactTargets';
+import { InteractPrompt } from './components/InteractPrompt';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { auth, testConnection } from './firebase';
 import {
@@ -292,6 +294,8 @@ export default function App() {
 
   const [toolMode, setToolMode] = useState<'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack' | 'game'>('interact');
   const toolModeRef = useRef(toolMode);
+  /** Quando cada miniatura foi movida por este cliente (para não voltar com dado velho do servidor). */
+  const localMoveAtRef = useRef<Record<string, number>>({});
   toolModeRef.current = toolMode;
   const [selectedMiniIds, setSelectedMiniIds] = useState<string[]>([]);
   const selectedMiniIdsRef = useRef<string[]>([]);
@@ -1400,13 +1404,26 @@ export default function App() {
           }
 
           case 'mini:updated':
-            setRoomState((prev) => ({
-              ...prev,
-              miniatures: {
-                ...prev.miniatures,
-                [msg.payload.mini.id]: msg.payload.mini,
-              },
-            }));
+            setRoomState((prev) => {
+              const incoming = msg.payload.mini;
+              const local = prev.miniatures[incoming.id];
+              // Andando aqui agora: a posição do servidor está um pacote atrás
+              // e puxava o personagem para trás (tranco). Mantém a local.
+              const drivingHere =
+                local &&
+                Date.now() - (localMoveAtRef.current[incoming.id] ?? 0) < 1000 &&
+                Math.hypot((incoming.x ?? 0) - local.x, (incoming.z ?? 0) - local.z) < 1.5 &&
+                (incoming.sceneId || local.sceneId) === local.sceneId;
+              return {
+                ...prev,
+                miniatures: {
+                  ...prev.miniatures,
+                  [incoming.id]: drivingHere
+                    ? { ...incoming, x: local.x, z: local.z, rotationY: local.rotationY }
+                    : incoming,
+                },
+              };
+            });
             break;
 
           case 'mini:moved':
@@ -1996,6 +2013,7 @@ export default function App() {
           },
         };
       });
+      localMoveAtRef.current[id] = Date.now();
       sendWs({ type: 'mini:move', payload: { id, x, z, rotationY, sceneId: miniSceneId } });
       if (existing.pose === 'lying') {
         sendWs({
@@ -4148,13 +4166,72 @@ export default function App() {
     return () => window.removeEventListener('keydown', onPortalKeyDown);
   }, [activePortalPrompt, handleExecutePortalTeleport]);
 
+  /** Alvo do Enter agora (NPC, cama ou levantar) para o personagem controlado. */
+  const resolveInteractTarget = useCallback(
+    (state: RoomState, sceneId: string, selectedId: string | null): InteractTarget | null => {
+      const humanMinis = Object.fromEntries(
+        Object.entries(state.miniatures || {}).filter(([, mini]) => !mini.aiControlled)
+      );
+      const selectedMini = selectedId ? state.miniatures?.[selectedId] : undefined;
+      const actor =
+        role === 'gm' &&
+        toolMode === 'game' &&
+        selectedMini &&
+        !selectedMini.isPropOnly &&
+        (selectedMini.sceneId || 'scene-default') === sceneId
+          ? selectedMini
+          : findPlayerControlledMini(humanMinis);
+      if (!actor || (actor.sceneId || 'scene-default') !== sceneId) return null;
+      return findInteractTarget(state.miniatures || {}, actor, sceneId);
+    },
+    [findPlayerControlledMini, role, toolMode]
+  );
+
+  const runInteractTarget = useCallback(() => {
+    const target = resolveInteractTarget(
+      roomStateRef.current,
+      viewSceneIdRef.current,
+      selectedMiniIdRef.current
+    );
+    if (!target) return;
+    if (target.kind === 'stand') {
+      handleUpdateMini(target.actor.id, { pose: 'standing', restingOnId: null, restingSlot: null });
+      return;
+    }
+    if (target.kind === 'bed') {
+      const { actor, bed, slot, capacity } = target;
+      const sideOffset = capacity === 2 ? (slot === 0 ? -0.3 : 0.3) : 0;
+      const bedRotation = bed.rotationY || 0;
+      handleUpdateMini(actor.id, {
+        x: bed.x + Math.cos(bedRotation) * sideOffset,
+        z: bed.z - Math.sin(bedRotation) * sideOffset,
+        rotationY: bedRotation,
+        pose: 'lying',
+        restingOnId: bed.id,
+        restingSlot: slot,
+      });
+      return;
+    }
+    setNpcTalk({ npcId: target.npc.id, playerMiniId: target.actor.id });
+    sendWs({ type: 'npc:interact', payload: { npcId: target.npc.id, playerMiniId: target.actor.id } });
+  }, [handleUpdateMini, resolveInteractTarget, sendWs]);
+
+  const canInteractWithEnter =
+    !inLobby && ((role === 'player' && toolMode === 'interact') || toolMode === 'game');
+  // Prompt estilo Skyrim: recalcula quando alguém se move.
+  const interactTarget = useMemo(
+    () =>
+      canInteractWithEnter && !npcTalk
+        ? resolveInteractTarget(roomState, viewSceneId, selectedMiniId)
+        : null,
+    [canInteractWithEnter, npcTalk, resolveInteractTarget, roomState, viewSceneId, selectedMiniId]
+  );
+
   // No modo Interagir (jogador) ou no modo Game (jogador/mestre), Enter
   // interage com camas (deitar/levantar) e inicia conversa com o NPC mais
   // próximo. Se houver portal ativo, o portal continua tendo prioridade.
   useEffect(() => {
-    const canInteractWithEnter =
-      (role === 'player' && toolMode === 'interact') || toolMode === 'game';
-    if (inLobby || !canInteractWithEnter) return;
+    if (!canInteractWithEnter) return;
     const onTalkKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Enter' || e.repeat || activePortalPrompt) return;
       const active = document.activeElement;
@@ -4176,107 +4253,11 @@ export default function App() {
         return;
       }
 
-      const state = roomStateRef.current;
-      const sceneId = viewSceneIdRef.current;
-      const humanMinis = Object.fromEntries(
-        Object.entries(state.miniatures || {}).filter(([, mini]) => !mini.aiControlled)
-      );
-      const selectedMini = selectedMiniIdRef.current
-        ? state.miniatures?.[selectedMiniIdRef.current]
-        : undefined;
-      const playerMini =
-        role === 'gm' &&
-        toolMode === 'game' &&
-        selectedMini &&
-        !selectedMini.isPropOnly &&
-        (selectedMini.sceneId || 'scene-default') === sceneId
-          ? selectedMini
-          : findPlayerControlledMini(humanMinis);
-      if (!playerMini || (playerMini.sceneId || 'scene-default') !== sceneId) return;
-
-      // Enter também interage com camas. Se já estiver deitado, levanta;
-      // caso contrário usa a cama reconhecida mais próxima.
-      if (playerMini.pose === 'lying') {
-        handleUpdateMini(playerMini.id, {
-          pose: 'standing',
-          restingOnId: null,
-          restingSlot: null,
-        });
-        return;
-      }
-      const nearestBed = Object.values(state.miniatures || {})
-        .filter((mini) => {
-          if (!mini.isPropOnly || (mini.sceneId || 'scene-default') !== sceneId) return false;
-          const identity = `${mini.name || ''} ${mini.assetId || ''} ${mini.assetName || ''} ${mini.aiDescription || ''}`
-            .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '')
-            .toLowerCase();
-          return /(^|[^a-z])(cama|bed|leito)([^a-z]|$)/.test(identity);
-        })
-        .map((bed) => ({
-          bed,
-          distance: Math.hypot(bed.x - playerMini.x, bed.z - playerMini.z),
-        }))
-        .filter(({ bed, distance }) => distance <= Math.max(3, (bed.footprint || 1) / 2 + 1.5))
-        .sort((a, b) => a.distance - b.distance)[0]?.bed;
-      if (nearestBed) {
-        const bedIdentity = `${nearestBed.name || ''} ${nearestBed.assetId || ''} ${nearestBed.assetName || ''}`
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .toLowerCase();
-        const capacity = /(casal|double|queen|king)/.test(bedIdentity) ? 2 : 1;
-        const occupiedSlots = new Set(
-          Object.values(state.miniatures || {})
-            .filter(
-              (mini) =>
-                mini.id !== playerMini.id &&
-                mini.pose === 'lying' &&
-                mini.restingOnId === nearestBed.id
-            )
-            .map((mini) => Number(mini.restingSlot) || 0)
-        );
-        const slot = Array.from({ length: capacity }, (_, index) => index).find(
-          (index) => !occupiedSlots.has(index)
-        );
-        if (slot === undefined) return;
-        const sideOffset = capacity === 2 ? (slot === 0 ? -0.3 : 0.3) : 0;
-        const bedRotation = nearestBed.rotationY || 0;
-        handleUpdateMini(playerMini.id, {
-          x: nearestBed.x + Math.cos(bedRotation) * sideOffset,
-          z: nearestBed.z - Math.sin(bedRotation) * sideOffset,
-          rotationY: bedRotation,
-          pose: 'lying',
-          restingOnId: nearestBed.id,
-          restingSlot: slot,
-        });
-        return;
-      }
-
-      const nearestNpc = Object.values(state.miniatures || {})
-        .filter(
-          (mini) =>
-            mini.id !== playerMini.id &&
-            !mini.isPropOnly &&
-            (mini.sceneId || 'scene-default') === sceneId &&
-            (mini.aiControlled || mini.sheet?.isMonster || mini.ownerName === '__GM__')
-        )
-        .map((mini) => ({
-          mini,
-          distance: Math.hypot(mini.x - playerMini.x, mini.z - playerMini.z),
-        }))
-        .filter((candidate) => candidate.distance <= 4.5)
-        .sort((a, b) => a.distance - b.distance)[0]?.mini;
-      if (!nearestNpc) return;
-
-      setNpcTalk({ npcId: nearestNpc.id, playerMiniId: playerMini.id });
-      sendWs({
-        type: 'npc:interact',
-        payload: { npcId: nearestNpc.id, playerMiniId: playerMini.id },
-      });
+      runInteractTarget();
     };
     window.addEventListener('keydown', onTalkKeyDown, true);
     return () => window.removeEventListener('keydown', onTalkKeyDown, true);
-  }, [activePortalPrompt, findPlayerControlledMini, handleUpdateMini, inLobby, npcTalk, role, sendWs, toolMode]);
+  }, [activePortalPrompt, canInteractWithEnter, npcTalk, runInteractTarget]);
 
   const handleClearCharacters = useCallback(() => {
     const curr = roomStateRef.current;
@@ -4803,14 +4784,18 @@ export default function App() {
         );
       })()}
 
-      {!inLobby && ((role === 'player' && toolMode === 'interact') || toolMode === 'game') && !npcTalk && !activePortalPrompt && (
-        <div className="pointer-events-none fixed top-20 left-1/2 z-30 -translate-x-1/2 rounded-xl border border-amber-600/60 bg-[#1b1510]/90 px-3 py-1.5 text-xs text-amber-100 shadow-lg backdrop-blur">
-          Aproxime-se de um personagem ou cama e pressione{' '}
-          <kbd className="rounded border border-amber-500/60 bg-amber-900/40 px-1.5 py-0.5 font-mono font-bold">
-            Enter
-          </kbd>{' '}
-          para conversar ou deitar
-        </div>
+      {interactTarget && !activePortalPrompt && !doorTransition && (
+        <InteractPrompt
+          target={
+            interactTarget.kind === 'npc'
+              ? shortName(interactTarget.npc.name)
+              : interactTarget.kind === 'bed'
+                ? shortName(interactTarget.bed.name) || 'Cama'
+                : ''
+          }
+          action={interactTarget.kind === 'npc' ? 'Falar' : interactTarget.kind === 'bed' ? 'Deitar' : 'Levantar'}
+          onActivate={runInteractTarget}
+        />
       )}
 
       {!inLobby && role === 'gm' && (selectedMiniIds.length > 1 || copiedGroup) && (

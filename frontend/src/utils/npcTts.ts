@@ -48,6 +48,16 @@ function isFeminine(hint?: string): boolean {
   return FEMININE_RE.test(hint || '');
 }
 
+/**
+ * Personagem feminina? Mesma regra da voz (nome, raça, classe, descrição),
+ * mais a pasta/ID "female" dos modelos do catálogo. Usado também para o
+ * jeito de andar.
+ */
+export function isFeminineCharacter(parts: Array<string | undefined | null>): boolean {
+  const text = parts.filter(Boolean).join(' ');
+  return isFeminine(text) || /(^|[^a-z])female([^a-z]|$)/i.test(text);
+}
+
 /** Variação fixa por NPC dentro de [min, max]. */
 function spread(seed: string, min: number, max: number): number {
   return Math.round(min + ((hash(seed) % 1000) / 999) * (max - min));

@@ -456,6 +456,13 @@ export class AiService {
     };
   }
 
+  /** Ollama local habilitado e fora da pausa por falha? */
+  hasLocalOllama(): boolean {
+    if (!this.getLocalOllamaConfig()) return false;
+    const cd = this.quickLineCooldown.get('__local__:ollama');
+    return !cd || cd.until <= Date.now();
+  }
+
   /** Usuario tem alguma chave de IA configurada (ou servidor tem Ollama / Groq padrao)? */
   async hasAnyProvider(userId: string): Promise<boolean> {
     if (this.getLocalOllamaConfig() || this.getServerDefaultGroq()) return true;
