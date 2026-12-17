@@ -255,6 +255,9 @@ export const RigMapperModal: React.FC<RigMapperModalProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [hasNativeSkeleton, setHasNativeSkeleton] = useState(false);
+  const [availableClipNames, setAvailableClipNames] = useState<string[]>([]);
+  const [walkClipName, setWalkClipName] = useState<string>(mini.walkClipName ?? '');
+  const [runClipName, setRunClipName] = useState<string>(mini.runClipName ?? '');
 
   const catalogDefault = resolveCatalogItemForMini(mini.assetId, mini.remoteUrl);
   const [rigConfig, setRigConfig] = useState<RigConfig | null>(
@@ -1167,6 +1170,7 @@ export const RigMapperModal: React.FC<RigMapperModalProps> = ({
           if ((o as THREE.SkinnedMesh).isSkinnedMesh) hasSkinned = true;
         });
         setHasNativeSkeleton(Boolean(hasSkinned && clips && clips.length > 0));
+        setAvailableClipNames(clips ? clips.map((c) => c.name) : []);
 
         const { normalizedRoot } = normalizeAndDimensionModel(rawObj, {
           footprint: mini.footprint,
@@ -1465,8 +1469,41 @@ export const RigMapperModal: React.FC<RigMapperModalProps> = ({
           {/* Right Controls Panel */}
           <div className="w-full md:w-80 border-t md:border-t-0 md:border-l border-stone-800 bg-[#141923] flex flex-col overflow-y-auto p-3.5 gap-3">
             {hasNativeSkeleton && (
-              <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-2.5 text-[11px] text-amber-200 leading-relaxed">
-                Este GLB já possui esqueleto e animações próprias embutidas. O rig manual só é usado para modelos estáticos (sem animações no arquivo).
+              <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-2.5 text-[11px] text-amber-200 leading-relaxed space-y-2.5">
+                <p>Este GLB já possui esqueleto e animações próprias embutidas. O rig manual só é usado para modelos estáticos (sem animações no arquivo).</p>
+                {availableClipNames.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-300">
+                      Clips de Movimento
+                    </div>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] text-stone-400">Caminhada</span>
+                      <select
+                        value={walkClipName}
+                        onChange={(e) => setWalkClipName(e.target.value)}
+                        className="w-full rounded border border-stone-700 bg-[#181d27] px-2 py-1 text-[11px] text-stone-200 cursor-pointer"
+                      >
+                        <option value="">(auto-detectar)</option>
+                        {availableClipNames.map((n) => (
+                          <option key={n} value={n}>{n}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] text-stone-400">Corrida</span>
+                      <select
+                        value={runClipName}
+                        onChange={(e) => setRunClipName(e.target.value)}
+                        className="w-full rounded border border-stone-700 bg-[#181d27] px-2 py-1 text-[11px] text-stone-200 cursor-pointer"
+                      >
+                        <option value="">(auto-detectar)</option>
+                        {availableClipNames.map((n) => (
+                          <option key={n} value={n}>{n}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1971,6 +2008,22 @@ export const RigMapperModal: React.FC<RigMapperModalProps> = ({
         {/* Footer */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-stone-800 bg-[#161b26]">
           <div>
+            {hasNativeSkeleton && availableClipNames.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSave({
+                    ...(walkClipName ? { walkClipName } : { walkClipName: undefined }),
+                    ...(runClipName ? { runClipName } : { runClipName: undefined }),
+                  });
+                  onClose();
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-700 hover:bg-sky-600 text-white cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                Salvar Clips de Movimento
+              </button>
+            )}
             {shouldUseHumanoidRig(mini) && (
               <button
                 type="button"
@@ -2007,6 +2060,8 @@ export const RigMapperModal: React.FC<RigMapperModalProps> = ({
                   modelRotX: modelSettings.modelRotX,
                   modelRotY: modelSettings.modelRotY,
                   modelRotZ: modelSettings.modelRotZ,
+                  ...(walkClipName ? { walkClipName } : { walkClipName: undefined }),
+                  ...(runClipName ? { runClipName } : { runClipName: undefined }),
                 });
                 onClose();
               }}

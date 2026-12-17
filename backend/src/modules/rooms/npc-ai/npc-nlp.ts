@@ -1,4 +1,4 @@
-import { isHurt, profileOf } from './npc-personality';
+import { chattinessOf, isHurt, profileOf } from './npc-personality';
 import type { MiniatureData, RoomScene } from './npc-ai.types';
 import { limitNpcSpeech } from './npc-speech-policy';
 import type { DialogueRequest, NpcActionIntent, ThinkRequest, ThinkResult } from './npc-dialogue.service';
@@ -269,8 +269,11 @@ export function planAutonomousThinkNlp(req: ThinkRequest): ThinkResult {
     }
   }
 
-  // Conversar / aproximar de alguem proximo
-  if (req.people.length > 0 && roll < 0.36) {
+  // Conversar / aproximar de alguem proximo. A frequência segue a ficha:
+  // quem gosta de conversar procura gente quase sempre; quem é calado, raramente.
+  const chatty = chattinessOf(req.speaker);
+  const talkChance = chatty === 'talkative' ? 0.75 : chatty === 'quiet' ? 0.1 : 0.36;
+  if (req.people.length > 0 && roll < talkChance) {
     const target = pick(req.people, seed >> 3);
     const speak = roll < 0.18 ? limitNpcSpeech(pick(AMBIENT_LINES[role], seed >> 5)) : undefined;
     return {
@@ -283,7 +286,7 @@ export function planAutonomousThinkNlp(req: ThinkRequest): ThinkResult {
   }
 
   // Visitar um objeto do cenario (mesa, lareira, forja, porta, etc.)
-  if (req.objects.length > 0 && roll < 0.62) {
+  if (req.objects.length > 0 && roll < Math.min(0.9, talkChance + 0.26)) {
     const obj = pick(req.objects, seed >> 4);
     return {
       action: 'visit',

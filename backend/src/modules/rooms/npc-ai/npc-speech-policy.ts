@@ -2,7 +2,7 @@
  * Regra fixa das falas automáticas. Ela fica no servidor para não poder ser
  * aumentada pelo navegador ou por uma mensagem WebSocket modificada.
  */
-export const NPC_SPEECH_MAX_CHARACTERS = 100;
+export const NPC_SPEECH_MAX_CHARACTERS = 200;
 
 export function limitNpcSpeech(value: unknown): string {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';

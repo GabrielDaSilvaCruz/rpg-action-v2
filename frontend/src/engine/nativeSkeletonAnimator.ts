@@ -44,7 +44,19 @@ interface MappedHumanoidBones {
 
 type BoneRole = keyof MappedHumanoidBones;
 
+// Skyrim XPMSSE: NPC_<BoneName>_<Abbrev>[L|R]  e.g. NPC_Thigh_ThgL, NPC_Foot_ft_L, NPC_Pelvis_Pelv
+// Retorna o nome normalizado com sufixo _l/_r para que sideOfName() funcione com regex de limite de palavra.
+function normSkyrumNpc(name: string): string {
+  const m = name.match(/^NPC_([A-Za-z]+\d*)_[A-Za-z_]+\d*$/i);
+  if (!m) return name.toLowerCase();
+  const bone = m[1].toLowerCase();
+  // lado detectado pelo sufixo da abreviação: ThgL / ft_L / ClfR
+  const side = /[Ll]$|_[Ll]$/.test(name) ? '_l' : /[Rr]$|_[Rr]$/.test(name) ? '_r' : '';
+  return bone + side; // "thigh_l", "calf_l", "foot_l", "pelvis", "spine2" …
+}
+
 function normalizeBoneName(name: string): string {
+  if (/^NPC_/i.test(name)) return normSkyrumNpc(name);
   return name
     .toLowerCase()
     .replace(/^mixamorig\d*[:_.-]?/, '')

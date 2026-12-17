@@ -2453,7 +2453,7 @@ export class RoomsGateway
 
   private broadcastSpeech(
     roomId: string,
-    speech: { miniId: string; text: string; sceneId: string; shout?: boolean; voice?: string },
+    speech: { miniId: string; text: string; sceneId: string; shout?: boolean; voice?: string; talk?: boolean },
     enforceNpcLimit = true,
   ) {
     this.broadcast(roomId, {
@@ -2465,6 +2465,8 @@ export class RoomsGateway
         sceneId: speech.sceneId,
         shout: Boolean(speech.shout),
         voice: speech.voice,
+        // Resposta direta ao jogador: única fala que gasta cota do Gemini TTS.
+        talk: Boolean(speech.talk),
       },
     });
   }
@@ -2543,7 +2545,14 @@ export class RoomsGateway
         return true;
       })
       .slice(0, 10)
-      .map((m, i) => ({ code: `O${i + 1}`, id: m.id, label: `${m.name} (${distLabel(m)})` }));
+      .map((m, i) => {
+        const description = String(m.aiDescription || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+        return {
+          code: `O${i + 1}`,
+          id: m.id,
+          label: `${m.name} (${distLabel(m)})${description ? ` — ${description}` : ''}`,
+        };
+      });
     // Só oferece descansar se há cama livre e o NPC não acabou de levantar.
     const hasBed = controller.canOfferRest(npc.id, near);
     const annotations = (sceneInfo.scene?.annotations || room.annotations || {}) as Record<string, { kind?: string }>;
@@ -3016,6 +3025,16 @@ export class RoomsGateway
     );
   }
 
+  private isThreateningSpeech(text: string): boolean {
+    const normalized = text
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+    return /\b(vou te matar|vou matar voce|te mato|vou te atacar|vou atacar voce|vou acabar com voce|quebrar seus ossos|cortar sua cabeca|arrancar sua cabeca|morra|prepare-se para morrer|voce vai morrer|ameaca|isso e uma ameaca)\b/.test(
+      normalized
+    );
+  }
+
   private isThreateningMini(mini: MiniatureData, enemy: MiniatureData): boolean {
     const sheet = (mini.sheet || {}) as Record<string, unknown>;
     const description = [
@@ -3064,6 +3083,20 @@ export class RoomsGateway
     this.ambientLlmInFlight.set(roomId, inFlight + 1);
     const sceneInfo = this.sceneOfMini(room, speaker!);
     const ambientBattles = this.recentBattles(roomId, sceneInfo.id, speaker!.id, other?.id || '');
+    const nearby = Object.values(room.miniatures || {})
+      .map((mini) => mini as MiniatureData)
+      .filter(
+        (mini) =>
+          mini.id !== speaker!.id &&
+          this.sceneOfMini(room, mini).id === sceneInfo.id &&
+          Math.hypot(mini.x - speaker!.x, mini.z - speaker!.z) <= 8
+      )
+      .sort(
+        (a, b) =>
+          Math.hypot(a.x - speaker!.x, a.z - speaker!.z) -
+          Math.hypot(b.x - speaker!.x, b.z - speaker!.z)
+      )
+      .slice(0, 12);
     this.npcDialogue
       .generate({
         roomId,
@@ -3073,6 +3106,7 @@ export class RoomsGateway
         otherIsPlayer: this.isPlayerMini(other),
         scene: sceneInfo.scene,
         situation: line.situation,
+        nearby,
         mapKnowledge: this.mapKnowledge(room, speaker!, sceneInfo.id),
         battleHistory: ambientBattles.map(
           (event) => `${event.attackerName} atacou ${event.targetName} recentemente.`
@@ -3258,7 +3292,7 @@ export class RoomsGateway
         | { controller: NpcAiController; npcId: string; playerId: string }
         | undefined;
       let delayedRest: { controller: NpcAiController; npcId: string } | undefined;
-      if (fear.afraid && text && !movementCommand) {
+      if (fear.afraid && text && !movementCommand && this.isThreateningSpeech(text)) {
         commandFallback = 'Não quero outra batalha. Mantenha distância e diga logo o que deseja.';
       }
       if (movementCommand) {
@@ -3435,6 +3469,7 @@ export class RoomsGateway
           text: line,
           sceneId: this.sceneOfMini(room, current).id,
           voice: voiceFor(current, isMonster ? 'growl' : 'greet'),
+          talk: true,
         });
         this.rememberSpeech(room.roomId, room, current, player, line);
       } else {

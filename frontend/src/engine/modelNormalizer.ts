@@ -16,6 +16,7 @@ import {
   TILE_SIZE,
 } from '../types/vtt';
 import { apiUrl } from '../utils/backendUrl';
+import { withCatalogVersion } from '../utils/catalogVersion';
 
 const BASE_PEDESTAL_HEIGHT = 0.085;
 
@@ -369,7 +370,7 @@ function resolveAssetEndpoint(assetId?: string, remoteUrl?: string): string {
       remoteUrl.startsWith('/api/') ||
       remoteUrl.startsWith('/catalog-assets/')
     ) {
-      return apiUrl(remoteUrl);
+      return apiUrl(withCatalogVersion(remoteUrl));
     }
     if (/^https?:\/\//i.test(remoteUrl)) {
       return apiUrl(`/api/assets/proxy?url=${encodeURIComponent(remoteUrl)}`);
@@ -382,7 +383,7 @@ function resolveAssetEndpoint(assetId?: string, remoteUrl?: string): string {
       assetId.startsWith('/api/') ||
       assetId.startsWith('/catalog-assets/')
     ) {
-      return apiUrl(assetId);
+      return apiUrl(withCatalogVersion(assetId));
     }
     return apiUrl(`/api/assets/${encodeURIComponent(assetId)}`);
   }
@@ -683,6 +684,10 @@ export function normalizeAndDimensionModel(
     autoRig?: boolean;
     /** Pontos de juntas mapeados manualmente pelo usuario (estilo Mixamo/Meshy). */
     rigConfig?: RigConfig | null;
+    /** Nome exato do clip de caminhada (substitui o matching por regex). */
+    walkClipName?: string;
+    /** Nome exato do clip de corrida (substitui o matching por regex). */
+    runClipName?: string;
     resinBump?: THREE.Texture;
     stoneMap?: THREE.Texture;
     stoneBump?: THREE.Texture;
@@ -719,11 +724,19 @@ export function normalizeAndDimensionModel(
     const attackClips = pickAll(/attack|slash|strike|punch|kick|swing|combo|stab|shoot|cast|atac|golpe|soco|chute/i);
     const talkClip = pick(/talk|convers|chat|speak|discuss|explain|gestur|fal(a|ar)/i);
     const alertClip = pick(/alert|combat.?idle|battle.?idle|fight.?idle|fighting|stance|guard|ready|alerta|guarda/i);
-    const runClip = pick(/^running/i, /run|sprint|jog|corr(er|e|endo)/i);
-    const walkClip =
-      pick(/^walking_a$/i) ||
-      pick(/walk|andando|caminh/i) ||
-      pick(/stride|march|move/i);
+    const pickByName = (name: string): THREE.AnimationClip | null => {
+      const found = clips.find((c) => !used.has(c) && c.name === name);
+      if (found) used.add(found);
+      return found ?? null;
+    };
+    const runClip = options.runClipName
+      ? pickByName(options.runClipName)
+      : pick(/^running/i, /run|sprint|jog|corr(er|e|endo)/i);
+    const walkClip = options.walkClipName
+      ? pickByName(options.walkClipName)
+      : pick(/^walking_a$/i) ||
+        pick(/walk|andando|caminh/i) ||
+        pick(/stride|march|move/i);
     const idleClip =
       pick(/^idle$/i) ||
       pick(/^idle/i) ||

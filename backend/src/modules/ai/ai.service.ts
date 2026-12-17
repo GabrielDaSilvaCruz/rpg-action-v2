@@ -41,6 +41,10 @@ interface CallOptions {
   maxTokens?: number;
   timeoutMs?: number;
   noRetry?: boolean;
+  /** Criatividade; falas estruturadas de NPC usam valor menor para obedecer ao formato. */
+  temperature?: number;
+  /** Para NPCs locais: tenta Ollama antes de credenciais online. */
+  preferLocal?: boolean;
   /** Pede ao provedor compativel para nao "pensar" antes de responder (falas curtas). */
   disableThinking?: boolean;
 }
@@ -411,7 +415,8 @@ export class AiService {
     const numGpuEnv = process.env.OLLAMA_NUM_GPU;
     const numGpu = numGpuEnv !== undefined && numGpuEnv !== '' ? Number(numGpuEnv) : 0;
     // Contexto pequeno cortava a ficha/personalidade do NPC (o Ollama descarta o começo do prompt).
-    const numCtx = Math.max(2048, Number(process.env.OLLAMA_NUM_CTX) || 3072);
+    // Ficha completa (resumo + contexto de até 4000 caracteres) precisa de folga: mínimo 4096.
+    const numCtx = Math.max(4096, Number(process.env.OLLAMA_NUM_CTX) || 4096);
     // Recarregar o modelo custa ~35 s na CPU: mantém carregado entre conversas.
     const keepAlive = (process.env.OLLAMA_KEEP_ALIVE || '15m').trim();
     const formatted = this.formatOpenAiMessages(messages, systemPrompt).map((m) => ({
@@ -430,8 +435,7 @@ export class AiService {
           ...(Number.isFinite(numGpu) ? { num_gpu: numGpu } : {}),
           num_ctx: numCtx,
           num_predict: opts.maxTokens ?? 120,
-          // Mais variedade nas falas (cada NPC soa diferente) sem perder a coerência.
-          temperature: 0.85,
+          temperature: opts.temperature ?? 0.85,
           top_p: 0.92,
           repeat_penalty: 1.15,
         },
@@ -479,7 +483,7 @@ export class AiService {
     userId: string,
     systemPrompt: string,
     userPrompt: string,
-    opts: { maxTokens?: number; timeoutMs?: number } = {}
+    opts: { maxTokens?: number; timeoutMs?: number; temperature?: number; preferLocal?: boolean } = {}
   ): Promise<string | null> {
     const now = Date.now();
     // Ordem: 1) provedores online da conta (melhor qualidade de fala),
@@ -513,6 +517,11 @@ export class AiService {
     };
     // Cada provedor online tem no maximo 10s, para sobrar tempo para a reserva.
     const cloudTimeout = Math.min(opts.timeoutMs ?? 15000, 10_000);
+
+    if (opts.preferLocal) {
+      const local = await tryLocalOllama();
+      if (local) return local;
+    }
 
     const credentials =
       userId === '__server_default__'
@@ -618,7 +627,7 @@ export class AiService {
     }
 
     // Nenhum provedor online respondeu: usa a IA local como reserva.
-    const local = await tryLocalOllama();
+    const local = opts.preferLocal ? null : await tryLocalOllama();
     if (local) return local;
     // Todos os disponiveis bateram no limite agora.
     if (!lastError || this.isLimitError(lastError)) return null;

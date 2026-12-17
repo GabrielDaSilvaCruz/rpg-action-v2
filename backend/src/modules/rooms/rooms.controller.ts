@@ -17,6 +17,13 @@ import { ListRoomsUseCase } from './use-cases/list-rooms.use-case';
 import { GetRoomByIdUseCase } from './use-cases/get-room-by-id.use-case';
 import { CreateRoomDto } from './dto/create-room.dto';
 import { IStorageService, STORAGE_SERVICE_TOKEN } from '../../core/contracts/storage.service.interface';
+import {
+  GeminiTtsUnavailable,
+  geminiTtsStatus,
+  getCachedGeminiTts,
+  isGeminiTtsConfigured,
+  synthesizeGeminiTts,
+} from './npc-ai/gemini-tts';
 
 @Controller()
 export class RoomsController {
@@ -44,19 +51,57 @@ export class RoomsController {
   }
 
   /**
-   * Voz dos NPCs: repassa para o serviço de voz (container `tts`, vozes
-   * neurais do Edge) e devolve o MP3. Só vozes e ajustes da lista abaixo.
+   * Voz dos NPCs: Gemini TTS (GEMINI_TTS_MODEL, padrão gemini-3.8-flash-tts)
+   * devolvendo WAV. Para poupar a cota, só gasta chamada nova nas respostas
+   * de conversa com o jogador (prio=talk), a menos que GEMINI_TTS_SCOPE=all.
+   * Falas já geradas saem do cache em disco de graça. Sem chave, sem cota ou
+   * com erro, usa o serviço antigo (container `tts`, vozes do Edge).
    */
+  @Get('tts/status')
+  ttsStatus() {
+    return { ...geminiTtsStatus(), scope: process.env.GEMINI_TTS_SCOPE === 'all' ? 'all' : 'talk' };
+  }
+
   @Get('tts')
   async npcVoice(
     @Query('text') text: string,
     @Query('voice') voice: string,
     @Query('rate') rate: string,
     @Query('pitch') pitch: string,
+    @Query('gvoice') gvoice: string,
+    @Query('style') style: string,
+    @Query('prio') prio: string,
     @Res() res: any
   ) {
     const clean = String(text || '').trim().slice(0, 400);
     if (!clean) throw new BadRequestException('Texto vazio');
+
+    if (isGeminiTtsConfigured()) {
+      const geminiReq = { text: clean, voice: gvoice || voice, style };
+      const sendWav = (wav: Buffer) => {
+        res.header('Content-Type', 'audio/wav');
+        res.header('Cache-Control', 'public, max-age=86400');
+        res.send(wav);
+      };
+      const cached = getCachedGeminiTts(geminiReq);
+      if (cached) {
+        sendWav(cached);
+        return;
+      }
+      const spendQuota = prio === 'talk' || process.env.GEMINI_TTS_SCOPE === 'all';
+      if (spendQuota) {
+        try {
+          const { wav } = await synthesizeGeminiTts(geminiReq);
+          sendWav(wav);
+          return;
+        } catch (err: any) {
+          if (!(err instanceof GeminiTtsUnavailable)) {
+            console.warn('[TTS] Gemini falhou, usando voz reserva do Edge:', err?.message || err);
+          }
+        }
+      }
+    }
+
     const allowed = new Set([
       'pt-BR-AntonioNeural',
       'pt-BR-FranciscaNeural',

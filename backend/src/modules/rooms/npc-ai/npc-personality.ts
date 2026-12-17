@@ -42,6 +42,32 @@ export interface NpcSocialProfile {
   traits: string[];
 }
 
+/**
+ * Quanto o personagem gosta de conversar, lido SÓ do que o Mestre escreveu
+ * (resumo, contexto e notas da ficha). Sem nada escrito, fica "normal".
+ */
+export function chattinessOf(mini: MiniatureData): 'talkative' | 'quiet' | 'normal' {
+  const sheet = (mini.sheet || {}) as Record<string, unknown>;
+  const text = [mini.aiDescription, sheet.aiContext, sheet.notes]
+    .map((value) => String(value || ''))
+    .join(' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  // Negações primeiro: "não gosta de conversar" não pode virar tagarela.
+  if (
+    /\b(?:nao|nunca|odeia|detesta|evita)\s+(?:gosta\s+de\s+)?(?:conversa|falar|papo|bate-papo)|\bfala\s+pouco\b|\b(?:calad|quiet|silencios|reservad|timid|introvert|de poucas palavras|lacoic|fechad)/.test(text)
+  ) {
+    return 'quiet';
+  }
+  if (
+    /\bgosta\s+(?:muito\s+)?de\s+(?:conversar|falar|papo|contar)|\badora\s+(?:conversar|falar|papo|contar)|\b(?:tagarel|falador|faladeir|conversador|comunicativ|sociavel|extrovert|expansiv|fofoqueir|falante|puxa (?:assunto|papo|conversa))/.test(text)
+  ) {
+    return 'talkative';
+  }
+  return 'normal';
+}
+
 /** Personalidade social deduzida do resumo, ficha, nome e modelo. */
 export function socialProfileOf(mini: MiniatureData): NpcSocialProfile {
   const text = identityText(mini);
@@ -49,18 +75,19 @@ export function socialProfileOf(mini: MiniatureData): NpcSocialProfile {
     'female', 'feminina', 'mulher', 'elfa', 'bruxa', 'rainha', 'duquesa', 'princesa',
     'dama', 'garota', 'moça', 'moca', 'baronesa', 'condessa', 'countess', 'feiticeira',
   ]);
-  const explicitlyJealous = has(text, ['ciument', 'possessiv']);
+  // Ciúme só quando a ficha/resumo diz: nada de traço automático por gênero.
   const notJealous = has(text, ['sem ciúme', 'sem ciume', 'não sente ciúme', 'nao sente ciume', 'desapegad']);
+  const explicitlyJealous = !notJealous && has(text, ['ciument', 'possessiv']);
   const traits: string[] = [];
   if (feminine) traits.push('feminina');
-  if (explicitlyJealous || (feminine && !notJealous)) traits.push('ciumenta quando recebe interesse romântico');
+  if (explicitlyJealous) traits.push('ciumenta quando recebe interesse romântico');
   if (has(text, ['romântic', 'romantic', 'sedutor', 'sedutora', 'apaixonad'])) traits.push('romântica');
   if (has(text, ['tímid', 'timid', 'reservad', 'quieta', 'quieto'])) traits.push('tímida e reservada');
   if (has(text, ['leal', 'protetor', 'protetora', 'guarda-costas'])) traits.push('leal e protetora');
   if (has(text, ['curios', 'fofoqueir', 'investigador'])) traits.push('curiosa');
   if (has(text, ['agressiv', 'hostil', 'cruel', 'impaciente'])) traits.push('agressiva');
   if (has(text, ['gentil', 'amigável', 'amigavel', 'pacifista', 'calma', 'calmo'])) traits.push('gentil');
-  return { feminine, jealous: explicitlyJealous || (feminine && !notJealous), traits };
+  return { feminine, jealous: explicitlyJealous, traits };
 }
 
 export function profileOf(mini: MiniatureData): NpcProfile {

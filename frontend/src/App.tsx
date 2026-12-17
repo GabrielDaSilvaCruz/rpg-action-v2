@@ -1571,12 +1571,19 @@ export default function App() {
                 // Voz falada (texto do balão lido em voz alta, voz própria de cada NPC).
                 npcTts.speak({
                   miniId: speech.miniId,
+                  name: speaker?.name,
+                  raceOrType: speaker?.sheet?.raceOrType,
+                  classOrRole: speaker?.sheet?.classOrRole,
+                  assetId: speaker?.assetId,
+                  assetName: speaker?.assetName,
+                  description: speaker?.aiDescription,
                   hint: [speaker?.name, speaker?.sheet?.raceOrType, speaker?.sheet?.classOrRole]
                     .filter(Boolean)
                     .join(' '),
                   text: speech.text,
                   kind: speech.voice,
                   shout: speech.shout,
+                  talk: speech.talk,
                 });
               } else if (speech.voice) {
                 // Vem de onde o NPC está: perto alto, longe baixinho; de outra

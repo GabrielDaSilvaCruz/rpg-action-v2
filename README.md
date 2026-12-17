@@ -23,7 +23,7 @@ rpg-action-v2/
 │   │       └── rooms/          # Salas: Use Cases e WebSocket Gateway (tempo real do VTT)
 │   └── package.json
 │
-└── frontend/                   # 🎨 Next.js 15 (App Router) + React 19 + Three.js + Tailwind
+├── frontend/                   # 🎨 Next.js 15 (App Router) + React 19 + Three.js + Tailwind
     ├── Dockerfile
     ├── src/
     │   ├── app/                # App Router (layout.tsx e page.tsx)
@@ -32,6 +32,11 @@ rpg-action-v2/
     │   ├── utils/              # Map Presets, History, Youtube Music, Backend URL
     │   └── types/              # Tipagens completas do VTT (vtt.ts)
     └── package.json
+
+└── character-creator/          # 🧝 Aplicação separada para criar e exportar personagens GLB
+    ├── blender/                # Validação e exportação automatizada pelo Blender
+    ├── src/                    # Editor React + Three.js
+    └── README.md               # Fluxo Blender → GLB → navegador
 ```
 
 ---
@@ -76,6 +81,22 @@ docker compose up --build
    npm install
    npm run dev
    ```
+
+## 🧝 Criador de personagens GLB
+
+O editor independente **Forja de Heróis** importa personagens preparados no Blender,
+detecta Shape Keys, materiais, partes e animações e exporta o resultado novamente em
+GLB. Ele não depende do frontend ou do backend principal.
+
+```bash
+cd character-creator
+npm install
+npm run dev
+```
+
+Abra [http://localhost:4173](http://localhost:4173). As instruções de preparação e o
+comando de exportação do Blender estão em
+[`character-creator/README.md`](character-creator/README.md).
 
 ## Assistente de IA
 

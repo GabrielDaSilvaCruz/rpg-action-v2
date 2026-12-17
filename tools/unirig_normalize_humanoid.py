@@ -8,7 +8,7 @@ Normalizador automatico de personagens humanoides riggados pelo UniRig (Blender 
      usando os pesos neurais do UniRig + capsulas anatomicas ao redor dos ossos + poda de ilhas flutuantes.
   5. Re-posiciona os membros em uma A-Pose simetrica limpa (estilo Mixamo/AccuRIG) e aplica como nova
      Rest Pose (facilita qualquer animacao de andar/correr/atacar e equipar armas na mao!).
-  6. Exporta o GLB limpo, leve (~45-60k tris), virado para frente e com esqueleto UniRig intacto.
+  6. Em modo HQ, transfere o rig do proxy para a malha/PBR originais e exporta sem perdas.
 """
 
 import os
@@ -268,7 +268,16 @@ def dist_point_to_seg(p, a, b):
     return (p - proj).length
 
 
-def strip_weapons_and_capes(mesh_obj, arm_obj, rig_info, strip_weapons=True, strip_capes=True, fill_holes=True, burly=False):
+def strip_weapons_and_capes(
+    mesh_obj,
+    arm_obj,
+    rig_info,
+    strip_weapons=True,
+    strip_capes=True,
+    fill_holes=True,
+    burly=False,
+    preserve_details=False,
+):
     """
     Remove armas fundidas (espadas, machados, cajados, escudos) e capas usando:
       1. Pesos neurais do UniRig + capsulas anatomicas conservadoras ao redor dos ossos reais
@@ -398,6 +407,10 @@ def strip_weapons_and_capes(mesh_obj, arm_obj, rig_info, strip_weapons=True, str
     bm = bmesh.new()
     bm.from_mesh(mesh_obj.data)
     bm.verts.ensure_lookup_table()
+    # Nao preencher aberturas que ja faziam parte do modelo (roupas, olhos, boca etc.).
+    original_boundary = {
+        tuple(sorted((e.verts[0].index, e.verts[1].index))) for e in bm.edges if e.is_boundary
+    }
 
     faces_del = [f for f in bm.faces if sum(1 for v in f.verts if v.index in del_verts) >= 2]
     if faces_del:
@@ -439,7 +452,8 @@ def strip_weapons_and_capes(mesh_obj, arm_obj, rig_info, strip_weapons=True, str
         r = find(i)
         comp_counts[r] = comp_counts.get(r, 0) + 1
 
-    if comp_counts:
+    scrap_verts = []
+    if comp_counts and not preserve_details:
         main_root = max(comp_counts, key=comp_counts.get)
         main_size = comp_counts[main_root]
         # Remove qualquer ilha desconectada menor que 2.5% do corpo (ex.: ponta de espada flutuante!)
@@ -454,12 +468,19 @@ def strip_weapons_and_capes(mesh_obj, arm_obj, rig_info, strip_weapons=True, str
     if fill_holes:
         bm.verts.ensure_lookup_table()
         bm.edges.ensure_lookup_table()
-        boundary_edges = [e for e in bm.edges if e.is_boundary]
+        boundary_edges = [
+            e
+            for e in bm.edges
+            if e.is_boundary
+            and tuple(sorted((e.verts[0].index, e.verts[1].index))) not in original_boundary
+        ]
         if 0 < len(boundary_edges) <= 3500:
-            boundary_verts = list({v for e in boundary_edges for v in e.verts})
-            bmesh.ops.remove_doubles(bm, verts=boundary_verts, dist=max(1e-4, 0.002 * H))
-            bm.edges.ensure_lookup_table()
-            boundary_edges = [e for e in bm.edges if e.is_boundary]
+            if not preserve_details:
+                boundary_verts = list({v for e in boundary_edges for v in e.verts})
+                bmesh.ops.remove_doubles(bm, verts=boundary_verts, dist=max(1e-4, 0.002 * H))
+                bm.verts.index_update()
+                bm.edges.ensure_lookup_table()
+                boundary_edges = [e for e in bm.edges if e.is_boundary]
             if 0 < len(boundary_edges) <= 3500:
                 res = bmesh.ops.holes_fill(bm, edges=boundary_edges, sides=64)
                 new_faces = res.get("faces") or []
@@ -479,7 +500,7 @@ def strip_weapons_and_capes(mesh_obj, arm_obj, rig_info, strip_weapons=True, str
             mat.use_backface_culling = False
 
 
-def normalize_to_apose(mesh_obj, arm_obj, rig_info):
+def normalize_to_apose(mesh_objs, arm_obj, rig_info):
     """
     Ajusta suavemente bracos e pernas para uma A-Pose simetrica limpa (~28° de abertura nos bracos,
     pernas retas verticais) e grava como nova Rest Pose da Armature + malha!
@@ -542,11 +563,14 @@ def normalize_to_apose(mesh_obj, arm_obj, rig_info):
     bpy.ops.object.mode_set(mode="OBJECT")
 
     # Aplica a A-Pose permanentemente na malha e na Rest Pose do esqueleto!
-    bpy.context.view_layer.objects.active = mesh_obj
-    arm_mod = next((m for m in mesh_obj.modifiers if m.type == "ARMATURE"), None)
-    if arm_mod:
-        mod_name = arm_mod.name
-        bpy.ops.object.modifier_apply(modifier=mod_name)
+    # Grava a deformacao em todas as partes do personagem antes de trocar a Rest Pose.
+    for mesh_obj in mesh_objs:
+        bpy.ops.object.select_all(action="DESELECT")
+        mesh_obj.select_set(True)
+        bpy.context.view_layer.objects.active = mesh_obj
+        arm_mod = next((m for m in mesh_obj.modifiers if m.type == "ARMATURE"), None)
+        if arm_mod:
+            bpy.ops.object.modifier_apply(modifier=arm_mod.name)
 
     bpy.context.view_layer.objects.active = arm_obj
     bpy.ops.object.mode_set(mode="POSE")
@@ -554,26 +578,101 @@ def normalize_to_apose(mesh_obj, arm_obj, rig_info):
     bpy.ops.object.mode_set(mode="OBJECT")
 
     # Reconecta o modificador Armature preservando 100% dos vertex groups neurais do UniRig!
-    new_mod = mesh_obj.modifiers.new(name="Armature", type="ARMATURE")
-    new_mod.object = arm_obj
+    for mesh_obj in mesh_objs:
+        new_mod = mesh_obj.modifiers.new(name="Armature", type="ARMATURE")
+        new_mod.object = arm_obj
     print("    ✅ A-Pose aplicada como nova Rest Pose!", flush=True)
 
 
-def process_file(src_glb, dst_glb, rot_y_deg=0.0, strip_weapons=True, strip_capes=True, apply_apose=True, fill_holes=True, burly=False):
+def transfer_proxy_rig_to_highres(highres_glb, proxy_mesh, arm_obj):
+    """Transfere pesos do proxy UniRig para a malha original sem tocar em UV/PBR/geometria."""
+    before = set(bpy.context.scene.objects)
+    bpy.ops.import_scene.gltf(filepath=highres_glb)
+    imported = [obj for obj in bpy.context.scene.objects if obj not in before]
+    highres_meshes = [obj for obj in imported if obj.type == "MESH"]
+    imported_armatures = [obj for obj in imported if obj.type == "ARMATURE"]
+    if not highres_meshes:
+        raise RuntimeError("Malha original HQ nao encontrada")
+    if not proxy_mesh.vertex_groups:
+        raise RuntimeError("Proxy UniRig sem pesos para transferir")
+
+    # Descarta rigs antigos do arquivo original, preservando transformacao mundial das malhas.
+    for mesh_obj in highres_meshes:
+        if mesh_obj.parent and mesh_obj.parent.type == "ARMATURE":
+            world = mesh_obj.matrix_world.copy()
+            mesh_obj.parent = None
+            mesh_obj.matrix_world = world
+        for mod in list(mesh_obj.modifiers):
+            if mod.type == "ARMATURE":
+                mesh_obj.modifiers.remove(mod)
+        for group in list(mesh_obj.vertex_groups):
+            mesh_obj.vertex_groups.remove(group)
+        for group in proxy_mesh.vertex_groups:
+            mesh_obj.vertex_groups.new(name=group.name)
+
+        bpy.ops.object.select_all(action="DESELECT")
+        mesh_obj.select_set(True)
+        bpy.context.view_layer.objects.active = mesh_obj
+        transfer = mesh_obj.modifiers.new(name="UniRig_HQ_WeightTransfer", type="DATA_TRANSFER")
+        transfer.object = proxy_mesh
+        transfer.use_vert_data = True
+        transfer.data_types_verts = {"VGROUP_WEIGHTS"}
+        transfer.vert_mapping = "POLYINTERP_NEAREST"
+        transfer.layers_vgroup_select_src = "ALL"
+        transfer.layers_vgroup_select_dst = "NAME"
+        transfer.mix_mode = "REPLACE"
+        transfer.mix_factor = 1.0
+        bpy.ops.object.modifier_apply(modifier=transfer.name)
+
+        arm_mod = mesh_obj.modifiers.new(name="Armature", type="ARMATURE")
+        arm_mod.object = arm_obj
+        for mat in mesh_obj.data.materials:
+            if mat:
+                mat.use_backface_culling = False
+
+    for old_arm in imported_armatures:
+        bpy.data.objects.remove(old_arm, do_unlink=True)
+
+    total_tris = sum(len(obj.data.polygons) for obj in highres_meshes)
+    print(
+        f"    ✨ Rig transferido para malha HQ: {total_tris:,} triangulos, {len(highres_meshes)} objeto(s)",
+        flush=True,
+    )
+    return highres_meshes
+
+
+def process_file(
+    src_glb,
+    dst_glb,
+    rot_y_deg=0.0,
+    strip_weapons=True,
+    strip_capes=True,
+    apply_apose=True,
+    fill_holes=True,
+    burly=False,
+    highres_glb="",
+):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=src_glb)
 
     # Remove objetos auxiliares sem skin (ex.: Icosphere do UniRig)
-    for obj in list(bpy.context.scene.objects):
+    proxy_meshes = [obj for obj in bpy.context.scene.objects if obj.type == "MESH"]
+    for obj in list(proxy_meshes):
         if obj.type == "MESH" and (obj.name.startswith("Icosphere") or len(obj.vertex_groups) == 0):
             bpy.data.objects.remove(obj, do_unlink=True)
 
     arm_obj = next((o for o in bpy.context.scene.objects if o.type == "ARMATURE"), None)
-    mesh_objs = [o for o in bpy.context.scene.objects if o.type == "MESH"]
-    if not arm_obj or not mesh_objs:
+    proxy_meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
+    if not arm_obj or not proxy_meshes:
         raise RuntimeError("Armature ou Mesh nao encontrado no GLB do UniRig")
 
-    # Se houver multiplos meshes, usa o principal
+    proxy_mesh = max(proxy_meshes, key=lambda o: len(o.data.vertices))
+    if highres_glb and os.path.exists(highres_glb):
+        mesh_objs = transfer_proxy_rig_to_highres(highres_glb, proxy_mesh, arm_obj)
+        for old_proxy in proxy_meshes:
+            bpy.data.objects.remove(old_proxy, do_unlink=True)
+    else:
+        mesh_objs = proxy_meshes
     mesh_obj = max(mesh_objs, key=lambda o: len(o.data.vertices))
 
     # Alinha rotacao de frente (+Z no glTF = rotacao ao redor de Z no Blender!)
@@ -600,29 +699,60 @@ def process_file(src_glb, dst_glb, rot_y_deg=0.0, strip_weapons=True, strip_cape
             flush=True,
         )
         if strip_weapons or strip_capes:
-            strip_weapons_and_capes(mesh_obj, arm_obj, rig_info, strip_weapons=strip_weapons, strip_capes=strip_capes, fill_holes=fill_holes, burly=burly)
+            for part in list(mesh_objs):
+                if len(part.data.vertices) == 0:
+                    continue
+                strip_weapons_and_capes(
+                    part,
+                    arm_obj,
+                    rig_info,
+                    strip_weapons=strip_weapons,
+                    strip_capes=strip_capes,
+                    fill_holes=fill_holes,
+                    burly=burly,
+                    preserve_details=bool(highres_glb),
+                )
         else:
             # Garante doubleSided=True mesmo quando nao ha corte de arma/capa
-            for mat in mesh_obj.data.materials:
-                if mat:
-                    mat.use_backface_culling = False
+            for part in mesh_objs:
+                for mat in part.data.materials:
+                    if mat:
+                        mat.use_backface_culling = False
         if apply_apose:
-            normalize_to_apose(mesh_obj, arm_obj, rig_info)
+            normalize_to_apose(mesh_objs, arm_obj, rig_info)
 
     # Centraliza X/Y na origem e encosta os pes em Z=0 (Y=0 no glTF)
     bpy.context.view_layer.update()
-    world_verts = [mesh_obj.matrix_world @ v.co for v in mesh_obj.data.vertices]
-    if world_verts:
-        min_z = min(v.z for v in world_verts)
-        cx = 0.5 * (min(v.x for v in world_verts) + max(v.x for v in world_verts))
-        cy = 0.5 * (min(v.y for v in world_verts) + max(v.y for v in world_verts))
+    min_x = min_y = min_z = float("inf")
+    max_x = max_y = float("-inf")
+    vertex_count = 0
+    for obj in mesh_objs:
+        for vertex in obj.data.vertices:
+            co = obj.matrix_world @ vertex.co
+            min_x, max_x = min(min_x, co.x), max(max_x, co.x)
+            min_y, max_y = min(min_y, co.y), max(max_y, co.y)
+            min_z = min(min_z, co.z)
+            vertex_count += 1
+    if vertex_count:
+        cx = 0.5 * (min_x + max_x)
+        cy = 0.5 * (min_y + max_y)
         shift = Vector((-cx, -cy, -min_z))
-        arm_obj.location += shift
-        if mesh_obj.parent is None:
-            mesh_obj.location += shift
+        roots = set()
+        for obj in [arm_obj] + mesh_objs:
+            root = obj
+            while root.parent:
+                root = root.parent
+            roots.add(root)
+        for root in roots:
+            root.location += shift
         bpy.context.view_layer.update()
 
     os.makedirs(os.path.dirname(os.path.abspath(dst_glb)), exist_ok=True)
+    # O original HQ foi previamente decodificado para PNG. AUTO faz o Blender
+    # manter PNG sem perdas; "PNG" nao e um enum valido do exporter glTF 4.2.
+    image_format = os.environ.get("UNIRIG_EXPORT_IMAGE_FORMAT", "AUTO").upper()
+    if image_format not in {"JPEG", "WEBP", "AUTO", "NONE"}:
+        image_format = "AUTO"
     bpy.ops.export_scene.gltf(
         filepath=dst_glb,
         export_format="GLB",
@@ -630,13 +760,17 @@ def process_file(src_glb, dst_glb, rot_y_deg=0.0, strip_weapons=True, strip_cape
         export_normals=True,
         export_materials="EXPORT",
         export_skins=True,
-        export_image_format="WEBP",
+        export_image_format=image_format,
+        export_image_quality=100,
     )
     print(f"    💾 Salvo: {dst_glb} ({os.path.getsize(dst_glb)/1e6:.2f} MB)", flush=True)
 
 
 if __name__ == "__main__":
-    # Uso: python unirig_normalize_humanoid.py <src.glb> <dst.glb> [rotYDeg] [stripWeapons=1] [stripCapes=1] [applyAPose=1] [fillHoles=1] [burly=0]
+    # Uso: python ... <proxy_rig.glb> <dst.glb> [...] [burly=0] [highres_original.glb]
+    # Tambem roda dentro do Blender: blender -b -P unirig_normalize_humanoid.py -- <args>
+    if "--" in sys.argv:
+        sys.argv = [sys.argv[0]] + sys.argv[sys.argv.index("--") + 1 :]
     src = sys.argv[1]
     dst = sys.argv[2]
     rot_y = float(sys.argv[3]) if len(sys.argv) > 3 else 0.0
@@ -645,7 +779,18 @@ if __name__ == "__main__":
     ap = (sys.argv[6] != "0") if len(sys.argv) > 6 else True
     fh = (sys.argv[7] != "0") if len(sys.argv) > 7 else True
     bu = (sys.argv[8] == "1") if len(sys.argv) > 8 else False
-    process_file(src, dst, rot_y_deg=rot_y, strip_weapons=sw, strip_capes=sc, apply_apose=ap, fill_holes=fh, burly=bu)
+    highres = sys.argv[9] if len(sys.argv) > 9 else ""
+    process_file(
+        src,
+        dst,
+        rot_y_deg=rot_y,
+        strip_weapons=sw,
+        strip_capes=sc,
+        apply_apose=ap,
+        fill_holes=fh,
+        burly=bu,
+        highres_glb=highres,
+    )
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(0)

@@ -54,6 +54,10 @@ services:
       dockerfile: Dockerfile
     container_name: rpg_v2_backend
     restart: unless-stopped
+    # Carrega a chave Gemini mantida em backend/.env. As variaveis abaixo
+    # continuam tendo precedencia para banco/rede dentro do Docker.
+    env_file:
+      - ./backend/.env
     ports:
       - "3001:3001"
     environment:
@@ -69,11 +73,13 @@ services:
       NPC_AI_MODE: "${NPC_AI_MODE:-hybrid}"
       OLLAMA_ENABLED: "${OLLAMA_ENABLED:-true}"
       OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://host.docker.internal:11435/v1}"
-      OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen2.5:1.5b}"
-      # 0 = roda 100% na CPU (0% VRAM/GPU) para nunca travar o WebGL 3D do jogo
-      OLLAMA_NUM_GPU: "${OLLAMA_NUM_GPU:-99}"
-      OLLAMA_NUM_CTX: "${OLLAMA_NUM_CTX:-3072}"
+      # Llama 3.2 local de 3B: segue ficha/formato muito melhor que o Qwen 1.5B.
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-assistente-ia:latest}"
+      # MX350 2 GB: 12/29 camadas na GPU deixam espaço para contexto e WebGL.
+      OLLAMA_NUM_GPU: "${OLLAMA_NUM_GPU:-12}"
+      OLLAMA_NUM_CTX: "${OLLAMA_NUM_CTX:-4096}"
       OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-15m}"
+      # Voz dos NPCs: respostas diretas usam Gemini; ambiente cai no Edge.
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

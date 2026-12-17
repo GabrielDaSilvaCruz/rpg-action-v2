@@ -2536,6 +2536,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         enableWalkAnimation: !mini.isPropOnly,
         autoRig: effectiveAutoRig,
         rigConfig: effectiveRigConfig,
+        walkClipName: mini.walkClipName,
+        runClipName: mini.runClipName,
         resinBump: textures.resinBump,
         stoneMap: textures.chessStoneMap,
         stoneBump: textures.chessStoneBump,

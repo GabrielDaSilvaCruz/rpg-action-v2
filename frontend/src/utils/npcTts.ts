@@ -4,8 +4,8 @@ import { audioSynth, SoundPosition } from '../engine/audioSynth';
 /*
  * Voz dos NPCs: lê em voz alta a fala do balão.
  *
- * Usa as vozes neurais do servidor (/api/tts -> container `tts`, vozes do
- * Edge: Antonio para homens, Francisca para mulheres). Cada NPC fica
+ * Usa o Gemini TTS do servidor (/api/tts -> gemini-3.8-flash-tts, com voz e
+ * direção de atuação por tipo de personagem; reserva: vozes do Edge). Cada NPC fica
  * sempre com a mesma voz, tom e ritmo (escolhidos pelo id), para dar para
  * reconhecer quem fala. Se o serviço de voz falhar, a fala fica só no texto
  * (não usa a voz robótica do navegador).
@@ -15,11 +15,20 @@ export type NpcVoiceKind = 'goblin' | 'undead' | 'monster' | 'human';
 
 interface SpeakRequest {
   miniId: string;
-  /** Nome + raça/classe da ficha: usado para saber se é personagem feminina. */
+  /** Texto legado agregado; os campos estruturados abaixo têm prioridade. */
   hint?: string;
+  name?: string;
+  raceOrType?: string;
+  classOrRole?: string;
+  assetId?: string;
+  assetName?: string;
+  /** Conceito visual/comportamental individual escrito para o NPC. */
+  description?: string;
   text: string;
   kind?: NpcVoiceKind;
   shout?: boolean;
+  /** Prioriza Gemini TTS; falas ambientes continuam no Edge gratuito. */
+  talk?: boolean;
 }
 
 interface QueueItem extends SpeakRequest {
@@ -79,21 +88,36 @@ const FEMALE_VOICES = [
   'pt-PT-RaquelNeural',
 ] as const;
 
-/** Tipo de personagem deduzido do nome/raça/classe: muda voz e ritmo. */
+/** Tipo de personagem deduzido primeiro da raça e depois do papel/conceito. */
 type Archetype = 'elder' | 'young' | 'dwarf' | 'elf' | 'brute' | 'noble' | 'merchant' | 'common';
 
+const ELF_RE = /(?<!\p{L})(?:elf\p{L}*|fae|fada|sylv\p{L}*)(?!\p{L})/iu;
+const DWARF_RE = /(?<!\p{L})(?:an[aã]|an[aã]o|an[oõ]es|an[aã]s|dwarf\p{L}*)(?!\p{L})/iu;
+
 const ARCHETYPES: Array<[Archetype, RegExp]> = [
-  ['elder', /(velh|anci[aã]|s[aá]bi|avô|avó|eremita|abade|elder|old|ancient|sage|arquimago)/i],
-  ['young', /(jovem|crian[cç]a|menin|garot|aprendiz|escudeir|pajem|child|kid|boy|girl|young)/i],
-  ['dwarf', /(an[aã]o|an[aã]|dwarf|ferreir|mineir|smith)/i],
-  ['elf', /(elf|elfa|elfo|fada|fae|druid|sylv)/i],
-  ['brute', /(orc|ogr|troll|gigante|b[aá]rbar|brut|mercen[aá]ri|guarda|soldad|capit|guard|soldier|giant|barbarian)/i],
-  ['noble', /(rei|rainha|pr[ií]ncip|princesa|nobre|lord|lady|duque|duquesa|conde|bar[aã]o|imperad|sacerdot|cl[eé]rig|king|queen|noble|priest)/i],
-  ['merchant', /(mercad|comerci|vendedo|taverneir|estalajad|bardo|barda|merchant|innkeep|bard|trader)/i],
+  ['elder', /(?<!\p{L})(?:velh\p{L}*|anci[aã]\p{L}*|s[aá]bi\p{L}*|av[oó]|eremita|abade|elder|old|ancient|sage|arquimago)(?!\p{L})/iu],
+  ['young', /(?<!\p{L})(?:jovem|crian[cç]a|menin\p{L}*|garot\p{L}*|aprendiz|escudeir\p{L}*|pajem|child|kid|boy|girl|young)(?!\p{L})/iu],
+  ['brute', /(?<!\p{L})(?:orc\p{L}*|ogr\p{L}*|troll|gigante|b[aá]rbar\p{L}*|brut\p{L}*|mercen[aá]ri\p{L}*|guarda|soldad\p{L}*|capit[aã]\p{L}*|guard|soldier|giant|barbarian)(?!\p{L})/iu],
+  ['noble', /(?<!\p{L})(?:rei|rainha|pr[ií]ncip\p{L}*|princesa|nobre|lord|lady|duque|duquesa|conde|bar[aã]o|imperad\p{L}*|sacerdot\p{L}*|cl[eé]rig\p{L}*|king|queen|noble|priest)(?!\p{L})/iu],
+  ['merchant', /(?<!\p{L})(?:mercad\p{L}*|comerci\p{L}*|vendedo\p{L}*|taverneir\p{L}*|estalajad\p{L}*|bardo|barda|merchant|innkeep\p{L}*|bard|trader)(?!\p{L})/iu],
 ];
 
-function archetypeOf(hint?: string): Archetype {
-  const text = hint || '';
+function identityText(req: SpeakRequest): string {
+  return [req.name, req.raceOrType, req.classOrRole, req.assetId, req.assetName, req.description, req.hint]
+    .filter(Boolean)
+    .join(' ');
+}
+
+function archetypeOf(req: SpeakRequest): Archetype {
+  // Raça e nome do asset mandam no conceito. Assim "elfa arcana" nunca vira
+  // anã só porque "arcana" contém as letras "ana".
+  const racial = [req.raceOrType, req.assetId, req.assetName, req.name].filter(Boolean).join(' ');
+  if (ELF_RE.test(racial)) return 'elf';
+  if (DWARF_RE.test(racial)) return 'dwarf';
+
+  const text = identityText(req);
+  if (ELF_RE.test(text)) return 'elf';
+  if (DWARF_RE.test(text)) return 'dwarf';
   for (const [kind, re] of ARCHETYPES) if (re.test(text)) return kind;
   return 'common';
 }
@@ -112,8 +136,9 @@ function pick<T>(seed: string, list: readonly T[]): T {
  */
 function voiceProfile(req: SpeakRequest): { voice: string; pitch: number; rate: number } {
   const id = req.miniId;
-  const feminine = isFeminine(req.hint);
-  const archetype = archetypeOf(req.hint);
+  const concept = identityText(req);
+  const feminine = isFeminine(concept);
+  const archetype = archetypeOf(req);
 
   // Criaturas: mesmas vozes naturais, só um pouco mais graves/lentas ou
   // agudas/rápidas (antes era ±16 Hz, que soava metálico).
@@ -168,13 +193,53 @@ function speechUrl(req: SpeakRequest): string {
   const rate = Math.max(-50, Math.min(50, p.rate + (req.shout ? 6 : 0)));
   // Grito: um pouco mais agudo e rápido, como alguém exaltado.
   p.pitch = Math.max(-20, Math.min(20, p.pitch + (req.shout ? 3 : 0)));
+  const g = geminiProfile(req);
   const params = new URLSearchParams({
     text: req.text,
     voice: p.voice,
     pitch: signed(p.pitch, 'Hz'),
     rate: signed(rate, '%'),
+    gvoice: g.voice,
+    prio: req.talk ? 'talk' : 'ambient',
   });
   return apiUrl(`/api/tts?${params.toString()}`);
+}
+
+/*
+ * Gemini TTS: vozes pré-prontas. Cada NPC fica sempre
+ * com a mesma voz (escolhida pelo id dentro do tipo de personagem).
+ */
+const GEMINI_MALE: Record<Archetype | 'creature', readonly string[]> = {
+  elder: ['Gacrux', 'Rasalgethi', 'Iapetus'],
+  young: ['Puck', 'Achird', 'Zubenelgenubi'],
+  dwarf: ['Algieba', 'Alnilam', 'Sadaltager'],
+  elf: ['Enceladus', 'Umbriel', 'Iapetus'],
+  brute: ['Fenrir', 'Alnilam', 'Algenib'],
+  noble: ['Charon', 'Schedar', 'Orus'],
+  merchant: ['Puck', 'Achird', 'Sadaltager'],
+  common: ['Charon', 'Orus', 'Iapetus', 'Umbriel', 'Achird', 'Schedar'],
+  creature: ['Fenrir', 'Algenib', 'Gacrux'],
+};
+const GEMINI_FEMALE: Record<Archetype, readonly string[]> = {
+  elder: ['Sulafat', 'Vindemiatrix'],
+  young: ['Leda', 'Zephyr', 'Laomedeia'],
+  dwarf: ['Kore', 'Erinome'],
+  elf: ['Aoede', 'Despina', 'Achernar'],
+  brute: ['Kore', 'Erinome'],
+  noble: ['Pulcherrima', 'Callirrhoe', 'Vindemiatrix'],
+  merchant: ['Laomedeia', 'Autonoe', 'Sadachbia'],
+  common: ['Kore', 'Leda', 'Aoede', 'Autonoe', 'Callirrhoe', 'Despina'],
+};
+function geminiProfile(req: SpeakRequest): { voice: string } {
+  const id = req.miniId;
+  const concept = identityText(req);
+  const archetype = archetypeOf(req);
+  const feminine = isFeminine(concept);
+  const creature = req.kind && req.kind !== 'human' ? req.kind : null;
+  const voice = creature
+    ? pick(`${id}g`, GEMINI_MALE.creature)
+    : pick(`${id}g`, feminine ? GEMINI_FEMALE[archetype] : GEMINI_MALE[archetype]);
+  return { voice };
 }
 
 class NpcTts {

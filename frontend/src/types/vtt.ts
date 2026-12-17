@@ -206,6 +206,8 @@ export interface MiniatureData {
   pose?: 'standing' | 'lying'; // Postura sincronizada (ex.: deitado em uma cama)
   restingOnId?: string | null; // Objeto de cenário usado para descansar
   restingSlot?: number | null; // Vaga lateral em camas com mais de um lugar
+  walkClipName?: string; // Nome exato do clip de animação de caminhada embutido no GLB
+  runClipName?: string; // Nome exato do clip de animação de corrida embutido no GLB
 }
 
 export interface RoomUser {
@@ -243,6 +245,8 @@ export interface NpcSpeechEvent {
   shout: boolean;
   /** Pasta de vozes em /sfx/voices (goblin, undead, monster, human). */
   voice?: 'goblin' | 'undead' | 'monster' | 'human';
+  /** Resposta direta ao jogador: pode usar a pequena cota do Gemini TTS. */
+  talk?: boolean;
 }
 
 export interface BlockedMovementLogEntry {

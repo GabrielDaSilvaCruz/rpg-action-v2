@@ -1,5 +1,6 @@
 import { BaseStyle, FootprintSize, MiniFinish, ModelFormat, RigConfig } from '../types/vtt';
 import { CHARACTER_RIG_PRESETS } from './characterRigPresets';
+import { withCatalogVersion } from './catalogVersion';
 
 export type CatalogCategory =
   | 'home'
@@ -3818,6 +3819,9 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
 
 // Aplica as configuracoes homologadas de frente, proporcao e esqueleto 3D em todos os personagens/monstros
 for (const item of CURATED_3D_CATALOG) {
+  // Preview versionado: miniaturas regeneradas aparecem sem esperar o cache de 30 dias.
+  // (item.url fica canonico: e a chave usada pelas salas salvas e por resolveCatalogItemForMini.)
+  item.previewUrl = withCatalogVersion(item.previewUrl);
   const preset = CHARACTER_RIG_PRESETS[item.id];
   if (!preset) continue;
   if (preset.modelRotX !== undefined) item.modelRotX = preset.modelRotX;
