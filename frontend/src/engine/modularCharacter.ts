@@ -478,6 +478,17 @@ function buildRetargetedClips(
     { src: 'Jog_Fwd_Loop', outName: 'Running' },
     { src: 'Idle_Talking_Loop', outName: 'Talk' },
     { src: hasShieldLeft ? 'Idle_Shield_Loop' : hasMeleeRight ? 'Sword_Idle' : 'Idle_FoldArms_Loop', outName: 'Alert_Combat_Idle' },
+    { src: 'Sitting_Idle_Loop', outName: 'Sit_Idle' },
+    { src: 'Sitting_Enter', outName: 'Sit_Enter' },
+    { src: 'Sitting_Exit', outName: 'Sit_Exit' },
+    { src: 'LayToIdle', outName: 'Lay_To_Idle' },
+    { src: 'Crouch_Idle_Loop', outName: 'Crouch_Idle' },
+    { src: 'Crouch_Fwd_Loop', outName: 'Crouch_Walk' },
+    { src: 'PickUp_Table', outName: 'Pickup_Item' },
+    { src: 'Interact', outName: 'Interact_Action' },
+    { src: 'Consume', outName: 'Consume_Potion' },
+    { src: 'Roll', outName: 'Roll_Action' },
+    { src: 'Dance_Loop', outName: 'Dance_Emote' },
     { src: 'Hit_Chest', outName: 'Hit_React' },
     { src: 'Death01', outName: 'Death' },
   ];
@@ -597,11 +608,28 @@ function applyMaterialVariant(
   });
 }
 
-function createWeaponGripPivot(
+export interface WeaponHolsterControl {
+  setDrawn: (drawn: boolean) => void;
+  isDrawn: () => boolean;
+}
+
+interface WeaponAttachmentSlot {
+  pivot: THREE.Group;
+  handBone: THREE.Bone;
+  backBone: THREE.Bone | null;
+  handPos: THREE.Vector3;
+  handRot: THREE.Euler;
+  backPos: THREE.Vector3;
+  backRot: THREE.Euler;
+}
+
+function createWeaponSlot(
   weaponObj: THREE.Object3D,
   option: QuaterniusWeaponOption,
-  hand: 'right' | 'left'
-): THREE.Group {
+  hand: 'right' | 'left',
+  handBone: THREE.Bone,
+  backBone: THREE.Bone | null
+): WeaponAttachmentSlot {
   const pivot = new THREE.Group();
   pivot.name = hand === 'right' ? '__modular_weapon_r' : '__modular_weapon_l';
   pivot.userData.__modularWeapon = true;
@@ -619,37 +647,63 @@ function createWeaponGripPivot(
     model.scale.multiplyScalar(option.scale);
   }
 
-  // Coordenadas locais dos ossos hand_r / hand_l no rig universal Quaternius (glTF Y-up):
+  let handPos: THREE.Vector3;
+  let handRot: THREE.Euler;
+  let backPos: THREE.Vector3;
+  let backRot: THREE.Euler;
+
+  // Coordenadas locais dos ossos hand_r / hand_l e spine_03 no rig universal Quaternius (glTF Y-up):
   // hand_r: +Y = dedos, +Z = frente/polegar, +X = dorso da mao (cima)
   // hand_l: +Y = dedos, +Z = frente/polegar, -X = dorso da mao (fora do corpo)
-  // Armas no GLB: cabo em (0,0,0), lamina em +Y. Escudos: frente em +Z, topo em +Y, alcas em -Z.
+  // spine_03: +X = esquerda do corpo, +Y = cima, +Z = frente (peito), -Z = costas!
   if (option.kind === 'shield') {
     model.scale.multiplyScalar(0.82);
     if (hand === 'left') {
-      // Face frontal (+Z) -> -X (para fora do braco), topo (+Y) -> -Y (para o cotovelo)
-      pivot.position.set(-0.085, 0.02, 0.0);
-      pivot.rotation.set(0, -Math.PI / 2, Math.PI);
+      handPos = new THREE.Vector3(-0.085, 0.02, 0.0);
+      handRot = new THREE.Euler(0, -Math.PI / 2, Math.PI);
     } else {
-      pivot.position.set(0.085, 0.02, 0.0);
-      pivot.rotation.set(0, Math.PI / 2, Math.PI);
+      handPos = new THREE.Vector3(0.085, 0.02, 0.0);
+      handRot = new THREE.Euler(0, Math.PI / 2, Math.PI);
     }
+    // Nas costas: face frontal (+Z do escudo) voltada para tras (-Z do spine_03), sobrepondo a espada
+    backPos = new THREE.Vector3(0.0, 0.02, -0.23);
+    backRot = new THREE.Euler(-0.16, Math.PI, 0);
   } else if (option.kind === 'bow') {
-    // Arco segurado verticalmente no punho com a curva apontando para fora/frente
-    pivot.position.set(0, 0.085, 0.015);
-    if (hand === 'left') {
-      pivot.rotation.set(Math.PI / 2, 0, Math.PI);
-    } else {
-      pivot.rotation.set(Math.PI / 2, 0, 0);
-    }
+    handPos = new THREE.Vector3(0, 0.085, 0.015);
+    handRot = hand === 'left' ? new THREE.Euler(Math.PI / 2, 0, Math.PI) : new THREE.Euler(Math.PI / 2, 0, 0);
+    // Arco atravessado na diagonal nas costas
+    backPos = new THREE.Vector3(0.02, 0.04, -0.18);
+    backRot = new THREE.Euler(0, Math.PI / 2, -0.45);
   } else {
-    // Espadas, machados, adagas, martelos, lancas, tochas:
-    // Lamina (+Y) -> +Z (saindo pela frente do punho / lado do polegar)
-    pivot.position.set(0, 0.085, 0.015);
-    pivot.rotation.set(Math.PI / 2, 0, 0);
+    handPos = new THREE.Vector3(0, 0.085, 0.015);
+    handRot = new THREE.Euler(Math.PI / 2, 0, 0);
+    if (hand === 'right') {
+      // Cabo acima do ombro direito (-X, +Y), lamina descendo na diagonal para baixo-esquerda
+      backPos = new THREE.Vector3(-0.18, 0.21, -0.17);
+      backRot = new THREE.Euler(0.12, 0, Math.PI + 0.56);
+    } else {
+      // Arma secundaria: cabo acima do ombro esquerdo (+X, +Y), lamina descendo na diagonal oposta
+      backPos = new THREE.Vector3(0.18, 0.21, -0.17);
+      backRot = new THREE.Euler(0.12, 0, Math.PI - 0.56);
+    }
   }
 
   pivot.add(model);
-  return pivot;
+  return { pivot, handBone, backBone, handPos, handRot, backPos, backRot };
+}
+
+function applySlotState(slot: WeaponAttachmentSlot, drawn: boolean) {
+  const targetParent = drawn || !slot.backBone ? slot.handBone : slot.backBone;
+  if (slot.pivot.parent !== targetParent) {
+    targetParent.add(slot.pivot);
+  }
+  if (drawn || !slot.backBone) {
+    slot.pivot.position.copy(slot.handPos);
+    slot.pivot.rotation.copy(slot.handRot);
+  } else {
+    slot.pivot.position.copy(slot.backPos);
+    slot.pivot.rotation.copy(slot.backRot);
+  }
 }
 
 /**
@@ -664,7 +718,8 @@ export async function assembleQuaterniusCharacter(
   baseRawObj: THREE.Object3D,
   rawConfig: ModularEquipmentConfig | null | undefined,
   sourceUrl: string | undefined,
-  loadAssetFn: (url: string) => Promise<THREE.Object3D>
+  loadAssetFn: (url: string) => Promise<THREE.Object3D>,
+  initialDrawn = false
 ): Promise<THREE.Object3D> {
   const race = rawConfig?.race || inferRaceFromUrl(sourceUrl);
   const config: ModularEquipmentConfig = {
@@ -826,7 +881,10 @@ export async function assembleQuaterniusCharacter(
     );
   }
 
-  // Arma da mao direita
+  const weaponSlots: WeaponAttachmentSlot[] = [];
+  const backBone = targetBoneByName.get('spine_03') || targetBoneByName.get('spine_02') || null;
+
+  // Arma da mao direita (vai para hand_r em combate ou spine_03 nas costas fora de combate)
   if (config.rightHandWeapon && config.rightHandWeapon !== 'none') {
     const wOpt = QUATERNIUS_WEAPONS.find((w) => w.id === config.rightHandWeapon);
     const handR = targetBoneByName.get('hand_r');
@@ -834,15 +892,16 @@ export async function assembleQuaterniusCharacter(
       tasks.push(
         loadAssetFn(wOpt.url)
           .then((wRaw) => {
-            const pivot = createWeaponGripPivot(wRaw, wOpt, 'right');
-            handR.add(pivot);
+            const slot = createWeaponSlot(wRaw, wOpt, 'right', handR, backBone);
+            applySlotState(slot, initialDrawn);
+            weaponSlots.push(slot);
           })
           .catch(() => {})
       );
     }
   }
 
-  // Escudo ou arma secundaria na mao esquerda
+  // Escudo ou arma secundaria na mao esquerda (hand_l em combate / costas fora de combate)
   if (config.leftHandWeapon && config.leftHandWeapon !== 'none') {
     const wOpt = QUATERNIUS_WEAPONS.find((w) => w.id === config.leftHandWeapon);
     const handL = targetBoneByName.get('hand_l');
@@ -850,8 +909,9 @@ export async function assembleQuaterniusCharacter(
       tasks.push(
         loadAssetFn(wOpt.url)
           .then((wRaw) => {
-            const pivot = createWeaponGripPivot(wRaw, wOpt, 'left');
-            handL.add(pivot);
+            const slot = createWeaponSlot(wRaw, wOpt, 'left', handL, backBone);
+            applySlotState(slot, initialDrawn);
+            weaponSlots.push(slot);
           })
           .catch(() => {})
       );
@@ -867,6 +927,19 @@ export async function assembleQuaterniusCharacter(
   );
 
   await Promise.all(tasks);
+
+  let currentDrawn = initialDrawn;
+  const weaponHolster: WeaponHolsterControl = {
+    isDrawn: () => currentDrawn,
+    setDrawn: (drawn: boolean) => {
+      if (drawn === currentDrawn) return;
+      currentDrawn = drawn;
+      for (const slot of weaponSlots) {
+        applySlotState(slot, drawn);
+      }
+    },
+  };
+  charRoot.userData.weaponHolster = weaponHolster;
 
   if (ualBundle) {
     const retargeted = buildRetargetedClips(ualBundle, charRoot, config);

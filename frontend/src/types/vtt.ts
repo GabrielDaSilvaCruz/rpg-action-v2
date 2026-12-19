@@ -294,12 +294,16 @@ export interface MiniatureData {
   recruitedByUserId?: string; // Conta que recrutou este personagem pelo diálogo
   recruitedByName?: string; // Nome exibido do recrutador / grupo
   recruitedPlayerMiniId?: string; // Personagem que o recrutado segue continuamente
-  pose?: 'standing' | 'lying'; // Postura sincronizada (ex.: deitado em uma cama)
+  pose?: 'standing' | 'sitting' | 'lying' | 'crouching'; // Postura sincronizada (em pé, sentado, deitado, agachado)
+  /** Ação animada pontual sincronizada (pegar item, beber poção, interagir, rolar, dançar). */
+  actionAnim?: { kind: 'pickup' | 'consume' | 'interact' | 'roll' | 'dance'; seq: number } | null;
   restingOnId?: string | null; // Objeto de cenário usado para descansar
   restingSlot?: number | null; // Vaga lateral em camas com mais de um lugar
   walkClipName?: string; // Nome exato do clip de animação de caminhada embutido no GLB
   runClipName?: string; // Nome exato do clip de animação de corrida embutido no GLB
   modularEquipment?: ModularEquipmentConfig | null; // Configuracao modular de armadura, cabelo e armas destacaveis (Quaternius)
+  /** Quando true, mantem armas sacadas nas maos mesmo fora de batalha (tecla R). Quando falso/indefinido, ficam nas costas fora de combate. */
+  weaponsDrawn?: boolean;
   /** Quando preenchido num prop no chao, permite ao personagem pegar o item apertando Enter. */
   pickupItem?: PickupItemData | null;
   /** Mochila / inventario de itens coletados pelo personagem. */
@@ -656,6 +660,8 @@ export type ClientMessage =
         miniatures: Record<string, MiniatureData>;
         annotations: Record<string, MapAnnotation>;
         sceneId?: string;
+        activeSceneId?: string;
+        scenes?: Record<string, RoomScene>;
       };
     }
   | { type: 'mini:create'; payload: { mini: MiniatureData } }

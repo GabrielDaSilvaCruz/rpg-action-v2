@@ -1927,6 +1927,12 @@ export class RoomsGateway
         case 'map:restore':
         case 'room:preset': {
           if (msg.payload) {
+            if (msg.payload.scenes && typeof msg.payload.scenes === 'object') {
+              room.scenes = msg.payload.scenes;
+            }
+            if (msg.payload.activeSceneId) {
+              room.activeSceneId = msg.payload.activeSceneId;
+            }
             const targetSceneId = msg.payload.sceneId || room.activeSceneId || 'scene-default';
             if (msg.payload.preset || msg.payload.presetName) {
               room.presetName = msg.payload.preset || msg.payload.presetName;
@@ -1965,10 +1971,12 @@ export class RoomsGateway
               payload: {
                 presetName: room.presetName,
                 sceneId: targetSceneId,
+                activeSceneId: room.activeSceneId,
                 scenes: room.scenes,
                 tiles: room.tiles,
                 miniatures: room.miniatures,
                 annotations: room.annotations,
+                environment: (room as any).environment,
                 cols: room.cols,
                 rows: room.rows,
               },

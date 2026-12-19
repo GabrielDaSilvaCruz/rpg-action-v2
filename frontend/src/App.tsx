@@ -62,7 +62,7 @@ import {
   VALID_ENVIRONMENTS,
 } from './utils/aiScenario';
 import { canUserEditSheet, parseDiceFormula, resolveMiniSheet } from './utils/sheetTemplates';
-import { BOARD_COLS, BOARD_ROWS, buildMapPreset } from './utils/mapPresets';
+import { BOARD_COLS, BOARD_ROWS, buildConnectedDemoWorld, buildMapPreset } from './utils/mapPresets';
 import {
   getMiniCollisionDimensions,
   getMiniGridBounds,
@@ -1349,10 +1349,15 @@ export default function App() {
               tiles: msg.payload.tiles || prev.tiles,
               miniatures: msg.payload.miniatures || prev.miniatures,
               annotations: msg.payload.annotations || prev.annotations,
+              environment: msg.payload.environment || prev.environment,
               cols: msg.payload.cols || prev.cols,
               rows: msg.payload.rows || prev.rows,
+              activeSceneId: msg.payload.activeSceneId || prev.activeSceneId,
               scenes: msg.payload.scenes || prev.scenes,
             }));
+            if (msg.payload.activeSceneId && msg.payload.scenes?.[msg.payload.activeSceneId]) {
+              setViewSceneId(msg.payload.activeSceneId);
+            }
             break;
 
           case 'user:list':
@@ -2033,7 +2038,7 @@ export default function App() {
       });
       localMoveAtRef.current[id] = Date.now();
       sendWs({ type: 'mini:move', payload: { id, x, z, rotationY, sceneId: miniSceneId } });
-      if (existing.pose === 'lying') {
+      if (existing.pose === 'lying' || existing.pose === 'sitting') {
         sendWs({
           type: 'mini:update',
           payload: { id, patch: { pose: 'standing', restingOnId: null, restingSlot: null } },
@@ -2960,6 +2965,54 @@ export default function App() {
         curr.miniatures,
         curr.annotations || {}
       );
+      if (preset === 'demo_world') {
+        const world = buildConnectedDemoWorld();
+        const villageScene = world.scenes[world.activeSceneId];
+        const mergedMinis: Record<string, MiniatureData> = { ...world.miniatures };
+        // Preserva personagens criados pelos jogadores na entrada da Vila da Floresta
+        for (const [mid, m] of Object.entries(curr.miniatures || {})) {
+          if (!m.isPropOnly && !m.sheet?.isMonster && m.ownerName && m.ownerName !== '__GM__') {
+            mergedMinis[mid] = {
+              ...m,
+              x: world.spawnPoint.x,
+              z: world.spawnPoint.z,
+              sceneId: world.activeSceneId,
+            };
+          }
+        }
+        setRoomState((prev) => ({
+          ...prev,
+          presetName: villageScene.presetName,
+          activeSceneId: world.activeSceneId,
+          scenes: world.scenes,
+          cols: villageScene.cols,
+          rows: villageScene.rows,
+          environment: villageScene.environment,
+          tiles: villageScene.tiles,
+          annotations: villageScene.annotations,
+          miniatures: mergedMinis,
+        }));
+        setViewSceneId(world.activeSceneId);
+        setSelectedMiniId(null);
+        setSelectedAnnotationId(null);
+        sendWs({
+          type: 'map:restore',
+          payload: {
+            sceneId: world.activeSceneId,
+            activeSceneId: world.activeSceneId,
+            scenes: world.scenes,
+            presetName: villageScene.presetName,
+            cols: villageScene.cols,
+            rows: villageScene.rows,
+            environment: villageScene.environment,
+            tiles: villageScene.tiles,
+            annotations: villageScene.annotations,
+            miniatures: mergedMinis,
+          },
+        });
+        return;
+      }
+
       const next = buildMapPreset(preset);
       const targetSceneId = viewSceneIdRef.current || curr.activeSceneId || 'scene-default';
       // Vincula as miniaturas do cenario a cena ativa e preserva herois dos jogadores!
@@ -4371,7 +4424,10 @@ export default function App() {
       if (pickup.kind === 'coins') {
         const amount = pickup.coins || 50;
         const nextGold = (actor.gold || 0) + amount;
-        handleUpdateMini(actor.id, { gold: nextGold });
+        handleUpdateMini(actor.id, {
+          gold: nextGold,
+          actionAnim: { kind: 'pickup', seq: Date.now() },
+        });
         showPickupBanner(`+${amount} moedas de ouro! (Total: ${nextGold} PO)`);
         return;
       }
@@ -4401,7 +4457,10 @@ export default function App() {
         });
       }
 
-      const patch: Partial<MiniatureData> = { inventory: currentInv };
+      const patch: Partial<MiniatureData> = {
+        inventory: currentInv,
+        actionAnim: { kind: 'pickup', seq: Date.now() },
+      };
       let notice = `Guardou na Mochila: ${item.name.replace(/\s*\(Item\)\s*$/i, '')}`;
 
       // Se o personagem for modular Quaternius e estiver com a mao livre (ou pegou armadura), ja equipa!
@@ -4425,6 +4484,18 @@ export default function App() {
 
       handleUpdateMini(actor.id, patch);
       showPickupBanner(notice);
+      return;
+    }
+    if (target.kind === 'chair') {
+      const { actor, chair } = target;
+      handleUpdateMini(actor.id, {
+        x: chair.x,
+        z: chair.z,
+        rotationY: chair.rotationY || actor.rotationY || 0,
+        pose: 'sitting',
+        restingOnId: chair.id,
+        restingSlot: 0,
+      });
       return;
     }
     if (target.kind === 'bed') {
@@ -5024,20 +5095,24 @@ export default function App() {
           target={
             interactTarget.kind === 'pickup'
               ? shortName(interactTarget.item.name.replace(/\s*\(Item\)\s*$/i, ''))
-              : interactTarget.kind === 'npc'
-                ? shortName(interactTarget.npc.name)
-                : interactTarget.kind === 'bed'
-                  ? shortName(interactTarget.bed.name) || 'Cama'
-                  : ''
+              : interactTarget.kind === 'chair'
+                ? shortName(interactTarget.chair.name) || 'Cadeira'
+                : interactTarget.kind === 'npc'
+                  ? shortName(interactTarget.npc.name)
+                  : interactTarget.kind === 'bed'
+                    ? shortName(interactTarget.bed.name) || 'Cama'
+                    : ''
           }
           action={
             interactTarget.kind === 'pickup'
               ? 'Pegar'
-              : interactTarget.kind === 'npc'
-                ? 'Falar'
-                : interactTarget.kind === 'bed'
-                  ? 'Deitar'
-                  : 'Levantar'
+              : interactTarget.kind === 'chair'
+                ? 'Sentar'
+                : interactTarget.kind === 'npc'
+                  ? 'Falar'
+                  : interactTarget.kind === 'bed'
+                    ? 'Deitar'
+                    : 'Levantar'
           }
           onActivate={runInteractTarget}
         />
@@ -5205,7 +5280,10 @@ export default function App() {
             role={role}
             userName={userName}
             users={roomState.users}
+            inCombat={Boolean(roomState.combat?.active)}
             onSaveSheet={handleSaveSheet}
+            onUpdateMini={handleUpdateMini}
+            onDropItem={handleDropItemOnGround}
             onRollDice={handleRollDice}
             onStartAttackAim={handleStartAttackAim}
             onClose={() => setSheetMiniId(null)}

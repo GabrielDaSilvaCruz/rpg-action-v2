@@ -323,7 +323,8 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
             sourceObj,
             modularEquipment,
             srcStr,
-            (url) => loadAndParseAsset('glb', undefined, url)
+            (url) => loadAndParseAsset('glb', undefined, url),
+            true
           );
           if (cancelled) return;
         } else if (!isPropOnly && isQuaterniusUalMonsterUrl(srcStr)) {

@@ -21,6 +21,11 @@ export interface MapPresetOption {
 
 export const MAP_PRESET_OPTIONS: MapPresetOption[] = [
   {
+    id: 'demo_world',
+    label: '🌍 Mundo Completo (5 Cenários + Portas Interligadas)',
+    description: 'Carrega todos os 5 cenários juntos (Vila, Taverna, Floresta, Masmorra e Dragão) já conectados por portas e portais!',
+  },
+  {
     id: 'village_forest',
     label: '🏘️ Vila da Floresta (Casas, Rio & Mercado)',
     description: 'Vila medieval 24×24 com taverna, chalés, forja, torre, rio com ponte, floresta e itens pegáveis.',
@@ -583,6 +588,7 @@ function buildDragonCitadel(): BuiltMapPreset {
 
 export function buildMapPreset(preset: MapPresetId): BuiltMapPreset {
   switch (preset) {
+    case 'demo_world':
     case 'village_forest':
       return buildVillageForest();
     case 'enchanted_forest':
@@ -605,4 +611,81 @@ export function buildMapPreset(preset: MapPresetId): BuiltMapPreset {
         annotations: {},
       };
   }
+}
+
+export interface ConnectedDemoWorld {
+  activeSceneId: string;
+  scenes: Record<string, import('../types/vtt').RoomScene>;
+  miniatures: Record<string, MiniatureData>;
+  spawnPoint: { x: number; z: number };
+}
+
+/**
+ * Monta um mundo completo com 5 cenários prontos já criados na sala e
+ * interligados por portas e portais reais apontando para o scene.id de destino.
+ */
+export function buildConnectedDemoWorld(): ConnectedDemoWorld {
+  const defs: Array<{ id: string; preset: MapPresetId; name: string }> = [
+    { id: 'scene-village', preset: 'village_forest', name: 'Vila da Floresta' },
+    { id: 'scene-tavern', preset: 'medieval_tavern', name: 'Taverna & Pousada' },
+    { id: 'scene-forest', preset: 'enchanted_forest', name: 'Floresta Encantada' },
+    { id: 'scene-dungeon', preset: 'catacomb_dungeon', name: 'Masmorra das Catacumbas' },
+    { id: 'scene-dragon', preset: 'dragon_citadel', name: 'Fortaleza do Dragão' },
+  ];
+
+  const presetToSceneId: Record<string, string> = Object.fromEntries(
+    defs.map((d) => [d.preset, d.id])
+  );
+
+  const scenes: Record<string, import('../types/vtt').RoomScene> = {};
+  const miniatures: Record<string, MiniatureData> = {};
+  let spawnPoint = { x: 11, z: 21 };
+
+  for (const def of defs) {
+    const built = buildMapPreset(def.preset);
+    if (def.id === 'scene-village') {
+      spawnPoint = built.spawnPoint;
+    }
+
+    // Reaponta cada portal para o ID real da cena já criada na sala
+    const linkedAnnotations: Record<string, MapAnnotation> = {};
+    for (const [aid, ann] of Object.entries(built.annotations)) {
+      const mappedTarget =
+        ann.targetMap && presetToSceneId[ann.targetMap]
+          ? presetToSceneId[ann.targetMap]
+          : ann.targetMap;
+      linkedAnnotations[aid] = {
+        ...ann,
+        id: `${def.id}-${aid}`,
+        targetMap: mappedTarget,
+      };
+    }
+
+    scenes[def.id] = {
+      id: def.id,
+      name: def.name,
+      presetName: def.preset,
+      cols: built.cols,
+      rows: built.rows,
+      environment: built.environment,
+      tiles: built.tiles,
+      annotations: linkedAnnotations,
+    };
+
+    for (const [mid, mini] of Object.entries(built.miniatures)) {
+      const uniqueId = `${def.id}-${mid}`;
+      miniatures[uniqueId] = {
+        ...mini,
+        id: uniqueId,
+        sceneId: def.id,
+      };
+    }
+  }
+
+  return {
+    activeSceneId: 'scene-village',
+    scenes,
+    miniatures,
+    spawnPoint,
+  };
 }

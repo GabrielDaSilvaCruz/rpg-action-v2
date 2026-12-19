@@ -1,7 +1,9 @@
 import React, { useEffect, useState, useRef } from 'react';
 import {
+  Backpack,
   Bookmark,
   Check,
+  Coins,
   Crown,
   Dices,
   Download,
@@ -19,8 +21,10 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { CharacterSheet, MiniatureData, Role, RoomUser } from '../types/vtt';
+import { CharacterSheet, InventoryItem, MiniatureData, Role, RoomUser } from '../types/vtt';
 import { exportActorAsJson, importActorFromJson, saveActorFromMini } from '../utils/actorStorage';
+import { QUATERNIUS_WEAPONS } from '../engine/modularCharacter';
+import { InventoryModal } from './InventoryModal';
 import {
   ALL_SHEET_TEMPLATES,
   calcMod,
@@ -38,6 +42,7 @@ interface CharacterSheetModalProps {
   role: Role;
   userName: string;
   users: RoomUser[];
+  inCombat?: boolean;
   onSaveSheet: (
     id: string,
     payload: {
@@ -48,6 +53,8 @@ interface CharacterSheetModalProps {
       ownerName?: string;
     }
   ) => void;
+  onUpdateMini?: (id: string, patch: Partial<MiniatureData>) => void;
+  onDropItem?: (actor: MiniatureData, item: InventoryItem) => void;
   onRollDice: (die: number, modifier?: number, count?: number, label?: string) => void;
   onStartAttackAim?: (
     attackerId: string,
@@ -70,13 +77,17 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
   role,
   userName,
   users,
+  inCombat = false,
   onSaveSheet,
+  onUpdateMini,
+  onDropItem,
   onRollDice,
   onStartAttackAim,
   onClose,
 }) => {
   const canView = canUserViewSheet(mini, role);
   const canEdit = canUserEditSheet(mini, role, userName);
+  const [activeTab, setActiveTab] = useState<'sheet' | 'bag'>('sheet');
 
   const [name, setName] = useState(mini.name);
   const [hp, setHp] = useState(mini.hp);
@@ -115,6 +126,11 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
+  // Reset tab only when switching to a different miniature
+  useEffect(() => {
+    setActiveTab('sheet');
+  }, [mini.id]);
+
   // Sync draft when switching to a different miniature or receiving an external update
   useEffect(() => {
     setName(mini.name);
@@ -124,6 +140,21 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
     setSheet(resolveMiniSheet(mini));
     setTemplateId('');
   }, [mini]);
+
+  const rawBagItems = Array.isArray(mini.inventory) ? mini.inventory : [];
+  const rightWeaponMeta =
+    mini.modularEquipment?.rightHandWeapon && mini.modularEquipment.rightHandWeapon !== 'none'
+      ? QUATERNIUS_WEAPONS.find((w) => w.id === mini.modularEquipment?.rightHandWeapon) || null
+      : null;
+  const leftWeaponMeta =
+    mini.modularEquipment?.leftHandWeapon && mini.modularEquipment.leftHandWeapon !== 'none'
+      ? QUATERNIUS_WEAPONS.find((w) => w.id === mini.modularEquipment?.leftHandWeapon) || null
+      : null;
+  const bagDisplayCount =
+    rawBagItems.length +
+    (rightWeaponMeta && !rawBagItems.some((it) => it.weaponId === rightWeaponMeta.id) ? 1 : 0) +
+    (leftWeaponMeta && !rawBagItems.some((it) => it.weaponId === leftWeaponMeta.id) ? 1 : 0);
+  const goldCount = mini.gold || 0;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -216,7 +247,9 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
         aria-modal="true"
         aria-label={`Ficha de ${name}`}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-3xl max-h-[90vh] flex flex-col bg-[#12161e] border border-stone-700/80 rounded-2xl shadow-2xl overflow-hidden text-stone-200"
+        className={`w-full flex flex-col bg-[#12161e] border border-stone-700/80 rounded-2xl shadow-2xl overflow-hidden text-stone-200 transition-all ${
+          activeTab === 'bag' ? 'max-w-5xl h-[86vh] max-h-[720px]' : 'max-w-3xl max-h-[90vh]'
+        }`}
       >
         {/* Top Modal Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 bg-[#0c0f15] border-b border-stone-800">
@@ -228,7 +261,9 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
                   : 'bg-amber-950/50 border-amber-500/50 text-amber-300'
               }`}
             >
-              {sheet.isMonster ? (
+              {activeTab === 'bag' ? (
+                <Backpack className="w-4.5 h-4.5 text-amber-300" />
+              ) : sheet.isMonster ? (
                 <Skull className="w-4.5 h-4.5" />
               ) : (
                 <ScrollText className="w-4.5 h-4.5" />
@@ -254,7 +289,39 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {onUpdateMini && (
+              <div className="flex items-center bg-[#141923] border border-stone-700/80 rounded-xl p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('sheet')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                    activeTab === 'sheet'
+                      ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
+                      : 'text-stone-400 hover:text-stone-100'
+                  }`}
+                >
+                  <ScrollText className="w-3.5 h-3.5" />
+                  <span>Ficha</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('bag')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                    activeTab === 'bag'
+                      ? 'bg-amber-500/25 text-amber-200 border border-amber-500/50'
+                      : 'text-stone-300 hover:text-amber-200'
+                  }`}
+                >
+                  <Backpack className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Bolsa 3D</span>
+                  <span className="px-1.5 py-0.2 rounded-full bg-stone-800 text-[10px] font-mono text-amber-300">
+                    {bagDisplayCount}
+                  </span>
+                </button>
+              </div>
+            )}
+
             {savedNotice && (
               <span className="flex items-center gap-1 text-xs text-emerald-300 font-medium">
                 <Check className="w-3.5 h-3.5" />
@@ -272,6 +339,19 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
           </div>
         </div>
 
+        {/* Aba Bolsa 3D estilo Skyrim integrada dentro da Ficha */}
+        {activeTab === 'bag' && onUpdateMini ? (
+          <InventoryModal
+            embedded
+            mini={mini}
+            inCombat={inCombat}
+            canEdit={canEdit}
+            onUpdateMini={onUpdateMini}
+            onDropItem={onDropItem}
+            onClose={onClose}
+          />
+        ) : (
+          <>
         {/* GM Quick Configuration Bar */}
         {role === 'gm' && (
           <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 bg-[#161b25] border-b border-stone-800/90 text-xs">
@@ -801,20 +881,59 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
               />
             </label>
 
-            <label className="block">
-              <span className="text-xs font-semibold text-stone-300 block mb-1.5">
-                {sheet.isMonster ? 'Tesouro / Loot' : 'Equipamento & Mochila'}
-              </span>
+            <div className="block space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-stone-300">
+                  <Backpack className="w-3.5 h-3.5 text-amber-400" />
+                  {sheet.isMonster ? 'Tesouro / Loot' : 'Equipamento & Mochila'}
+                </span>
+                {onUpdateMini && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('bag')}
+                    className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-bold rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/50 text-amber-200 transition-colors cursor-pointer"
+                  >
+                    <Backpack className="w-3.5 h-3.5" />
+                    <span>Abrir Bolsa 3D ({bagDisplayCount})</span>
+                  </button>
+                )}
+              </div>
+              {onUpdateMini && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('bag')}
+                  className="w-full flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0c0f15] hover:bg-[#141a26] border border-stone-700/80 hover:border-amber-500/50 text-[11px] text-left transition-colors cursor-pointer"
+                  title="Clique para abrir a Bolsa 3D estilo Skyrim e equipar armas, armaduras ou beber poções"
+                >
+                  {rightWeaponMeta ? (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 font-medium">
+                      Dir: {rightWeaponMeta.label}
+                    </span>
+                  ) : null}
+                  {leftWeaponMeta ? (
+                    <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-sky-200 font-medium">
+                      Esq: {leftWeaponMeta.label}
+                    </span>
+                  ) : null}
+                  {!rightWeaponMeta && !leftWeaponMeta && (
+                    <span className="text-stone-400">Sem armas equipadas</span>
+                  )}
+                  <span className="ml-auto flex items-center gap-1 font-mono text-amber-300">
+                    <Coins className="w-3 h-3" />
+                    {goldCount} PO
+                  </span>
+                </button>
+              )}
               <textarea
-                rows={4}
+                rows={onUpdateMini ? 3 : 4}
                 disabled={!canEdit}
                 maxLength={1500}
                 value={sheet.equipment}
                 onChange={(e) => setSheet({ ...sheet, equipment: e.target.value })}
-                placeholder="Armas, pocoes, moedas de ouro, itens magicos..."
+                placeholder="Anotacoes extras de equipamento, itens magicos..."
                 className="w-full p-2.5 text-xs bg-[#0c0f15] border border-stone-700 rounded-xl text-stone-200 disabled:opacity-70 focus:outline-none focus:border-amber-500"
               />
-            </label>
+            </div>
           </div>
 
           <label className="block">
@@ -936,6 +1055,8 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
             )}
           </div>
         </div>
+          </>
+        )}
       </div>
     </div>
   );

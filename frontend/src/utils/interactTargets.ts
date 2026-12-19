@@ -9,6 +9,7 @@ import type { MiniatureData } from '../types/vtt';
 export type InteractTarget =
   | { kind: 'stand'; actor: MiniatureData }
   | { kind: 'pickup'; actor: MiniatureData; item: MiniatureData }
+  | { kind: 'chair'; actor: MiniatureData; chair: MiniatureData }
   | { kind: 'bed'; actor: MiniatureData; bed: MiniatureData; slot: number; capacity: number }
   | { kind: 'npc'; actor: MiniatureData; npc: MiniatureData };
 
@@ -22,6 +23,8 @@ const identityOf = (mini: MiniatureData) =>
     .toLowerCase();
 
 const isBed = (mini: MiniatureData) => /(^|[^a-z])(cama|bed|leito)([^a-z]|$)/.test(identityOf(mini));
+const isChair = (mini: MiniatureData) =>
+  /(^|[^a-z])(cadeira|banco|banqueta|trono|chair|bench|stool|throne)([^a-z]|$)/.test(identityOf(mini));
 
 /** Nome curto para mostrar: "Elfa Negra — Spellblade..." → "Elfa Negra". */
 export const shortName = (name: string | undefined) => String(name || '').split(/\s+[—–-]\s+/)[0].trim();
@@ -31,7 +34,7 @@ export function findInteractTarget(
   actor: MiniatureData,
   sceneId: string
 ): InteractTarget | null {
-  if (actor.pose === 'lying') return { kind: 'stand', actor };
+  if (actor.pose === 'lying' || actor.pose === 'sitting') return { kind: 'stand', actor };
   const inScene = (mini: MiniatureData) => (mini.sceneId || 'scene-default') === sceneId;
   const all = Object.values(miniatures || {});
 
@@ -63,6 +66,14 @@ export function findInteractTarget(
     const slot = Array.from({ length: capacity }, (_, i) => i).find((i) => !occupied.has(i));
     if (slot === undefined) continue; // cama cheia
     best = { kind: 'bed', actor, bed, slot, capacity };
+    bestDist = distance;
+  }
+
+  for (const chair of all) {
+    if (!chair.isPropOnly || !inScene(chair) || !isChair(chair)) continue;
+    const distance = Math.hypot(chair.x - actor.x, chair.z - actor.z);
+    if (distance > 2.4 || distance >= bestDist) continue;
+    best = { kind: 'chair', actor, chair };
     bestDist = distance;
   }
 

@@ -821,13 +821,40 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === 'h' || e.key === 'H') {
         setDockCollapsed((prev) => !prev);
+      } else if (e.key === 'i' || e.key === 'I') {
+        const activeId =
+          selectedMiniId ||
+          (role === 'player'
+            ? Object.values(roomState?.miniatures || {}).find(
+                (m) => !m.isPropOnly && m.ownerName === userName
+              )?.id
+            : null);
+        if (activeId && roomState?.miniatures[activeId] && !roomState.miniatures[activeId].isPropOnly) {
+          e.preventDefault();
+          setInventoryMiniId((prev) => (prev === activeId ? null : activeId));
+        }
+      } else if (e.key === 'r' || e.key === 'R') {
+        const activeId =
+          selectedMiniId ||
+          (role === 'player'
+            ? Object.values(roomState?.miniatures || {}).find(
+                (m) => !m.isPropOnly && m.ownerName === userName
+              )?.id
+            : null);
+        const target = activeId ? roomState?.miniatures[activeId] : null;
+        if (target && !target.isPropOnly && isQuaterniusModularUrl(target.remoteUrl || target.assetId)) {
+          e.preventDefault();
+          const nextDrawn = !target.weaponsDrawn;
+          onUpdateMini(target.id, { weaponsDrawn: nextDrawn });
+          showToast(nextDrawn ? '⚔️ Armas sacadas nas mãos!' : '🎒 Armas guardadas nas costas!');
+        }
       } else if (e.key === 'm' || e.key === 'M') {
         onSetToolMode(toolMode === 'measure' ? 'interact' : 'measure');
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [toolMode, onSetToolMode]);
+  }, [toolMode, onSetToolMode, selectedMiniId, roomState?.miniatures, role, userName, onUpdateMini]);
 
   const copyInviteLink = () => {
     const url = new URL(window.location.href);
@@ -2638,6 +2665,18 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 <span className="text-stone-200/90">Ficha do personagem</span>
               </div>
               <div className="flex items-center justify-between gap-2">
+                <kbd className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/35 font-mono text-[10px] font-bold text-amber-300">
+                  I
+                </kbd>
+                <span className="text-stone-200/90">Bolsa / Inventário 3D</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
+                  R
+                </kbd>
+                <span className="text-stone-300/85">Sacar / guardar armas</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
                 <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
                   WASD
                 </kbd>
@@ -3386,6 +3425,19 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         <span>Importar Personagem / Objeto 3D</span>
                       </button>
 
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChangePreset('demo_world');
+                          showToast('Mundo Completo carregado: 5 cenários interligados por portas e portais!');
+                        }}
+                        title="Carregar todos os 5 cenários juntos (Vila, Taverna, Floresta, Masmorra e Dragão) já conectados por portas e portais!"
+                        className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold rounded-lg shadow cursor-pointer transition-colors"
+                      >
+                        <Globe className="w-3.5 h-3.5" />
+                        <span>Mundo Demo (5 Cenários + Portas)</span>
+                      </button>
+
                       <select
                         value={roomState?.presetName || 'blank'}
                         onChange={(e) => {
@@ -3847,6 +3899,76 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               {selectedMini.aiControlled ? 'IA ativa' : 'IA'}
                             </button>
                           )}
+                          {!selectedMini.isPropOnly && (
+                            <div className="flex items-center gap-1 px-1 py-0.5 bg-[#121722] border border-stone-700/80 rounded-lg">
+                              {(
+                                [
+                                  { pose: 'sitting' as const, label: 'Sentar' },
+                                  { pose: 'crouching' as const, label: 'Agachar' },
+                                  { pose: 'lying' as const, label: 'Deitar' },
+                                ]
+                              ).map((p) => {
+                                const active = selectedMini.pose === p.pose;
+                                return (
+                                  <button
+                                    key={p.pose}
+                                    type="button"
+                                    onClick={() =>
+                                      onUpdateMini(selectedMini.id, {
+                                        pose: active ? 'standing' : p.pose,
+                                        restingOnId: null,
+                                        restingSlot: null,
+                                      })
+                                    }
+                                    className={`px-2 py-0.5 text-[11px] rounded-md transition-colors cursor-pointer ${
+                                      active
+                                        ? 'bg-amber-500 text-stone-950 font-semibold'
+                                        : 'text-stone-300 hover:bg-stone-800'
+                                    }`}
+                                  >
+                                    {p.label}
+                                  </button>
+                                );
+                              })}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateMini(selectedMini.id, {
+                                    pose: 'standing',
+                                    actionAnim: { kind: 'dance', seq: Date.now() },
+                                  })
+                                }
+                                className="px-2 py-0.5 text-[11px] rounded-md text-stone-300 hover:bg-stone-800 cursor-pointer"
+                              >
+                                Dançar
+                              </button>
+                            </div>
+                          )}
+
+                          {!selectedMini.isPropOnly && isQuaterniusModularUrl(selectedMini.remoteUrl || selectedMini.assetId) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextDrawn = !selectedMini.weaponsDrawn;
+                                onUpdateMini(selectedMini.id, { weaponsDrawn: nextDrawn });
+                                showToast(nextDrawn ? '⚔️ Armas sacadas!' : '🎒 Armas guardadas nas costas!');
+                              }}
+                              title="Sacar ou guardar espada/escudo nas costas (Tecla R)"
+                              className={`flex items-center gap-1 px-2 py-1 text-xs rounded-lg border font-medium transition-colors cursor-pointer ${
+                                selectedMini.weaponsDrawn || roomState?.combat?.active
+                                  ? 'bg-amber-600/25 border-amber-500 text-amber-200'
+                                  : 'bg-[#181d27] border-stone-700 text-stone-300 hover:border-stone-500'
+                              }`}
+                            >
+                              <Swords className="w-3.5 h-3.5" />
+                              <span>
+                                {selectedMini.weaponsDrawn || roomState?.combat?.active
+                                  ? 'Em Punho (R)'
+                                  : 'Nas Costas (R)'}
+                              </span>
+                            </button>
+                          )}
+
                           {!selectedMini.isPropOnly && (
                             <button
                               type="button"
@@ -4736,6 +4858,51 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       </span>
                     ) : selectedMini ? (
                       <>
+                        {!selectedMini.isPropOnly && (
+                          <div className="flex items-center gap-1 px-1 py-0.5 bg-[#121722] border border-stone-700/80 rounded-lg">
+                            {(
+                              [
+                                { pose: 'sitting' as const, label: 'Sentar' },
+                                { pose: 'crouching' as const, label: 'Agachar' },
+                                { pose: 'lying' as const, label: 'Deitar' },
+                              ]
+                            ).map((p) => {
+                              const active = selectedMini.pose === p.pose;
+                              return (
+                                <button
+                                  key={p.pose}
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateMini(selectedMini.id, {
+                                      pose: active ? 'standing' : p.pose,
+                                      restingOnId: null,
+                                      restingSlot: null,
+                                    })
+                                  }
+                                  className={`px-2 py-0.5 text-[11px] rounded-md transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-amber-500 text-stone-950 font-semibold'
+                                      : 'text-stone-300 hover:bg-stone-800'
+                                  }`}
+                                >
+                                  {p.label}
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateMini(selectedMini.id, {
+                                  pose: 'standing',
+                                  actionAnim: { kind: 'dance', seq: Date.now() },
+                                })
+                              }
+                              className="px-2 py-0.5 text-[11px] rounded-md text-stone-300 hover:bg-stone-800 cursor-pointer"
+                            >
+                              Dançar
+                            </button>
+                          </div>
+                        )}
                         {!selectedMini.isPropOnly && (
                           <button
                             type="button"
@@ -7875,6 +8042,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       {inventoryMiniId && roomState?.miniatures[inventoryMiniId] && (
         <InventoryModal
           mini={roomState.miniatures[inventoryMiniId]}
+          inCombat={Boolean(roomState?.combat?.active)}
           onUpdateMini={onUpdateMini}
           onDropItem={onDropItem}
           onOpenCustomizer={() => setModularCustomizerMiniId(inventoryMiniId)}

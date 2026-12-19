@@ -649,6 +649,7 @@ export interface MiniAnimationControl {
   hasAttackClip: boolean;
   hasHitClip: boolean;
   hasDeathClip: boolean;
+  hasLyingClip?: boolean;
   isWalking: boolean;
   isTalking: boolean;
   setWalking: (walking: boolean) => void;
@@ -666,6 +667,18 @@ export interface MiniAnimationControl {
   setDead: (dead: boolean) => void;
   /** Usa o clip de conversa do GLB (se houver) enquanto parado. */
   setTalking: (talking: boolean) => void;
+  /** Postura sentada (cadeira, banco ou chao). */
+  setSitting?: (sitting: boolean) => void;
+  /** Postura deitada com transicao fluida (LayToIdle reverso para deitar, normal para levantar). */
+  setLying?: (lying: boolean) => void;
+  /** Postura agachada (furtiva, parado ou andando). */
+  setCrouching?: (crouching: boolean) => void;
+  /** Toca animacao de pegar item no chao/mesa uma vez. */
+  playPickup?: () => boolean;
+  /** Toca animacao de beber pocao / consumir item uma vez. */
+  playConsume?: () => boolean;
+  /** Toca emote ou acao pontual (rolar, dancar, interagir). */
+  playEmote?: (kind: 'roll' | 'dance' | 'interact') => boolean;
   /** Jeito de andar: 0 = masculino (quadril travado), 1 = feminino (mais rebolado). */
   setGaitStyle?: (femininity: number) => void;
   /** Velocidade de giro do corpo (rad/s, + = esquerda): passinhos ao virar parado, olhar na curva. */
@@ -727,6 +740,17 @@ export function normalizeAndDimensionModel(
     // Ordem importa: o que e especifico sai antes do que e generico.
     const deathClip = pick(/death|die|dead|dying|collapse|knock.?down|morre|morte|morto|cair|queda/i);
     const hitClip = pick(/hit.?react|get.?hit|take.?hit|hurt|damage|flinch|stagger|impact|dano|atingid/i);
+    const sitClip = pick(/^sit_idle$/i, /sitting.?idle|sit.?loop|sentar|sentado/i);
+    const sitEnterClip = pick(/^sit_enter$/i, /sitting.?enter/i);
+    const sitExitClip = pick(/^sit_exit$/i, /sitting.?exit/i);
+    const layToIdleClip = pick(/^lay_to_idle$/i, /lay.?to.?idle/i);
+    const crouchWalkClip = pick(/^crouch_walk$/i, /crouch.?fwd|crouch.?walk/i);
+    const crouchIdleClip = pick(/^crouch_idle$/i, /crouch.?idle|agach/i);
+    const pickupClip = pick(/^pickup_item$/i, /pickup|pick_?up|pegar/i);
+    const consumeClip = pick(/^consume_potion$/i, /consume|drink|beber/i);
+    const interactClip = pick(/^interact_action$/i, /^interact$/i);
+    const rollClip = pick(/^roll_action$/i, /^roll$/i);
+    const danceClip = pick(/^dance_emote$/i, /dance/i);
     const attackClips = pickAll(/attack|slash|strike|punch|kick|swing|combo|stab|shoot|cast|atac|golpe|soco|chute/i);
     const talkClip = pick(/talk|convers|chat|speak|discuss|explain|gestur|fal(a|ar)/i);
     const alertClip = pick(/alert|combat.?idle|battle.?idle|fight.?idle|fighting|stance|guard|ready|alerta|guarda/i);
@@ -760,12 +784,42 @@ export function normalizeAndDimensionModel(
       const talkAction = actionOf(talkClip);
       const hitAction = actionOf(hitClip);
       const deathAction = actionOf(deathClip);
+      const sitAction = actionOf(sitClip);
+      const sitEnterAction = actionOf(sitEnterClip);
+      const sitExitAction = actionOf(sitExitClip);
+      // Cria duas acoes independentes a partir de LayToIdle:
+      // - lieDownAction: toca de tras para frente (em pe -> deitado) e trava no frame 0
+      // - standUpAction: toca normal (deitado -> em pe)
+      const lieDownAction = layToIdleClip ? mixer.clipAction(layToIdleClip.clone()) : null;
+      const standUpAction = layToIdleClip ? mixer.clipAction(layToIdleClip) : null;
+      const crouchIdleAction = actionOf(crouchIdleClip);
+      const crouchWalkAction = actionOf(crouchWalkClip);
+      const pickupAction = actionOf(pickupClip);
+      const consumeAction = actionOf(consumeClip);
+      const interactAction = actionOf(interactClip);
+      const rollAction = actionOf(rollClip);
+      const danceAction = actionOf(danceClip);
       const attackActions = attackClips.map((c) => mixer.clipAction(c));
 
-      for (const a of [hitAction, deathAction, ...attackActions]) {
+      for (const a of [
+        hitAction,
+        deathAction,
+        sitEnterAction,
+        sitExitAction,
+        lieDownAction,
+        standUpAction,
+        pickupAction,
+        consumeAction,
+        interactAction,
+        rollAction,
+        ...attackActions,
+      ]) {
         if (!a) continue;
         a.setLoop(THREE.LoopOnce, 1);
         a.clampWhenFinished = true;
+      }
+      if (danceAction) {
+        danceAction.setLoop(THREE.LoopRepeat, 2);
       }
 
       if (idleAction) {
@@ -784,6 +838,9 @@ export function normalizeAndDimensionModel(
         let runningState = false;
         let alertState = false;
         let talkingState = false;
+        let sittingState = false;
+        let lyingState = false;
+        let crouchingState = false;
         let deadState = false;
         let oneShot: THREE.AnimationAction | null = null;
         let currentAction: THREE.AnimationAction | null = idleAction;
@@ -791,15 +848,27 @@ export function normalizeAndDimensionModel(
         let walkScale = 1;
         let runScale = 1;
         const speedOf = (a: THREE.AnimationAction | null) =>
-          a === walkAction ? 1.35 * walkScale : a === runAction ? runScale : 1;
+          a === walkAction || a === crouchWalkAction
+            ? 1.35 * walkScale
+            : a === runAction
+              ? runScale
+              : a === lieDownAction
+                ? -1.25
+                : a === standUpAction || a === sitEnterAction || a === sitExitAction
+                  ? 1.25
+                  : 1;
         const resolveAction = (): THREE.AnimationAction | null => {
           if (deadState && deathAction) return deathAction;
+          if (lyingState && lieDownAction) return lieDownAction;
           if (oneShot) return oneShot;
+          if (sittingState && sitAction) return sitAction;
           if (walkingState) {
+            if (crouchingState && crouchWalkAction) return crouchWalkAction;
             if (runningState && runAction) return runAction;
             if (walkAction) return walkAction;
             if (runAction) return runAction;
           }
+          if (crouchingState && crouchIdleAction) return crouchIdleAction;
           if (alertState && alertAction) return alertAction;
           if (talkingState && talkAction) return talkAction;
           return idleAction;
@@ -808,7 +877,12 @@ export function normalizeAndDimensionModel(
           const next = resolveAction();
           if (next === currentAction) return;
           if (next) {
-            next.reset().setEffectiveTimeScale(speedOf(next)).setEffectiveWeight(1).play();
+            const ts = speedOf(next);
+            next.reset().setEffectiveTimeScale(ts).setEffectiveWeight(1);
+            if (ts < 0) {
+              next.time = next.getClip().duration;
+            }
+            next.play();
             if (currentAction) currentAction.crossFadeTo(next, duration, false);
           } else if (currentAction) {
             currentAction.fadeOut(duration);
@@ -839,6 +913,7 @@ export function normalizeAndDimensionModel(
           hasAttackClip: attackActions.length > 0,
           hasHitClip: Boolean(hitAction),
           hasDeathClip: Boolean(deathAction),
+          hasLyingClip: Boolean(lieDownAction && standUpAction),
           get isWalking() {
             return walkingState;
           },
@@ -848,6 +923,10 @@ export function normalizeAndDimensionModel(
           setWalking(walking: boolean) {
             if (walking === walkingState) return;
             walkingState = walking;
+            // Se comecar a andar enquanto levanta da cama/cadeira, interrompe o oneShot para responder imediato
+            if (walking && (oneShot === standUpAction || oneShot === sitExitAction)) {
+              oneShot = null;
+            }
             transition(walking ? 0.14 : 0.18);
           },
           setRunning(running: boolean) {
@@ -872,6 +951,60 @@ export function normalizeAndDimensionModel(
             if (talking === talkingState) return;
             talkingState = talking;
             transition(0.3);
+          },
+          setSitting(sitting: boolean) {
+            if (sitting === sittingState) return;
+            sittingState = sitting;
+            if (sitting) {
+              if (sitEnterAction && !deadState) {
+                playOnce(sitEnterAction, 0.18);
+              } else {
+                oneShot = null;
+                transition(0.22);
+              }
+            } else {
+              if (sitExitAction && !walkingState && !deadState) {
+                playOnce(sitExitAction, 0.16);
+              } else {
+                oneShot = null;
+                transition(0.2);
+              }
+            }
+          },
+          setLying(lying: boolean) {
+            if (lying === lyingState) return;
+            lyingState = lying;
+            if (lying) {
+              oneShot = null;
+              transition(0.25);
+            } else {
+              if (standUpAction && !walkingState && !deadState) {
+                playOnce(standUpAction, 0.18);
+              } else {
+                oneShot = null;
+                transition(0.25);
+              }
+            }
+          },
+          setCrouching(crouching: boolean) {
+            if (crouching === crouchingState) return;
+            crouchingState = crouching;
+            transition(0.2);
+          },
+          playPickup() {
+            return playOnce(pickupAction || interactAction, 0.1);
+          },
+          playConsume() {
+            return playOnce(consumeAction || interactAction, 0.12);
+          },
+          playEmote(kind: 'roll' | 'dance' | 'interact') {
+            const act =
+              kind === 'roll'
+                ? rollAction
+                : kind === 'dance'
+                  ? danceAction
+                  : interactAction;
+            return playOnce(act, 0.12);
           },
           playAttack() {
             if (attackActions.length === 0) return false;
@@ -1088,6 +1221,9 @@ export function normalizeAndDimensionModel(
   wrapper.userData.normalizedHeight = scaledSize.y;
   if (animControl) {
     wrapper.userData.animControl = animControl;
+  }
+  if (rawObject.userData?.weaponHolster) {
+    wrapper.userData.weaponHolster = rawObject.userData.weaponHolster;
   }
 
   const maxRaw = Math.max(rawSize.x, rawSize.y, rawSize.z);

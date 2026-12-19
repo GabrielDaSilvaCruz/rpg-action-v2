@@ -52,6 +52,7 @@ import {
   getRaceUrl,
   isQuaterniusModularUrl,
   isQuaterniusUalMonsterUrl,
+  WeaponHolsterControl,
 } from '../engine/modularCharacter';
 import { createTazoTokenGroup } from '../engine/tazoTokenBuilder';
 import {
@@ -224,7 +225,8 @@ interface MiniVisualEntry {
   idleGestureStyle: number;
   idleBreathOffset: number;
   talkBlend: number;
-  pose: 'standing' | 'lying';
+  pose: 'standing' | 'sitting' | 'lying' | 'crouching';
+  lastActionSeq?: number;
   conversationPartnerId?: string;
   /** Velocidade visual suavizada (casas/s) para escolher andar x correr. */
   speedSmooth?: number;
@@ -256,6 +258,7 @@ interface MiniVisualEntry {
   manualFacingOverride: boolean;
   animVisual?: THREE.Object3D;
   animControl?: MiniAnimationControl;
+  weaponHolster?: WeaponHolsterControl;
   lodLevel?: ModelLodLevel;
   lodSwapToken?: number;
   lodSwapPending?: boolean;
@@ -2523,11 +2526,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       const rawSourceStr = effectiveUrl || mini.assetId || '';
       if (!mini.isPropOnly && isQuaterniusModularUrl(rawSourceStr)) {
+        const startDrawn = Boolean(
+          propsRef.current.roomState?.combat?.active || mini.weaponsDrawn
+        );
         rawObj = await assembleQuaterniusCharacter(
           rawObj,
           mini.modularEquipment,
           rawSourceStr,
-          (url) => loadAndParseAsset('glb', undefined, url)
+          (url) => loadAndParseAsset('glb', undefined, url),
+          startDrawn
         );
       } else if (!mini.isPropOnly && isQuaterniusUalMonsterUrl(rawSourceStr)) {
         rawObj = await attachUalAnimationsToMonster(rawObj, (url) =>
@@ -2733,6 +2740,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           if (modelEntry) {
             modelEntry.animVisual = normalizedRoot;
             modelEntry.animControl = normalizedRoot.userData?.animControl as MiniAnimationControl | undefined;
+            modelEntry.weaponHolster = normalizedRoot.userData?.weaponHolster as WeaponHolsterControl | undefined;
             // Jeito de andar: homem com quadril travado, mulher mais rebolado.
             modelEntry.animControl?.setGaitStyle?.(
               isFeminineCharacter([
@@ -2852,7 +2860,19 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           existing.targetY = targetY;
           existing.targetRotY = mini.rotationY;
           existing.isCharacter = isCharacter;
-          existing.pose = mini.pose === 'lying' ? 'lying' : 'standing';
+          existing.pose =
+            mini.pose === 'lying' || mini.pose === 'sitting' || mini.pose === 'crouching'
+              ? mini.pose
+              : 'standing';
+          if (mini.actionAnim && mini.actionAnim.seq && mini.actionAnim.seq !== existing.lastActionSeq) {
+            existing.lastActionSeq = mini.actionAnim.seq;
+            const kind = mini.actionAnim.kind;
+            if (kind === 'pickup') existing.animControl?.playPickup?.();
+            else if (kind === 'consume') existing.animControl?.playConsume?.();
+            else if (kind === 'roll' || kind === 'dance' || kind === 'interact') {
+              existing.animControl?.playEmote?.(kind);
+            }
+          }
           if (moved) {
             existing.manualFacingOverride = false;
             // No modo Tabuleiro o personagem também "pula" como peça; no modo
@@ -2903,7 +2923,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             idleGestureStyle: Math.abs(idHash) % 3,
             idleBreathOffset: (Math.abs(idHash) % 628) / 100,
             talkBlend: 0,
-            pose: mini.pose === 'lying' ? 'lying' : 'standing',
+            pose:
+              mini.pose === 'lying' || mini.pose === 'sitting' || mini.pose === 'crouching'
+                ? mini.pose
+                : 'standing',
+            lastActionSeq: mini.actionAnim?.seq,
             manualFacingOverride: false,
             signature: visualSig,
             selectionRing,
@@ -5952,8 +5976,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
           if (isVisible) {
             const isLying = entry.pose === 'lying';
+            const isSitting = entry.pose === 'sitting';
+            const isCrouching = entry.pose === 'crouching';
             const isWalking =
-              !isLying && !movesLikePiece && (dist > 0.035 || entry.walkHoldTimer > 0);
+              !isLying && !isSitting && !movesLikePiece && (dist > 0.035 || entry.walkHoldTimer > 0);
             // Base e sombra pertencem à miniatura em pé; na cama pareciam
             // uma peça solta no colchão.
             for (const child of entry.group.children) {
@@ -6012,63 +6038,92 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               const inCombat = Boolean(
                 propsRef.current.roomState?.combat?.active && miniNow && !miniNow.isPropOnly
               );
-              const alert = !dead && (inCombat || nowMs < (entry.alertUntil ?? 0));
+              const weaponsDrawn =
+                !dead &&
+                !isLying &&
+                !isSitting &&
+                (inCombat || nowMs < (entry.alertUntil ?? 0) || Boolean(miniNow?.weaponsDrawn));
+              entry.weaponHolster?.setDrawn(weaponsDrawn);
+
+              const alert = !dead && weaponsDrawn;
 
               ctl.setDead(dead);
+              ctl.setLying?.(isLying && !dead);
+              ctl.setSitting?.(isSitting && !isLying && !dead);
+              ctl.setCrouching?.(isCrouching && !dead && !isSitting && !isLying);
               ctl.setWalking(isWalking && !dead);
-              ctl.setRunning(entry.running);
-              ctl.setAlert(alert);
+              ctl.setRunning(entry.running && !isCrouching);
+              ctl.setAlert(alert && !isSitting);
               ctl.setTalking(isSpeaker);
               ctl.setLocomotionSpeed(sp);
               if (isWalking || Math.abs(entry.yawRateF ?? 0) > 0.3) anyMiniMoved = true;
-              ctl.setTurnRate?.(movesLikePiece || isLying || dead ? 0 : entry.yawRateF ?? 0);
+              ctl.setTurnRate?.(movesLikePiece || isLying || isSitting || dead ? 0 : entry.yawRateF ?? 0);
               ctl.mixer.update(dt);
             }
 
             if (entry.animVisual) {
               const visual = entry.animVisual;
               const b = entry.walkBlend;
+              // Sem o pedestal no modo Game, o alvo vertical do personagem e exatamente -0.085.
+              const baseGroundY =
+                !isLying && isGameMode && miniModeData?.showBase && miniModeData.format !== 'image'
+                  ? -0.085
+                  : 0;
 
               if (isLying) {
                 entry.idleElapsed = 0;
                 entry.idleGestureElapsed = 0;
                 entry.talkBlend = 0;
-                visual.rotation.set(-Math.PI / 2, 0, 0);
-                // Na cama fica em cima do colchão; caído em combate fica no chão.
                 const onBed = Boolean(propsRef.current.roomState?.miniatures[miniId]?.restingOnId);
-                let lyingOffset = visual.userData.lyingOffset as
-                  | { x: number; y: number; z: number; onBed?: boolean }
-                  | undefined;
-                if (!lyingOffset || lyingOffset.onBed !== onBed) {
-                  // Mede o modelo já deitado e compensa o centro real, em vez
-                  // de presumir onde está o pivô (cada GLB usa um diferente).
-                  visual.position.set(0, 0, 0);
-                  visual.updateWorldMatrix(true, true);
-                  const lyingBox = new THREE.Box3().setFromObject(visual);
-                  const worldCenter = lyingBox.getCenter(new THREE.Vector3());
-                  const lyingSize = lyingBox.getSize(new THREE.Vector3());
-                  const localCenter = entry.group.worldToLocal(worldCenter.clone());
-                  const mattressTop = onBed ? 0.48 : 0.04;
-                  lyingOffset = {
-                    x: -localCenter.x,
-                    y: mattressTop + lyingSize.y / 2 - localCenter.y,
-                    z: -localCenter.z,
-                    onBed,
-                  };
-                  visual.userData.lyingOffset = lyingOffset;
+                if (entry.animControl?.hasLyingClip) {
+                  // Personagem com animacao nativa LayToIdle: o proprio esqueleto deita e levanta
+                  // de forma fluida; apenas elevamos suavemente para o nivel do colchao se estiver na cama.
+                  const targetBedY = onBed ? 0.44 : 0;
+                  visual.rotation.x = THREE.MathUtils.damp(visual.rotation.x, 0, 10, dt);
+                  visual.rotation.z = THREE.MathUtils.damp(visual.rotation.z, 0, 10, dt);
+                  visual.position.x = THREE.MathUtils.damp(visual.position.x, 0, 10, dt);
+                  visual.position.y = THREE.MathUtils.damp(visual.position.y, targetBedY, 8, dt);
+                  visual.position.z = THREE.MathUtils.damp(visual.position.z, 0, 10, dt);
+                } else {
+                  visual.rotation.x = THREE.MathUtils.damp(visual.rotation.x, -Math.PI / 2, 7, dt);
+                  visual.rotation.z = THREE.MathUtils.damp(visual.rotation.z, 0, 10, dt);
+                  let lyingOffset = visual.userData.lyingOffset as
+                    | { x: number; y: number; z: number; onBed?: boolean }
+                    | undefined;
+                  if (!lyingOffset || lyingOffset.onBed !== onBed) {
+                    const prevRotX = visual.rotation.x;
+                    visual.rotation.set(-Math.PI / 2, 0, 0);
+                    visual.position.set(0, 0, 0);
+                    visual.updateWorldMatrix(true, true);
+                    const lyingBox = new THREE.Box3().setFromObject(visual);
+                    const worldCenter = lyingBox.getCenter(new THREE.Vector3());
+                    const lyingSize = lyingBox.getSize(new THREE.Vector3());
+                    const localCenter = entry.group.worldToLocal(worldCenter.clone());
+                    const mattressTop = onBed ? 0.48 : 0.04;
+                    lyingOffset = {
+                      x: -localCenter.x,
+                      y: mattressTop + lyingSize.y / 2 - localCenter.y,
+                      z: -localCenter.z,
+                      onBed,
+                    };
+                    visual.userData.lyingOffset = lyingOffset;
+                    visual.rotation.x = prevRotX;
+                  }
+                  visual.position.x = THREE.MathUtils.damp(visual.position.x, lyingOffset.x, 8, dt);
+                  visual.position.y = THREE.MathUtils.damp(visual.position.y, lyingOffset.y, 8, dt);
+                  visual.position.z = THREE.MathUtils.damp(visual.position.z, lyingOffset.z, 8, dt);
                 }
-                visual.position.x = THREE.MathUtils.damp(visual.position.x, lyingOffset.x, 12, dt);
-                visual.position.y = THREE.MathUtils.damp(visual.position.y, lyingOffset.y, 12, dt);
-                visual.position.z = THREE.MathUtils.damp(visual.position.z, lyingOffset.z, 12, dt);
               // Movimento sempre cancela o gesto ambiente imediatamente.
               } else if (isWalking || b > 0.08) {
                 entry.idleElapsed = 0;
                 entry.idleGestureElapsed = 0;
-                visual.position.set(0, 0, 0);
+                visual.position.x = THREE.MathUtils.damp(visual.position.x, 0, 10, dt);
+                visual.position.y = THREE.MathUtils.damp(visual.position.y, baseGroundY, 10, dt);
+                visual.position.z = THREE.MathUtils.damp(visual.position.z, 0, 10, dt);
 
                 // Procedural stride for characters without a skeletal Walk clip.
                 if (!entry.animControl?.hasWalkClip && b > 0.003) {
-                  visual.position.y = Math.abs(Math.sin(entry.walkPhase)) * 0.11 * b;
+                  visual.position.y = baseGroundY + Math.abs(Math.sin(entry.walkPhase)) * 0.11 * b;
                   visual.rotation.z = Math.sin(entry.walkPhase) * 0.085 * b;
                   visual.rotation.x = 0.075 * b;
                   visual.rotation.y = Math.cos(entry.walkPhase) * 0.055 * b;
@@ -6077,19 +6132,26 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                   const bank = isGameMode
                     ? THREE.MathUtils.clamp(-(entry.yawRateF ?? 0) * (entry.speedSmooth ?? 0) * 0.012, -0.14, 0.14)
                     : 0;
-                  visual.rotation.set(0, 0, bank);
+                  visual.rotation.x = THREE.MathUtils.damp(visual.rotation.x, 0, 10, dt);
+                  visual.rotation.y = THREE.MathUtils.damp(visual.rotation.y, 0, 10, dt);
+                  visual.rotation.z = THREE.MathUtils.damp(visual.rotation.z, bank, 12, dt);
                 }
               } else {
                 entry.idleElapsed += dt;
                 entry.idleGestureElapsed = 0;
 
-                // Respiracao base, sempre presente quando parado.
-                visual.position.set(0, 0, 0);
-                visual.rotation.set(
+                // Respiracao base + retorno suave de deitado/cama para em pe (sem salto seco).
+                visual.position.x = THREE.MathUtils.damp(visual.position.x, 0, 8, dt);
+                visual.position.y = THREE.MathUtils.damp(visual.position.y, baseGroundY, 8, dt);
+                visual.position.z = THREE.MathUtils.damp(visual.position.z, 0, 8, dt);
+                visual.rotation.x = THREE.MathUtils.damp(
+                  visual.rotation.x,
                   Math.sin(elapsed * 1.55 + entry.idleBreathOffset) * 0.006,
-                  0,
-                  0
+                  8,
+                  dt
                 );
+                visual.rotation.y = THREE.MathUtils.damp(visual.rotation.y, 0, 10, dt);
+                visual.rotation.z = THREE.MathUtils.damp(visual.rotation.z, 0, 10, dt);
 
                 const tb = entry.talkBlend;
                 if (tb > 0.003) {
@@ -6115,11 +6177,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                     visual.rotation.z += Math.sin(t * 0.9) * 0.02 * tb;
                   }
                 }
-              }
-
-              // Sem o pedestal, baixa o modelo exatamente pela altura da base.
-              if (!isLying && isGameMode && miniModeData?.showBase && miniModeData.format !== 'image') {
-                visual.position.y -= 0.085;
               }
             }
           }
