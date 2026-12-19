@@ -4,11 +4,13 @@ import { InteractPrompt } from './components/InteractPrompt';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { auth, testConnection } from './firebase';
 import {
+  clearMyLegacyFirestoreRooms,
   listMyFirestoreRooms,
   loadRoomFromFirestore,
   saveRoomToFirestore,
   signOutGoogleAccount,
 } from './services/firestoreSync';
+
 import {
   AttackEffectEvent,
   NpcSpeechEvent,
@@ -16,6 +18,7 @@ import {
   CharacterSheet,
   ClientMessage,
   DiceRollEvent,
+  InventoryItem,
   MapAnnotation,
   MapPresetId,
   MeasureRule,
@@ -31,6 +34,11 @@ import {
   RoomScene,
   SceneEnvironment,
 } from './types/vtt';
+import {
+  getDefaultModularConfig,
+  inferRaceFromUrl,
+  isQuaterniusModularUrl,
+} from './engine/modularCharacter';
 import {
   getSavedScenarios,
   saveScenario,
@@ -95,6 +103,8 @@ import {
 } from './utils/mapHistory';
 import { wsUrl } from './utils/backendUrl';
 import { getSavedPlayerProfile, savePlayerProfile } from './utils/cookieStorage';
+
+const CLOUD_CONTENT_RESET_KEY = 'rpg_v2_cloud_content_cleared_2026_12';
 
 function cloneSnapshot(
   presetName: MapPresetId,
@@ -436,20 +446,13 @@ export default function App() {
       return roomState.scenes;
     }
     const fallbackSceneId = roomState.activeSceneId || 'scene-default';
-    const defaultSceneName =
-      roomState.presetName === 'tavern'
-        ? 'Taverna'
-        : roomState.presetName === 'crypt'
-        ? 'Cripta Nórdica'
-        : roomState.presetName === 'arena'
-        ? 'Pico dos Dragões'
-        : 'Portão da Masmorra';
+    const defaultSceneName = 'Mapa Vazio';
 
     return {
       [fallbackSceneId]: {
         id: fallbackSceneId,
         name: defaultSceneName,
-        presetName: roomState.presetName || 'dungeon-gate',
+        presetName: roomState.presetName || 'blank',
         cols: roomState.cols || BOARD_COLS,
         rows: roomState.rows || BOARD_ROWS,
         tiles: roomState.tiles || {},
@@ -604,9 +607,17 @@ export default function App() {
 
   useEffect(() => {
     testConnection();
-    const unsub = onAuthStateChanged(auth, (user) => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user && user.emailVerified) {
+        if (window.localStorage.getItem(CLOUD_CONTENT_RESET_KEY) !== '1') {
+          try {
+            await clearMyLegacyFirestoreRooms();
+            window.localStorage.setItem(CLOUD_CONTENT_RESET_KEY, '1');
+          } catch (err) {
+            console.warn('Não foi possível limpar as salas antigas do Firestore:', err);
+          }
+        }
         refreshSavedRooms();
       } else {
         setSavedRooms([]);
@@ -1305,9 +1316,9 @@ export default function App() {
             if (hasServerData) {
               setRoomState(msg.payload);
             } else if (userSessionRef.current.role === 'gm') {
-              const defaultPreset = buildMapPreset('dungeon-gate');
+              const defaultPreset = buildMapPreset('blank');
               const initialSnap = {
-                presetName: 'dungeon-gate' as MapPresetId,
+                presetName: 'blank' as MapPresetId,
                 cols: BOARD_COLS,
                 rows: BOARD_ROWS,
                 tiles: defaultPreset.tiles,
@@ -2950,7 +2961,29 @@ export default function App() {
         curr.annotations || {}
       );
       const next = buildMapPreset(preset);
-      const after = cloneSnapshot(preset, next.tiles, next.miniatures, next.annotations);
+      const targetSceneId = viewSceneIdRef.current || curr.activeSceneId || 'scene-default';
+      // Vincula as miniaturas do cenario a cena ativa e preserva herois dos jogadores!
+      const mergedMinis: Record<string, MiniatureData> = {};
+      for (const [mid, m] of Object.entries(next.miniatures)) {
+        mergedMinis[mid] = { ...m, sceneId: targetSceneId };
+      }
+      // Mantem miniaturas de OUTRAS cenas intactas
+      for (const [mid, m] of Object.entries(curr.miniatures || {})) {
+        const mScene = m.sceneId || 'scene-default';
+        if (mScene !== targetSceneId) {
+          mergedMinis[mid] = m;
+        } else if (!m.isPropOnly && !m.sheet?.isMonster && m.ownerName && m.ownerName !== '__GM__') {
+          // Preserva o personagem do jogador no ponto de chegada do novo cenario
+          mergedMinis[mid] = {
+            ...m,
+            x: next.spawnPoint.x,
+            z: next.spawnPoint.z,
+            sceneId: targetSceneId,
+          };
+        }
+      }
+
+      const after = cloneSnapshot(preset, next.tiles, mergedMinis, next.annotations);
       if (userSessionRef.current.role === 'gm') {
         recordHistory({
           kind: 'preset',
@@ -2959,21 +2992,43 @@ export default function App() {
           after,
         });
       }
-      setRoomState((prev) => ({
-        ...prev,
-        presetName: preset,
-        tiles: next.tiles,
-        miniatures: next.miniatures,
-        annotations: next.annotations,
-      }));
+      setRoomState((prev) => {
+        const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+        if (nextScenes && nextScenes[targetSceneId]) {
+          nextScenes[targetSceneId] = {
+            ...nextScenes[targetSceneId],
+            presetName: preset,
+            cols: next.cols,
+            rows: next.rows,
+            environment: next.environment,
+            tiles: next.tiles,
+            annotations: next.annotations,
+          };
+        }
+        return {
+          ...prev,
+          presetName: preset,
+          cols: next.cols,
+          rows: next.rows,
+          environment: next.environment,
+          tiles: next.tiles,
+          miniatures: mergedMinis,
+          annotations: next.annotations,
+          scenes: nextScenes,
+        };
+      });
       setSelectedMiniId(null);
       setSelectedAnnotationId(null);
       sendWs({
         type: 'map:restore',
         payload: {
+          sceneId: targetSceneId,
           presetName: preset,
+          cols: next.cols,
+          rows: next.rows,
+          environment: next.environment,
           tiles: next.tiles,
-          miniatures: next.miniatures,
+          miniatures: mergedMinis,
           annotations: next.annotations,
         },
       });
@@ -3101,7 +3156,7 @@ export default function App() {
         if (custom.cols) targetCols = custom.cols;
         if (custom.rows) targetRows = custom.rows;
       } else {
-        const preset = buildMapPreset((targetMapId || 'tavern') as MapPresetId);
+        const preset = buildMapPreset((targetMapId || 'blank') as MapPresetId);
         targetTiles = preset.tiles;
         targetMinis = preset.miniatures;
         targetAnns = preset.annotations;
@@ -3569,6 +3624,8 @@ export default function App() {
               collisionDepth: asset.collisionDepth,
               autoRig: asset.autoRig,
               rigConfig: asset.rigConfig ?? undefined,
+              modularEquipment: asset.modularEquipment ? { ...asset.modularEquipment } : undefined,
+              pickupItem: asset.pickupItem ? { ...asset.pickupItem } : undefined,
               sceneId: targetSceneId,
             });
             continue;
@@ -4004,8 +4061,12 @@ export default function App() {
       const targetX = typeof portal.targetX === 'number' ? portal.targetX : 8;
       const targetZ = typeof portal.targetZ === 'number' ? portal.targetZ : 8;
 
-      if (scenes[portal.targetMap]) {
-        const destScene = scenes[portal.targetMap];
+      const existingDest =
+        scenes[portal.targetMap] ||
+        Object.values(scenes).find((s) => s.presetName === portal.targetMap);
+
+      if (existingDest) {
+        const destScene = existingDest;
         const arrivalRot = computePortalArrivalRotation(
           destScene,
           targetX,
@@ -4030,6 +4091,10 @@ export default function App() {
 
       let targetTiles: Record<string, TileCell>;
       let targetAnns: Record<string, MapAnnotation>;
+      let targetCols = 20;
+      let targetRows = 20;
+      let targetEnvironment: SceneEnvironment | undefined;
+      let presetMinis: Record<string, MiniatureData> = {};
       let sceneTitle: string;
       let presetName: MapPresetId;
 
@@ -4037,11 +4102,15 @@ export default function App() {
         targetTiles = JSON.parse(JSON.stringify(custom.tiles || {}));
         targetAnns = JSON.parse(JSON.stringify(custom.annotations || {}));
         sceneTitle = custom.name;
-        presetName = 'tavern';
+        presetName = 'blank';
       } else {
-        const preset = buildMapPreset((portal.targetMap || 'tavern') as MapPresetId);
+        const preset = buildMapPreset((portal.targetMap || 'blank') as MapPresetId);
         targetTiles = preset.tiles;
         targetAnns = preset.annotations;
+        targetCols = preset.cols;
+        targetRows = preset.rows;
+        targetEnvironment = preset.environment;
+        presetMinis = preset.miniatures;
         sceneTitle = portal.targetMapName || portal.targetMap;
         presetName = portal.targetMap as MapPresetId;
       }
@@ -4051,8 +4120,9 @@ export default function App() {
         id: newSceneId,
         name: sceneTitle,
         presetName,
-        cols: 20,
-        rows: 20,
+        cols: targetCols,
+        rows: targetRows,
+        environment: targetEnvironment,
         tiles: targetTiles,
         annotations: targetAnns,
       };
@@ -4063,6 +4133,13 @@ export default function App() {
         newSceneId,
         () => {
           handleCreateScene(newScene);
+          Object.values(presetMinis).forEach((m) => {
+            handleCreateMini({
+              ...m,
+              id: `mini-${Math.random().toString(36).slice(2, 10)}`,
+              sceneId: newSceneId,
+            });
+          });
           handleMoveMiniToScene(miniId, newSceneId, targetX, targetZ, arrivalRot);
         },
         miniId
@@ -4194,6 +4271,79 @@ export default function App() {
     [findPlayerControlledMini, role, toolMode]
   );
 
+  const [pickupBanner, setPickupBanner] = useState<string | null>(null);
+  const showPickupBanner = useCallback((msg: string) => {
+    setPickupBanner(msg);
+    window.setTimeout(() => {
+      setPickupBanner((cur) => (cur === msg ? null : cur));
+    }, 3200);
+  }, []);
+
+  const handleDropItemOnGround = useCallback(
+    (actor: MiniatureData, item: InventoryItem) => {
+      const forwardX = Math.sin(actor.rotationY || 0) * 0.85;
+      const forwardZ = Math.cos(actor.rotationY || 0) * 0.85;
+      const isWeaponOrShield = item.kind === 'weapon' || item.kind === 'shield';
+      const fallbackUrl =
+        item.modelUrl ||
+        (item.weaponId
+          ? `/models/quaternius/weapons/${item.weaponId}.glb`
+          : item.kind === 'potion_hp'
+            ? '/models/quaternius/props/potion_red.glb'
+            : item.kind === 'potion_mp'
+              ? '/models/quaternius/props/potion_blue.glb'
+              : item.kind === 'coins'
+                ? '/models/quaternius/props/coin_pile.glb'
+                : '/models/quaternius/props/chest_wood.glb');
+      const dropped: MiniatureData = {
+        id: `item-${Math.random().toString(36).slice(2, 10)}`,
+        name: item.name,
+        format: 'glb',
+        assetName: item.name,
+        remoteUrl: fallbackUrl,
+        x: Math.max(0.5, Math.min((roomStateRef.current.cols || 16) - 0.5, actor.x + forwardX)),
+        z: Math.max(0.5, Math.min((roomStateRef.current.rows || 16) - 0.5, actor.z + forwardZ)),
+        rotationY: actor.rotationY || 0,
+        footprint: 0.5,
+        scaleMultiplier: isWeaponOrShield ? 0.95 : 0.7,
+        fixZUp: false,
+        modelRotX: isWeaponOrShield ? 90 : 0,
+        modelRotY: 0,
+        modelRotZ: 0,
+        showBase: false,
+        baseStyle: 'cobble',
+        color: '#f59e0b',
+        finish: 'original',
+        hp: 0,
+        maxHp: 0,
+        ownerName: '__GM__',
+        isPropOnly: true,
+        collision: false,
+        collisionWidth: 0.5,
+        collisionDepth: 0.5,
+        autoRig: false,
+        sceneId: actor.sceneId || viewSceneIdRef.current,
+        pickupItem: {
+          kind: item.kind,
+          weaponId: item.weaponId,
+          armorPatch: item.armorPatch,
+          healHp: item.healHp,
+          coins: item.coins,
+          modelUrl: fallbackUrl,
+          description: item.description,
+        },
+      };
+      // Otimista local + envia pro servidor sincronizar com todos
+      setRoomState((prev) => ({
+        ...prev,
+        miniatures: { ...prev.miniatures, [dropped.id]: dropped },
+      }));
+      sendWs({ type: 'item:drop', payload: { mini: dropped } });
+      showPickupBanner(`Largou no chão: ${item.name}`);
+    },
+    [sendWs, showPickupBanner]
+  );
+
   const runInteractTarget = useCallback(() => {
     const target = resolveInteractTarget(
       roomStateRef.current,
@@ -4203,6 +4353,78 @@ export default function App() {
     if (!target) return;
     if (target.kind === 'stand') {
       handleUpdateMini(target.actor.id, { pose: 'standing', restingOnId: null, restingSlot: null });
+      return;
+    }
+    if (target.kind === 'pickup') {
+      const { actor, item } = target;
+      const pickup = item.pickupItem;
+      if (!pickup) return;
+
+      // Remove o item do chao imediatamente (local + servidor para todos na sala)
+      setRoomState((prev) => {
+        const nextMinis = { ...prev.miniatures };
+        delete nextMinis[item.id];
+        return { ...prev, miniatures: nextMinis };
+      });
+      sendWs({ type: 'item:pickup', payload: { itemMiniId: item.id, actorMiniId: actor.id } });
+
+      if (pickup.kind === 'coins') {
+        const amount = pickup.coins || 50;
+        const nextGold = (actor.gold || 0) + amount;
+        handleUpdateMini(actor.id, { gold: nextGold });
+        showPickupBanner(`+${amount} moedas de ouro! (Total: ${nextGold} PO)`);
+        return;
+      }
+
+      const currentInv = Array.isArray(actor.inventory) ? [...actor.inventory] : [];
+      const stackable = pickup.kind === 'potion_hp' || pickup.kind === 'potion_mp' || pickup.kind === 'misc';
+      const existingIdx = stackable
+        ? currentInv.findIndex((entry) => entry.name === item.name && entry.kind === pickup.kind)
+        : -1;
+      if (existingIdx >= 0) {
+        currentInv[existingIdx] = {
+          ...currentInv[existingIdx],
+          quantity: (currentInv[existingIdx].quantity || 1) + 1,
+        };
+      } else {
+        currentInv.push({
+          id: `inv-${Math.random().toString(36).slice(2, 10)}`,
+          name: item.name.replace(/\s*\(Item\)\s*$/i, '').replace(/^Kit:\s*/i, ''),
+          kind: pickup.kind,
+          quantity: 1,
+          weaponId: pickup.weaponId,
+          armorPatch: pickup.armorPatch,
+          healHp: pickup.healHp,
+          coins: pickup.coins,
+          modelUrl: pickup.modelUrl || item.remoteUrl,
+          description: pickup.description,
+        });
+      }
+
+      const patch: Partial<MiniatureData> = { inventory: currentInv };
+      let notice = `Guardou na Mochila: ${item.name.replace(/\s*\(Item\)\s*$/i, '')}`;
+
+      // Se o personagem for modular Quaternius e estiver com a mao livre (ou pegou armadura), ja equipa!
+      const isModular = isQuaterniusModularUrl(actor.remoteUrl || actor.assetId);
+      if (isModular) {
+        const curEq = {
+          ...getDefaultModularConfig(inferRaceFromUrl(actor.remoteUrl || actor.assetId)),
+          ...(actor.modularEquipment || {}),
+        };
+        if (pickup.kind === 'weapon' && pickup.weaponId && (!curEq.rightHandWeapon || curEq.rightHandWeapon === 'none')) {
+          patch.modularEquipment = { ...curEq, rightHandWeapon: pickup.weaponId };
+          notice = `Pegou e equipou na mão direita: ${item.name.replace(/\s*\(Item\)\s*$/i, '')}!`;
+        } else if (pickup.kind === 'shield' && pickup.weaponId && (!curEq.leftHandWeapon || curEq.leftHandWeapon === 'none')) {
+          patch.modularEquipment = { ...curEq, leftHandWeapon: pickup.weaponId };
+          notice = `Pegou e equipou na mão esquerda: ${item.name.replace(/\s*\(Item\)\s*$/i, '')}!`;
+        } else if (pickup.kind === 'armor' && pickup.armorPatch) {
+          patch.modularEquipment = { ...curEq, ...pickup.armorPatch };
+          notice = `Vestiu: ${item.name.replace(/^Kit:\s*/i, '')}!`;
+        }
+      }
+
+      handleUpdateMini(actor.id, patch);
+      showPickupBanner(notice);
       return;
     }
     if (target.kind === 'bed') {
@@ -4221,7 +4443,7 @@ export default function App() {
     }
     setNpcTalk({ npcId: target.npc.id, playerMiniId: target.actor.id });
     sendWs({ type: 'npc:interact', payload: { npcId: target.npc.id, playerMiniId: target.actor.id } });
-  }, [handleUpdateMini, resolveInteractTarget, sendWs]);
+  }, [handleUpdateMini, resolveInteractTarget, sendWs, showPickupBanner]);
 
   const canInteractWithEnter =
     !inLobby && ((role === 'player' && toolMode === 'interact') || toolMode === 'game');
@@ -4791,16 +5013,32 @@ export default function App() {
         );
       })()}
 
+      {pickupBanner && (
+        <div className="pointer-events-none fixed left-1/2 top-20 z-[70] -translate-x-1/2 rounded-full border border-emerald-400/70 bg-[#0d1614]/95 px-4 py-1.5 text-xs font-semibold text-emerald-200 shadow-xl">
+          🎒 {pickupBanner}
+        </div>
+      )}
+
       {interactTarget && !activePortalPrompt && !doorTransition && (
         <InteractPrompt
           target={
-            interactTarget.kind === 'npc'
-              ? shortName(interactTarget.npc.name)
-              : interactTarget.kind === 'bed'
-                ? shortName(interactTarget.bed.name) || 'Cama'
-                : ''
+            interactTarget.kind === 'pickup'
+              ? shortName(interactTarget.item.name.replace(/\s*\(Item\)\s*$/i, ''))
+              : interactTarget.kind === 'npc'
+                ? shortName(interactTarget.npc.name)
+                : interactTarget.kind === 'bed'
+                  ? shortName(interactTarget.bed.name) || 'Cama'
+                  : ''
           }
-          action={interactTarget.kind === 'npc' ? 'Falar' : interactTarget.kind === 'bed' ? 'Deitar' : 'Levantar'}
+          action={
+            interactTarget.kind === 'pickup'
+              ? 'Pegar'
+              : interactTarget.kind === 'npc'
+                ? 'Falar'
+                : interactTarget.kind === 'bed'
+                  ? 'Deitar'
+                  : 'Levantar'
+          }
           onActivate={runInteractTarget}
         />
       )}
@@ -4997,6 +5235,7 @@ export default function App() {
           onPaintTile={handlePaintTile}
           onApplyAiScenario={handleApplyAiScenario}
           onApplyAiSheet={handleApplyAiSheet}
+          onDropItem={handleDropItemOnGround}
           userName={userName}
           userColor={userColor}
           firebaseUser={firebaseUser}

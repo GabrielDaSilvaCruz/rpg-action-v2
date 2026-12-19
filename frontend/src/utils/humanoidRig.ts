@@ -17,7 +17,7 @@ const NON_HUMANOID_CATALOG_MODELS = [
 ];
 
 const HUMANOID_DESCRIPTION_RE =
-  /humano|human|humanoid|an[aã]o|dwarf|elf|goblin|orc|esqueleto|skeleton|vampir|lich|bruxa|witch|mago|mage|monge|monk|guerreiro|warrior|cavaleiro|knight|assassin|ladino|rogue|minotaur|lobisomem|werewolf|cultist|priest|paladin|guarda|guard/i;
+  /humano|human|humanoid|an[aã]o|dwarf|elf|goblin|hobgoblin|orc|troll|ogr[oa]|gnoll|esqueleto|skeleton|vampir|lich|brux[oa]|witch|mag[oa]|mage|feiticeir[oa]|sorcerer|druid[ae]|cl[eé]rig[oa]|cleric|bard[oa]|monj[ea]|monk|guerreir[oa]|warrior|cavaleiro|knight|assassin|ladin[oa]|rogue|patrulheir[oa]|ranger|arqueir[oa]|archer|b[aá]rbar[oa]|barbarian|berserker|minotaur|lobisomem|werewolf|cultist|priest|paladin[oa]?|guarda|guard|warlock/i;
 
 export function isNonHumanoidModelSource(assetId?: string, remoteUrl?: string): boolean {
   const source = `${assetId || ''} ${remoteUrl || ''}`.toLowerCase();

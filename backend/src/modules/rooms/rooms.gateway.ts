@@ -1431,19 +1431,19 @@ export class RoomsGateway
           id: 'room-' + id,
           roomId: id,
           title: `Mesa ${id}`,
-          presetName: 'dungeon-gate',
-          cols: 20,
-          rows: 20,
+          presetName: 'blank',
+          cols: 16,
+          rows: 16,
           tiles: {},
           miniatures: {},
           annotations: {},
           scenes: {
             [defaultSceneId]: {
               id: defaultSceneId,
-              name: 'Portão da Masmorra',
-              presetName: 'dungeon-gate',
-              cols: 20,
-              rows: 20,
+              name: 'Mapa Vazio',
+              presetName: 'blank',
+              cols: 16,
+              rows: 16,
               tiles: {},
               annotations: {},
             },
@@ -1466,14 +1466,7 @@ export class RoomsGateway
     // Garante que haja ao menos 1 cena padrão se room.scenes for vazio
     if (!room.scenes || Object.keys(room.scenes).length === 0) {
       const defaultSceneId = room.activeSceneId || 'scene-default';
-      const sceneName =
-        room.presetName === 'tavern'
-          ? 'Taverna'
-          : room.presetName === 'crypt'
-          ? 'Cripta Nórdica'
-          : room.presetName === 'arena'
-          ? 'Pico dos Dragões'
-          : 'Mapa Principal';
+      const sceneName = 'Mapa Vazio';
       room.scenes = {
         [defaultSceneId]: {
           id: defaultSceneId,
@@ -1806,6 +1799,33 @@ export class RoomsGateway
           break;
         }
 
+        case 'item:pickup': {
+          const { itemMiniId } = msg.payload || {};
+          const itemMini = itemMiniId ? room.miniatures[itemMiniId] : null;
+          if (itemMini && itemMini.isPropOnly && itemMini.pickupItem) {
+            delete room.miniatures[itemMiniId];
+            this.broadcast(room.roomId, {
+              type: 'mini:deleted',
+              payload: { id: itemMiniId },
+            });
+            this.schedulePersistToPostgres(room.roomId);
+          }
+          break;
+        }
+
+        case 'item:drop': {
+          const { mini } = msg.payload || {};
+          if (mini && mini.id && mini.isPropOnly && mini.pickupItem) {
+            room.miniatures[mini.id] = mini;
+            this.broadcast(room.roomId, {
+              type: 'mini:created',
+              payload: { mini },
+            });
+            this.schedulePersistToPostgres(room.roomId);
+          }
+          break;
+        }
+
         case 'mini:sheet': {
           const { id, sheet, name, hp, maxHp, ownerName } = msg.payload || {};
           if (id && room.miniatures[id]) {
@@ -1923,10 +1943,16 @@ export class RoomsGateway
               if (msg.payload.rows) {
                 room.scenes[targetSceneId].rows = Math.max(4, Math.min(32, Math.round(Number(msg.payload.rows) || 20)));
               }
+              if (msg.payload.environment) {
+                room.scenes[targetSceneId].environment = msg.payload.environment;
+              }
             }
             if (msg.payload.tiles && (!msg.payload.sceneId || msg.payload.sceneId === room.activeSceneId)) room.tiles = msg.payload.tiles;
             if (msg.payload.miniatures) room.miniatures = msg.payload.miniatures;
             if (msg.payload.annotations && (!msg.payload.sceneId || msg.payload.sceneId === room.activeSceneId)) room.annotations = msg.payload.annotations;
+            if (msg.payload.environment && (!msg.payload.sceneId || msg.payload.sceneId === room.activeSceneId)) {
+              (room as any).environment = msg.payload.environment;
+            }
             if (msg.payload.cols) {
               room.cols = Math.max(4, Math.min(32, Math.round(Number(msg.payload.cols) || 20)));
             }

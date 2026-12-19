@@ -160,6 +160,97 @@ export interface RigConfig {
   cape?: RigAccessoryLine;
 }
 
+export type QuaterniusRaceId =
+  | 'human_male'
+  | 'human_female'
+  | 'elf_male'
+  | 'elf_female'
+  | 'orc_male'
+  | 'orc_female';
+
+export type QuaterniusOutfitStyle = 'none' | 'ranger' | 'peasant';
+
+export interface ModularEquipmentConfig {
+  /** Corpo base / raca do personagem modular Quaternius */
+  race?: QuaterniusRaceId;
+  /** Tom de pele para humanos ('light' | 'dark') */
+  skinTone?: 'light' | 'dark';
+  /** Penteado acoplado na cabeca ('none' | 'hair_long' | 'hair_parted' | 'hair_buns' | 'hair_buzzed' | 'hair_buzzed_female') */
+  hair?: string;
+  /** Barba acoplada na cabeca */
+  beard?: boolean;
+  /** Esconder chifres do Elfo */
+  hideHorns?: boolean;
+  /** Estilo do peitoral / armadura superior */
+  torso?: QuaterniusOutfitStyle;
+  /** Estilo das mangas / bracos */
+  arms?: QuaterniusOutfitStyle;
+  /** Estilo das calcas */
+  legs?: QuaterniusOutfitStyle;
+  /** Estilo das botas */
+  boots?: QuaterniusOutfitStyle;
+  /** Capuz modular */
+  hood?: boolean;
+  /** Ombreiras modulares */
+  pauldrons?: boolean;
+  /** Cintos e bolsas modulares */
+  belts?: boolean;
+  /** Bracadeiras modulares */
+  bracers?: boolean;
+  /** Joelheiras modulares */
+  kneepads?: boolean;
+  /** Paleta de textura do kit Ranger (1 = Floresta, 2 = Sombrio, 3 = Guarda) */
+  rangerVariant?: 1 | 2 | 3;
+  /** Paleta de textura do kit Campones/Tunica (1..3) */
+  peasantVariant?: 1 | 2 | 3;
+  /** Cor opcional aplicada sobre a armadura ('' = textura original) */
+  armorTint?: string;
+  /** Acabamento metalico de placas na armadura */
+  metallicArmor?: boolean;
+  /** Arma destacavel equipada na mao direita ('none' ou ID do catalogo de armas) */
+  rightHandWeapon?: string;
+  /** Escudo ou arma secundaria na mao esquerda ('none' ou ID do catalogo de armas/escudos) */
+  leftHandWeapon?: string;
+}
+
+export type PickupItemKind =
+  | 'weapon'
+  | 'shield'
+  | 'armor'
+  | 'potion_hp'
+  | 'potion_mp'
+  | 'coins'
+  | 'misc';
+
+export interface PickupItemData {
+  kind: PickupItemKind;
+  /** ID da arma ou escudo no catalogo modular Quaternius (ex.: 'sword_iron', 'shield_heater') */
+  weaponId?: string;
+  /** Patch de armadura aplicado ao vestir o item */
+  armorPatch?: Partial<ModularEquipmentConfig>;
+  /** Pontos de vida restaurados ao consumir (ex.: 15 para Pocao de Vida) */
+  healHp?: number;
+  /** Quantidade de moedas ao pegar */
+  coins?: number;
+  /** URL do modelo 3D usada ao largar o item de volta no chao */
+  modelUrl?: string;
+  /** Descricao curta do item */
+  description?: string;
+}
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  kind: PickupItemKind;
+  quantity: number;
+  weaponId?: string;
+  armorPatch?: Partial<ModularEquipmentConfig>;
+  healHp?: number;
+  coins?: number;
+  modelUrl?: string;
+  description?: string;
+}
+
 export interface MiniatureData {
   id: string;
   name: string;
@@ -208,6 +299,13 @@ export interface MiniatureData {
   restingSlot?: number | null; // Vaga lateral em camas com mais de um lugar
   walkClipName?: string; // Nome exato do clip de animação de caminhada embutido no GLB
   runClipName?: string; // Nome exato do clip de animação de corrida embutido no GLB
+  modularEquipment?: ModularEquipmentConfig | null; // Configuracao modular de armadura, cabelo e armas destacaveis (Quaternius)
+  /** Quando preenchido num prop no chao, permite ao personagem pegar o item apertando Enter. */
+  pickupItem?: PickupItemData | null;
+  /** Mochila / inventario de itens coletados pelo personagem. */
+  inventory?: InventoryItem[];
+  /** Moedas de ouro coletadas pelo personagem. */
+  gold?: number;
 }
 
 export interface RoomUser {
@@ -272,7 +370,7 @@ export interface AttackEffectEvent {
   timestamp: number;
 }
 
-export type MapPresetId = 'crypt' | 'tavern' | 'arena' | 'blank' | 'dungeon-gate' | (string & {});
+export type MapPresetId = 'blank' | (string & {});
 
 export type AnnotationKind = 'marker' | 'circle' | 'square' | 'cone' | 'line' | 'portal';
 
@@ -288,7 +386,7 @@ export interface MapAnnotation {
   gmOnly: boolean;
   createdBy: string;
   // Área de Transferência / Portal para outro Mapa
-  targetMap?: string;     // ID do cenário salvo ou preset (ex: 'tavern', 'scen-xyz')
+  targetMap?: string;     // ID do cenário salvo ou do mapa vazio
   targetMapName?: string; // Nome legível do mapa de destino
   targetX?: number;       // Coordenada X de chegada no novo mapa
   targetZ?: number;       // Coordenada Z de chegada no novo mapa
@@ -457,8 +555,8 @@ export type SceneEnvironment =
   | 'interior-castle';
 
 export interface RoomScene {
-  id: string; // ex: 'scene-tavern', 'scene-crypt', 'scene-arena'
-  name: string; // ex: 'Taverna de Whiterun'
+  id: string;
+  name: string;
   presetName?: MapPresetId;
   cols: number;
   rows: number;
@@ -553,6 +651,7 @@ export type ClientMessage =
         presetName?: MapPresetId;
         cols?: number;
         rows?: number;
+        environment?: SceneEnvironment;
         tiles: Record<string, TileCell>;
         miniatures: Record<string, MiniatureData>;
         annotations: Record<string, MapAnnotation>;
@@ -588,6 +687,10 @@ export type ClientMessage =
   | { type: 'npc:interact'; payload: { npcId: string; playerMiniId: string } }
   /** Jogador disse algo para o NPC; ele responde com a IA do jogador. */
   | { type: 'npc:talk'; payload: { npcId: string; playerMiniId: string; text: string } }
+  /** Personagem pegou um item coletavel no chao (remove do tabuleiro para todos). */
+  | { type: 'item:pickup'; payload: { itemMiniId: string; actorMiniId: string } }
+  /** Personagem largou um item da mochila no chao (cria o objeto 3D coletavel no tabuleiro). */
+  | { type: 'item:drop'; payload: { mini: MiniatureData } }
   | {
       type: 'ruler:update';
       payload: {

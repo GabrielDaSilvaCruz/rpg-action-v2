@@ -1,9 +1,18 @@
 import { MapAnnotation, SavedScenario, TileCell, MiniatureData, MusicState } from '../types/vtt';
 
 const SCENARIOS_KEY = 'rpg_v2_saved_scenarios';
+const SCENARIOS_RESET_KEY = 'rpg_v2_saved_scenarios_cleared_2026_12';
+
+function clearLegacyScenariosOnce(): void {
+  if (typeof localStorage === 'undefined') return;
+  if (localStorage.getItem(SCENARIOS_RESET_KEY) === '1') return;
+  localStorage.removeItem(SCENARIOS_KEY);
+  localStorage.setItem(SCENARIOS_RESET_KEY, '1');
+}
 
 export function getSavedScenarios(): SavedScenario[] {
   try {
+    clearLegacyScenariosOnce();
     const raw = localStorage.getItem(SCENARIOS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
@@ -27,6 +36,7 @@ export function saveScenario(
     id?: string;
   } = {}
 ): SavedScenario {
+  clearLegacyScenariosOnce();
   const scenarios = getSavedScenarios();
   const existingIdx = options.id
     ? scenarios.findIndex((s) => s.id === options.id)
@@ -63,6 +73,7 @@ export function saveScenario(
 }
 
 export function deleteScenario(id: string): void {
+  clearLegacyScenariosOnce();
   const scenarios = getSavedScenarios().filter((s) => s.id !== id);
   try {
     localStorage.setItem(SCENARIOS_KEY, JSON.stringify(scenarios));
@@ -90,6 +101,7 @@ export function exportScenarioAsJson(scenario: SavedScenario): void {
 }
 
 export async function importScenarioFromJson(file: File): Promise<SavedScenario> {
+  clearLegacyScenariosOnce();
   const text = await file.text();
   const parsed = JSON.parse(text);
 

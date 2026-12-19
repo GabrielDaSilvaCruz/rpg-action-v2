@@ -441,3 +441,22 @@ export async function listMyFirestoreRooms(): Promise<
     handleFirestoreError(err, OperationType.LIST, 'rooms');
   }
 }
+
+/** Remove todas as salas antigas pertencentes à conta Google conectada. */
+export async function clearMyLegacyFirestoreRooms(): Promise<number> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return 0;
+
+  const roomsQuery = query(collection(db, 'rooms'), where('ownerUid', '==', user.uid));
+  const rooms = await getDocs(roomsQuery);
+  for (const room of rooms.docs) {
+    for (const childCollection of ['miniatures', 'annotations']) {
+      const children = await getDocs(collection(db, 'rooms', room.id, childCollection));
+      for (const child of children.docs) {
+        await deleteDoc(doc(db, 'rooms', room.id, childCollection, child.id));
+      }
+    }
+    await deleteDoc(doc(db, 'rooms', room.id));
+  }
+  return rooms.size;
+}

@@ -29,7 +29,7 @@ rpg-action-v2/
     │   ├── app/                # App Router (layout.tsx e page.tsx)
     │   ├── components/         # EntryLobby, TabletopViewport 3D, TabletopHUD, etc.
     │   ├── engine/             # 3D Dice Roller, Procedural Models, Audio Synth
-    │   ├── utils/              # Map Presets, History, Youtube Music, Backend URL
+    │   ├── utils/              # Empty Map, History, Youtube Music, Backend URL
     │   └── types/              # Tipagens completas do VTT (vtt.ts)
     └── package.json
 

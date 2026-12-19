@@ -46,6 +46,13 @@ import {
   normalizeAndDimensionModel,
   resolveModelLodSource,
 } from '../engine/modelNormalizer';
+import {
+  assembleQuaterniusCharacter,
+  attachUalAnimationsToMonster,
+  getRaceUrl,
+  isQuaterniusModularUrl,
+  isQuaterniusUalMonsterUrl,
+} from '../engine/modularCharacter';
 import { createTazoTokenGroup } from '../engine/tazoTokenBuilder';
 import {
   getHurricaneVortexWallTexture,
@@ -2494,9 +2501,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
 
     const loadNormalizedMiniModel = async (mini: MiniatureData, requestedLevel: ModelLodLevel) => {
+      const effectiveUrl =
+        mini.modularEquipment?.race && isQuaterniusModularUrl(mini.remoteUrl || mini.assetId)
+          ? getRaceUrl(mini.modularEquipment.race)
+          : mini.remoteUrl;
       const source = resolveModelLodSource(
         mini.assetId,
-        mini.remoteUrl,
+        effectiveUrl,
         mini.isPropOnly ? requestedLevel : 'high'
       );
       let rawObj: THREE.Object3D;
@@ -2506,8 +2517,22 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       } catch (error) {
         if (source.level === 'high') throw error;
         // Catalogos antigos ou incompletos continuam funcionando com o original.
-        rawObj = await loadAndParseAsset(mini.format, mini.assetId, mini.remoteUrl);
+        rawObj = await loadAndParseAsset(mini.format, mini.assetId, effectiveUrl);
         loadedLevel = 'high';
+      }
+
+      const rawSourceStr = effectiveUrl || mini.assetId || '';
+      if (!mini.isPropOnly && isQuaterniusModularUrl(rawSourceStr)) {
+        rawObj = await assembleQuaterniusCharacter(
+          rawObj,
+          mini.modularEquipment,
+          rawSourceStr,
+          (url) => loadAndParseAsset('glb', undefined, url)
+        );
+      } else if (!mini.isPropOnly && isQuaterniusUalMonsterUrl(rawSourceStr)) {
+        rawObj = await attachUalAnimationsToMonster(rawObj, (url) =>
+          loadAndParseAsset('glb', undefined, url)
+        );
       }
 
       const catOverride = resolveCatalogItemForMini(mini.assetId, mini.remoteUrl);
@@ -2774,8 +2799,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         // Todo ser vivo participa das animacoes, inclusive monstros e atores do Mestre.
         const isCharacter = !mini.isPropOnly;
         const rigSig = mini.rigConfig ? JSON.stringify(mini.rigConfig) : '';
+        const modularSig = mini.modularEquipment ? JSON.stringify(mini.modularEquipment) : '';
         const humanoidRigEnabled = shouldUseHumanoidRig(mini);
-        const visualSig = `${mini.format}:${mini.builtinKind}:${mini.assetId}:${mini.remoteUrl || ''}:${mini.footprint}:${mini.scaleMultiplier}:${mini.fixZUp}:${mini.modelRotX || 0}:${mini.modelRotY || 0}:${mini.modelRotZ || 0}:${mini.showBase}:${mini.baseStyle || 'rune'}:${mini.color}:${mini.finish}:${mini.isPropOnly}:${Boolean(mini.sheet?.isMonster)}:${humanoidRigEnabled}:${rigSig}`;
+        const visualSig = `${mini.format}:${mini.builtinKind}:${mini.assetId}:${mini.remoteUrl || ''}:${mini.footprint}:${mini.scaleMultiplier}:${mini.fixZUp}:${mini.modelRotX || 0}:${mini.modelRotY || 0}:${mini.modelRotZ || 0}:${mini.showBase}:${mini.baseStyle || 'rune'}:${mini.color}:${mini.finish}:${mini.isPropOnly}:${Boolean(mini.sheet?.isMonster)}:${humanoidRigEnabled}:${rigSig}:${modularSig}`;
         // Micro-deslocamento determinístico invisível (~1-3mm) para props evitarem Z-fighting em cantos/paredes encostadas
         let idHash = 0;
         for (let hi = 0; hi < id.length; hi += 1) {
@@ -3486,25 +3512,25 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             !child.userData?.isShadow
           ) {
             const mesh = child as THREE.Mesh;
-            if (Array.isArray(mesh.material)) {
-              mesh.material.forEach((mat) => {
-                if (isDimmed) {
-                  mat.transparent = true;
-                  mat.opacity = 0.32;
-                } else {
-                  mat.opacity = 1.0;
-                  mat.transparent = Boolean((mat as any).map || (mat as any).alphaMap);
-                }
-              });
-            } else if (mesh.material) {
-              const mat = mesh.material;
+            const updateMatOpacity = (mat: THREE.Material) => {
+              if (mat.userData.__origTransparent === undefined) {
+                mat.userData.__origTransparent = Boolean(mat.transparent);
+                mat.userData.__origDepthWrite = mat.depthWrite !== false;
+              }
               if (isDimmed) {
                 mat.transparent = true;
                 mat.opacity = 0.32;
+                mat.depthWrite = false;
               } else {
                 mat.opacity = 1.0;
-                mat.transparent = Boolean((mat as any).map || (mat as any).alphaMap);
+                mat.transparent = Boolean(mat.userData.__origTransparent);
+                mat.depthWrite = mat.userData.__origDepthWrite !== false;
               }
+            };
+            if (Array.isArray(mesh.material)) {
+              mesh.material.forEach(updateMatOpacity);
+            } else if (mesh.material) {
+              updateMatOpacity(mesh.material);
             }
           }
         });

@@ -24,6 +24,58 @@ import {
   isGeminiTtsConfigured,
   synthesizeGeminiTts,
 } from './npc-ai/gemini-tts';
+import {
+  extractGoogleDriveFileId,
+  extractGoogleDriveFolderId,
+  googleDriveDownloadUrl,
+  listPublicGoogleDriveAssets,
+} from './google-drive';
+
+const MAX_REMOTE_ASSET_BYTES = 500 * 1024 * 1024;
+
+function filenameFromContentDisposition(value: string | null): string | null {
+  if (!value) return null;
+  const utf8 = value.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8?.[1]) {
+    try {
+      return decodeURIComponent(utf8[1].replace(/^['"]|['"]$/g, ''));
+    } catch {
+      // tenta o filename simples abaixo
+    }
+  }
+  const simple = value.match(/filename="([^"]+)"|filename=([^;]+)/i);
+  return (simple?.[1] || simple?.[2] || '').trim() || null;
+}
+
+function detectAssetExtension(buffer: Buffer, filename: string, contentType: string): string {
+  const named = filename.split('.').pop()?.toLowerCase() || '';
+  const supported = ['stl', 'obj', 'glb', 'gltf', 'png', 'jpg', 'jpeg', 'webp'];
+  if (supported.includes(named)) return named;
+
+  if (buffer.length >= 4 && buffer.subarray(0, 4).toString('ascii') === 'glTF') return 'glb';
+  if (buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+    return 'png';
+  }
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'jpg';
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'webp';
+  }
+
+  const prefix = buffer.subarray(0, 512).toString('utf8').trimStart();
+  if (prefix.startsWith('{') && /"asset"\s*:/.test(prefix)) return 'gltf';
+  if (/^(v|o|g|mtllib|usemtl|#)\s/m.test(prefix)) return 'obj';
+  if (/^solid\s/i.test(prefix) || contentType.includes('stl')) return 'stl';
+  if (contentType.includes('gltf-binary') || contentType.includes('glb')) return 'glb';
+  if (contentType.includes('gltf')) return 'gltf';
+  if (contentType.includes('png')) return 'png';
+  if (contentType.includes('webp')) return 'webp';
+  if (contentType.includes('jpeg') || contentType.includes('jpg')) return 'jpg';
+  return '';
+}
 
 @Controller()
 export class RoomsController {
@@ -192,39 +244,68 @@ export class RoomsController {
    * Importa asset diretamente de uma URL e armazena localmente
    */
   @Post('assets/from-url')
-  async importAssetFromUrl(@Body() body: { url: string }) {
+  async importAssetFromUrl(@Body() body: { url: string; name?: string }) {
     if (!body?.url || typeof body.url !== 'string') {
       throw new BadRequestException('URL é obrigatória');
     }
     const targetUrl = body.url.trim();
+    if (extractGoogleDriveFolderId(targetUrl)) {
+      throw new BadRequestException(
+        'Este link aponta para uma pasta do Google Drive. Liste a pasta e escolha um personagem.',
+      );
+    }
     try {
-      const response = await fetch(targetUrl);
+      const driveFileId = extractGoogleDriveFileId(targetUrl);
+      const downloadUrl = driveFileId ? googleDriveDownloadUrl(driveFileId) : targetUrl;
+      const parsedTarget = new URL(downloadUrl);
+      if (!['http:', 'https:'].includes(parsedTarget.protocol)) {
+        throw new Error('Somente URLs HTTP/HTTPS são aceitas.');
+      }
+
+      const response = await fetch(downloadUrl, {
+        headers: driveFileId ? { 'User-Agent': 'RPG-Action-Drive-Importer/1.0' } : undefined,
+      });
       if (!response.ok) {
         throw new NotFoundException(`Falha ao baixar asset da URL informada (${response.status})`);
       }
-      const buffer = Buffer.from(await response.arrayBuffer());
+      const declaredSize = Number(response.headers.get('content-length') || 0);
+      if (declaredSize > MAX_REMOTE_ASSET_BYTES) {
+        throw new Error('O arquivo excede o limite de 500 MB.');
+      }
 
-      let filename = 'asset';
+      const responseType = response.headers.get('content-type') || '';
+      if (responseType.includes('text/html')) {
+        throw new Error(
+          driveFileId
+            ? 'O Google Drive retornou uma tela de login. Compartilhe o arquivo como "Qualquer pessoa com o link".'
+            : 'A URL retornou uma página HTML em vez de um arquivo.',
+        );
+      }
+      const buffer = Buffer.from(await response.arrayBuffer());
+      if (buffer.length > MAX_REMOTE_ASSET_BYTES) {
+        throw new Error('O arquivo excede o limite de 500 MB.');
+      }
+
+      let filename = String(body.name || '').trim();
+      if (!filename) {
+        filename = filenameFromContentDisposition(response.headers.get('content-disposition')) || '';
+      }
       try {
-        const parsed = new URL(targetUrl);
+        const parsed = new URL(response.url || downloadUrl);
         const lastPart = path.basename(parsed.pathname);
-        if (lastPart && lastPart.includes('.')) {
+        if (!filename && lastPart && lastPart.includes('.')) {
           filename = decodeURIComponent(lastPart);
         }
       } catch {
         // fallback
       }
+      filename ||= 'asset';
 
-      let ext = filename.split('.').pop()?.toLowerCase() || '';
-      const cType = response.headers.get('content-type') || '';
-      if (!ext || !['stl', 'obj', 'glb', 'gltf', 'png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
-        if (cType.includes('stl')) ext = 'stl';
-        else if (cType.includes('gltf-binary') || cType.includes('glb')) ext = 'glb';
-        else if (cType.includes('gltf')) ext = 'gltf';
-        else if (cType.includes('png')) ext = 'png';
-        else if (cType.includes('webp')) ext = 'webp';
-        else if (cType.includes('jpeg') || cType.includes('jpg')) ext = 'jpeg';
-        else ext = 'stl';
+      const ext = detectAssetExtension(buffer, filename, responseType);
+      if (!ext) {
+        throw new Error('Não foi possível identificar um modelo 3D ou imagem compatível nessa URL.');
+      }
+      if (!filename.toLowerCase().endsWith(`.${ext}`)) {
         filename = `${filename}.${ext}`;
       }
 
@@ -246,6 +327,51 @@ export class RoomsController {
       };
     } catch (err: any) {
       throw new BadRequestException('Erro ao importar da URL: ' + err.message);
+    }
+  }
+
+  /**
+   * Lista modelos de uma pasta pública do Google Drive, incluindo subpastas.
+   * Nenhum arquivo grande é baixado nesta etapa.
+   */
+  @Post('assets/drive-folder')
+  async listDriveFolder(@Body() body: { url: string; refresh?: boolean }) {
+    if (!body?.url || typeof body.url !== 'string') {
+      throw new BadRequestException('URL da pasta é obrigatória');
+    }
+    try {
+      const items = await listPublicGoogleDriveAssets(body.url.trim(), Boolean(body.refresh));
+      return {
+        folderId: extractGoogleDriveFolderId(body.url.trim()),
+        count: items.length,
+        items,
+      };
+    } catch (err: any) {
+      throw new BadRequestException('Erro ao listar pasta do Google Drive: ' + err.message);
+    }
+  }
+
+  /**
+   * Baixa um JSON pequeno de rig/âncoras do Google Drive (ex.: *_anchors.json / *_rig.json).
+   */
+  @Get('assets/drive-json/:id')
+  async getDriveJson(@Param('id') rawId: string) {
+    const id = String(rawId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{10,}$/.test(id)) {
+      throw new BadRequestException('ID de arquivo do Google Drive inválido.');
+    }
+    try {
+      const response = await fetch(googleDriveDownloadUrl(id), {
+        headers: { 'User-Agent': 'RPG-Action-Drive-Importer/1.0' },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) {
+        throw new NotFoundException(`Arquivo JSON não encontrado no Drive (${response.status})`);
+      }
+      const text = await response.text();
+      return JSON.parse(text);
+    } catch (err: any) {
+      throw new BadRequestException('Falha ao ler JSON de rig do Google Drive: ' + err.message);
     }
   }
 

@@ -15,9 +15,9 @@ export class CreateRoomUseCase {
     return this.roomRepository.createOrUpdate({
       roomId,
       title: dto.title || roomId,
-      presetName: dto.presetName || 'dungeon-gate',
-      cols: dto.cols || 20,
-      rows: dto.rows || 20,
+      presetName: dto.presetName || 'blank',
+      cols: dto.cols || 16,
+      rows: dto.rows || 16,
       masterId: dto.masterId,
       tiles: {},
       miniatures: {},

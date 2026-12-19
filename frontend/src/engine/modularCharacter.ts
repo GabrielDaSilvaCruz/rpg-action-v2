@@ -1,0 +1,908 @@
+import * as THREE from 'three';
+import { clone as cloneSkinnedObject } from 'three/addons/utils/SkeletonUtils.js';
+import type { ModularEquipmentConfig, QuaterniusRaceId } from '../types/vtt';
+
+export const QUATERNIUS_BASE_PATH = '/models/quaternius';
+export const QUATERNIUS_ANIM_URL = `${QUATERNIUS_BASE_PATH}/animations/ual_rpg.glb`;
+
+export interface QuaterniusRaceOption {
+  id: QuaterniusRaceId;
+  label: string;
+  gender: 'male' | 'female';
+  url: string;
+  supportsSkinTone?: boolean;
+  hasHorns?: boolean;
+}
+
+export const QUATERNIUS_RACES: QuaterniusRaceOption[] = [
+  {
+    id: 'human_male',
+    label: 'Humano (Masc.)',
+    gender: 'male',
+    url: `${QUATERNIUS_BASE_PATH}/characters/human_male.glb`,
+    supportsSkinTone: true,
+  },
+  {
+    id: 'human_female',
+    label: 'Humana (Fem.)',
+    gender: 'female',
+    url: `${QUATERNIUS_BASE_PATH}/characters/human_female.glb`,
+    supportsSkinTone: true,
+  },
+  {
+    id: 'elf_male',
+    label: 'Elfo (Masc.)',
+    gender: 'male',
+    url: `${QUATERNIUS_BASE_PATH}/characters/elf_male.glb`,
+    hasHorns: true,
+  },
+  {
+    id: 'elf_female',
+    label: 'Elfa (Fem.)',
+    gender: 'female',
+    url: `${QUATERNIUS_BASE_PATH}/characters/elf_female.glb`,
+    hasHorns: true,
+  },
+  {
+    id: 'orc_male',
+    label: 'Orc (Masc.)',
+    gender: 'male',
+    url: `${QUATERNIUS_BASE_PATH}/characters/orc_male.glb`,
+  },
+  {
+    id: 'orc_female',
+    label: 'Orc (Fem.)',
+    gender: 'female',
+    url: `${QUATERNIUS_BASE_PATH}/characters/orc_female.glb`,
+  },
+];
+
+export interface QuaterniusHairOption {
+  id: string;
+  label: string;
+  url?: string;
+}
+
+export const QUATERNIUS_HAIRS: QuaterniusHairOption[] = [
+  { id: 'none', label: 'Padrão / Sem extra' },
+  { id: 'hair_parted', label: 'Curto Lateral', url: `${QUATERNIUS_BASE_PATH}/hair/hair_parted.glb` },
+  { id: 'hair_long', label: 'Longo', url: `${QUATERNIUS_BASE_PATH}/hair/hair_long.glb` },
+  { id: 'hair_buns', label: 'Coques', url: `${QUATERNIUS_BASE_PATH}/hair/hair_buns.glb` },
+  { id: 'hair_buzzed', label: 'Raspado (Masc.)', url: `${QUATERNIUS_BASE_PATH}/hair/hair_buzzed.glb` },
+  { id: 'hair_buzzed_female', label: 'Raspado (Fem.)', url: `${QUATERNIUS_BASE_PATH}/hair/hair_buzzed_female.glb` },
+];
+
+export type WeaponKind = 'sword' | 'axe' | 'dagger' | 'hammer' | 'spear' | 'bow' | 'shield' | 'torch';
+
+export interface QuaterniusWeaponOption {
+  id: string;
+  label: string;
+  category: string;
+  kind: WeaponKind;
+  url: string;
+  /** Permite equipar na mao esquerda (escudos, adagas, espadas curtas, tocha, arcos) */
+  allowLeft?: boolean;
+  /** Permite equipar na mao direita */
+  allowRight?: boolean;
+  /** Escala fina opcional */
+  scale?: number;
+}
+
+export const QUATERNIUS_WEAPONS: QuaterniusWeaponOption[] = [
+  // Espadas
+  { id: 'sword_iron', label: 'Espada Longa', category: 'Espadas', kind: 'sword', url: `${QUATERNIUS_BASE_PATH}/weapons/sword_iron.glb`, allowRight: true, allowLeft: true },
+  { id: 'sword_broad', label: 'Espada Larga', category: 'Espadas', kind: 'sword', url: `${QUATERNIUS_BASE_PATH}/weapons/sword_broad.glb`, allowRight: true, allowLeft: true },
+  { id: 'sword_great', label: 'Espada Grande', category: 'Espadas', kind: 'sword', url: `${QUATERNIUS_BASE_PATH}/weapons/sword_great.glb`, allowRight: true },
+  { id: 'claymore', label: 'Claymore', category: 'Espadas', kind: 'sword', url: `${QUATERNIUS_BASE_PATH}/weapons/claymore.glb`, allowRight: true },
+  { id: 'sword_golden', label: 'Espada Dourada', category: 'Espadas', kind: 'sword', url: `${QUATERNIUS_BASE_PATH}/weapons/sword_golden.glb`, allowRight: true, allowLeft: true },
+  { id: 'sword_bronze', label: 'Espada de Bronze', category: 'Espadas', kind: 'sword', url: `${QUATERNIUS_BASE_PATH}/weapons/sword_bronze.glb`, allowRight: true, allowLeft: true },
+  // Adagas
+  { id: 'dagger', label: 'Adaga', category: 'Adagas', kind: 'dagger', url: `${QUATERNIUS_BASE_PATH}/weapons/dagger.glb`, allowRight: true, allowLeft: true },
+  { id: 'dagger_curved', label: 'Adaga Curva', category: 'Adagas', kind: 'dagger', url: `${QUATERNIUS_BASE_PATH}/weapons/dagger_curved.glb`, allowRight: true, allowLeft: true },
+  // Machados
+  { id: 'axe_battle', label: 'Machado de Batalha', category: 'Machados', kind: 'axe', url: `${QUATERNIUS_BASE_PATH}/weapons/axe_battle.glb`, allowRight: true, allowLeft: true },
+  { id: 'axe_double', label: 'Machado Duplo', category: 'Machados', kind: 'axe', url: `${QUATERNIUS_BASE_PATH}/weapons/axe_double.glb`, allowRight: true },
+  { id: 'axe_hand', label: 'Machadinha', category: 'Machados', kind: 'axe', url: `${QUATERNIUS_BASE_PATH}/weapons/axe_hand.glb`, allowRight: true, allowLeft: true },
+  { id: 'axe_bronze', label: 'Machado de Bronze', category: 'Machados', kind: 'axe', url: `${QUATERNIUS_BASE_PATH}/weapons/axe_bronze.glb`, allowRight: true, allowLeft: true },
+  // Martelos & Lanças
+  { id: 'hammer_war', label: 'Martelo de Guerra', category: 'Martelos & Lanças', kind: 'hammer', url: `${QUATERNIUS_BASE_PATH}/weapons/hammer_war.glb`, allowRight: true },
+  { id: 'hammer_short', label: 'Martelo Curto', category: 'Martelos & Lanças', kind: 'hammer', url: `${QUATERNIUS_BASE_PATH}/weapons/hammer_short.glb`, allowRight: true, allowLeft: true },
+  { id: 'spear', label: 'Lança', category: 'Martelos & Lanças', kind: 'spear', url: `${QUATERNIUS_BASE_PATH}/weapons/spear.glb`, allowRight: true },
+  { id: 'scythe', label: 'Foice', category: 'Martelos & Lanças', kind: 'spear', url: `${QUATERNIUS_BASE_PATH}/weapons/scythe.glb`, allowRight: true },
+  { id: 'pickaxe_bronze', label: 'Picareta', category: 'Martelos & Lanças', kind: 'axe', url: `${QUATERNIUS_BASE_PATH}/weapons/pickaxe_bronze.glb`, allowRight: true },
+  // Arcos
+  { id: 'bow_wooden', label: 'Arco de Madeira', category: 'Arcos', kind: 'bow', url: `${QUATERNIUS_BASE_PATH}/weapons/bow_wooden.glb`, allowRight: true, allowLeft: true },
+  { id: 'bow_recurve', label: 'Arco Recurvo', category: 'Arcos', kind: 'bow', url: `${QUATERNIUS_BASE_PATH}/weapons/bow_recurve.glb`, allowRight: true, allowLeft: true },
+  { id: 'bow_golden', label: 'Arco Dourado', category: 'Arcos', kind: 'bow', url: `${QUATERNIUS_BASE_PATH}/weapons/bow_golden.glb`, allowRight: true, allowLeft: true },
+  { id: 'bow_dark', label: 'Arco Sombrio', category: 'Arcos', kind: 'bow', url: `${QUATERNIUS_BASE_PATH}/weapons/bow_dark.glb`, allowRight: true, allowLeft: true },
+  // Escudos
+  { id: 'shield_heater', label: 'Escudo Heráldico', category: 'Escudos', kind: 'shield', url: `${QUATERNIUS_BASE_PATH}/weapons/shield_heater.glb`, allowLeft: true },
+  { id: 'shield_heater_2', label: 'Escudo Heráldico II', category: 'Escudos', kind: 'shield', url: `${QUATERNIUS_BASE_PATH}/weapons/shield_heater_2.glb`, allowLeft: true },
+  { id: 'shield_round', label: 'Escudo Redondo', category: 'Escudos', kind: 'shield', url: `${QUATERNIUS_BASE_PATH}/weapons/shield_round.glb`, allowLeft: true },
+  { id: 'shield_round_2', label: 'Escudo Redondo II', category: 'Escudos', kind: 'shield', url: `${QUATERNIUS_BASE_PATH}/weapons/shield_round_2.glb`, allowLeft: true },
+  { id: 'shield_celtic', label: 'Escudo Celta Dourado', category: 'Escudos', kind: 'shield', url: `${QUATERNIUS_BASE_PATH}/weapons/shield_celtic.glb`, allowLeft: true },
+  { id: 'shield_wooden', label: 'Escudo de Madeira', category: 'Escudos', kind: 'shield', url: `${QUATERNIUS_BASE_PATH}/weapons/shield_wooden.glb`, allowLeft: true },
+  // Utilitário
+  { id: 'torch', label: 'Tocha', category: 'Utilitário', kind: 'torch', url: `${QUATERNIUS_BASE_PATH}/weapons/torch.glb`, allowRight: true, allowLeft: true },
+];
+
+export const QUATERNIUS_ARMOR_TINTS = [
+  { id: '', label: 'Original', swatch: 'linear-gradient(135deg,#6b7280,#d1d5db)' },
+  { id: '#2d333f', label: 'Aço Negro', swatch: '#2d333f' },
+  { id: '#cbd5e1', label: 'Prata Real', swatch: '#cbd5e1' },
+  { id: '#d4a24c', label: 'Ouro Paladino', swatch: '#d4a24c' },
+  { id: '#8b2e2e', label: 'Rubi Sangue', swatch: '#8b2e2e' },
+  { id: '#2e6f4f', label: 'Floresta', swatch: '#2e6f4f' },
+  { id: '#2e4f82', label: 'Safira Real', swatch: '#2e4f82' },
+  { id: '#5b3a70', label: 'Arcano', swatch: '#5b3a70' },
+];
+
+export interface QuaterniusPreset {
+  id: string;
+  name: string;
+  description: string;
+  color: string;
+  config: ModularEquipmentConfig;
+}
+
+export const QUATERNIUS_PRESETS: QuaterniusPreset[] = [
+  {
+    id: 'quaternius-adventurer',
+    name: 'Aventureiro (Sem Armas)',
+    description: 'Personagem inicial desarmado com roupa simples — ideal para personalizar do zero e pegar espadas, escudos e armaduras no chão.',
+    color: '#10b981',
+    config: {
+      race: 'human_male',
+      skinTone: 'light',
+      hair: 'hair_parted',
+      beard: false,
+      torso: 'peasant',
+      arms: 'peasant',
+      legs: 'peasant',
+      boots: 'peasant',
+      hood: false,
+      pauldrons: false,
+      belts: false,
+      bracers: false,
+      kneepads: false,
+      peasantVariant: 1,
+      rangerVariant: 1,
+      metallicArmor: false,
+      armorTint: '',
+      rightHandWeapon: 'none',
+      leftHandWeapon: 'none',
+    },
+  },
+  {
+    id: 'quaternius-knight',
+    name: 'Cavaleiro Real',
+    description: 'Armadura metálica modular, espada longa e escudo heráldico destacáveis com animações nativas.',
+    color: '#3b82f6',
+    config: {
+      race: 'human_male',
+      skinTone: 'light',
+      hair: 'hair_parted',
+      beard: false,
+      torso: 'ranger',
+      arms: 'ranger',
+      legs: 'ranger',
+      boots: 'ranger',
+      hood: false,
+      pauldrons: true,
+      belts: true,
+      bracers: true,
+      kneepads: true,
+      rangerVariant: 3,
+      metallicArmor: true,
+      armorTint: '#cbd5e1',
+      rightHandWeapon: 'sword_iron',
+      leftHandWeapon: 'shield_heater',
+    },
+  },
+  {
+    id: 'quaternius-dark-paladin',
+    name: 'Paladino Sombrio',
+    description: 'Armadura de aço negro com capuz, ombreiras e Claymore destacável.',
+    color: '#6366f1',
+    config: {
+      race: 'human_male',
+      skinTone: 'light',
+      hair: 'none',
+      beard: true,
+      torso: 'ranger',
+      arms: 'ranger',
+      legs: 'ranger',
+      boots: 'ranger',
+      hood: true,
+      pauldrons: true,
+      belts: true,
+      bracers: true,
+      kneepads: true,
+      rangerVariant: 2,
+      metallicArmor: true,
+      armorTint: '#2d333f',
+      rightHandWeapon: 'claymore',
+      leftHandWeapon: 'shield_heater_2',
+    },
+  },
+  {
+    id: 'quaternius-elf-ranger',
+    name: 'Patrulheiro Elfo',
+    description: 'Elfo com traje modular da floresta, capuz opcional, arco e adaga.',
+    color: '#10b981',
+    config: {
+      race: 'elf_male',
+      hideHorns: true,
+      hair: 'none',
+      torso: 'ranger',
+      arms: 'ranger',
+      legs: 'ranger',
+      boots: 'ranger',
+      hood: true,
+      pauldrons: true,
+      belts: true,
+      bracers: true,
+      kneepads: false,
+      rangerVariant: 1,
+      metallicArmor: false,
+      armorTint: '',
+      rightHandWeapon: 'dagger_curved',
+      leftHandWeapon: 'bow_recurve',
+    },
+  },
+  {
+    id: 'quaternius-elf-archer',
+    name: 'Aventureira Elfa',
+    description: 'Elfa modular com armadura leve, cabelo longo, arco dourado e espada.',
+    color: '#ec4899',
+    config: {
+      race: 'elf_female',
+      hideHorns: true,
+      hair: 'none',
+      torso: 'ranger',
+      arms: 'ranger',
+      legs: 'ranger',
+      boots: 'ranger',
+      hood: false,
+      pauldrons: true,
+      belts: true,
+      bracers: true,
+      kneepads: true,
+      rangerVariant: 1,
+      metallicArmor: false,
+      armorTint: '',
+      rightHandWeapon: 'sword_golden',
+      leftHandWeapon: 'bow_golden',
+    },
+  },
+  {
+    id: 'quaternius-orc-barbarian',
+    name: 'Bárbaro Orc',
+    description: 'Orc musculoso com ombreiras, braçadeiras, botas e machado duplo destacável.',
+    color: '#ef4444',
+    config: {
+      race: 'orc_male',
+      hair: 'none',
+      torso: 'none',
+      arms: 'none',
+      legs: 'ranger',
+      boots: 'ranger',
+      hood: false,
+      pauldrons: true,
+      belts: true,
+      bracers: true,
+      kneepads: true,
+      rangerVariant: 2,
+      metallicArmor: false,
+      armorTint: '',
+      rightHandWeapon: 'axe_double',
+      leftHandWeapon: 'none',
+    },
+  },
+  {
+    id: 'quaternius-valkyrie',
+    name: 'Guerreira Humana',
+    description: 'Guerreira com armadura dourada modular, espada e escudo celta destacáveis.',
+    color: '#f59e0b',
+    config: {
+      race: 'human_female',
+      skinTone: 'light',
+      hair: 'hair_long',
+      torso: 'ranger',
+      arms: 'ranger',
+      legs: 'ranger',
+      boots: 'ranger',
+      hood: false,
+      pauldrons: true,
+      belts: true,
+      bracers: true,
+      kneepads: true,
+      rangerVariant: 3,
+      metallicArmor: true,
+      armorTint: '#d4a24c',
+      rightHandWeapon: 'sword_broad',
+      leftHandWeapon: 'shield_celtic',
+    },
+  },
+];
+
+export function isQuaterniusModularUrl(url?: string | null): boolean {
+  if (!url) return false;
+  return url.includes('/models/quaternius/characters/');
+}
+
+export function inferRaceFromUrl(url?: string | null): QuaterniusRaceId {
+  if (url) {
+    for (const r of QUATERNIUS_RACES) {
+      if (url.includes(`/${r.id}.glb`)) return r.id;
+    }
+  }
+  return 'human_male';
+}
+
+export function getRaceUrl(race?: QuaterniusRaceId): string {
+  const found = QUATERNIUS_RACES.find((r) => r.id === race);
+  return found ? found.url : QUATERNIUS_RACES[0].url;
+}
+
+export function getDefaultModularConfig(race: QuaterniusRaceId = 'human_male'): ModularEquipmentConfig {
+  return {
+    race,
+    skinTone: 'light',
+    hair: race === 'human_male' ? 'hair_parted' : race === 'human_female' ? 'hair_long' : 'none',
+    beard: false,
+    hideHorns: true,
+    torso: 'peasant',
+    arms: 'peasant',
+    legs: 'peasant',
+    boots: 'peasant',
+    hood: false,
+    pauldrons: false,
+    belts: false,
+    bracers: false,
+    kneepads: false,
+    rangerVariant: 1,
+    peasantVariant: 1,
+    armorTint: '',
+    metallicArmor: false,
+    rightHandWeapon: 'none',
+    leftHandWeapon: 'none',
+  };
+}
+
+// ---------- Cached Texture & Animation Loader ----------
+
+const textureLoader = new THREE.TextureLoader();
+const modularTextureCache = new Map<string, Promise<THREE.Texture>>();
+
+function loadModularTexture(url: string): Promise<THREE.Texture> {
+  const existing = modularTextureCache.get(url);
+  if (existing) return existing;
+  const p = new Promise<THREE.Texture>((resolve, reject) => {
+    textureLoader.load(
+      url,
+      (tex) => {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.flipY = false;
+        tex.needsUpdate = true;
+        resolve(tex);
+      },
+      undefined,
+      (err) => {
+        modularTextureCache.delete(url);
+        reject(err);
+      }
+    );
+  });
+  modularTextureCache.set(url, p);
+  return p;
+}
+
+interface UalBundle {
+  clips: THREE.AnimationClip[];
+  pelvisRestLen: number;
+}
+
+let cachedUalBundlePromise: Promise<UalBundle | null> | null = null;
+
+async function loadUalBundle(
+  loadAssetFn: (url: string) => Promise<THREE.Object3D>
+): Promise<UalBundle | null> {
+  if (!cachedUalBundlePromise) {
+    cachedUalBundlePromise = (async () => {
+      try {
+        const scene = await loadAssetFn(QUATERNIUS_ANIM_URL);
+        const clips = (scene.userData?.animations as THREE.AnimationClip[] | undefined) || [];
+        let pelvisRestLen = 0.918;
+        scene.traverse((obj) => {
+          if ((obj as THREE.Bone).isBone && obj.name === 'pelvis') {
+            const len = obj.position.length();
+            if (len > 0.2) pelvisRestLen = len;
+          }
+        });
+        return { clips, pelvisRestLen };
+      } catch (err) {
+        console.warn('[ModularCharacter] Falha ao carregar UAL animations:', err);
+        cachedUalBundlePromise = null;
+        return null;
+      }
+    })();
+  }
+  return cachedUalBundlePromise;
+}
+
+/**
+ * Retargeta os clipes da Universal Animation Library (65 ossos) para qualquer personagem
+ * Quaternius (Humano, Elfo, Orc, Masc/Fem):
+ * - Mantem 100% das rotacoes (.quaternion) de todos os ossos.
+ * - Escala pelvis.position pela altura do quadril do personagem alvo (pes no chao sem flutuar!).
+ * - Remove .scale e .position de outros ossos para nunca deformar proporcoes da raca.
+ */
+function buildRetargetedClips(
+  bundle: UalBundle,
+  targetRoot: THREE.Object3D,
+  config: ModularEquipmentConfig
+): THREE.AnimationClip[] {
+  const validBoneNames = new Set<string>();
+  let targetPelvisLen = bundle.pelvisRestLen;
+  targetRoot.traverse((obj) => {
+    if ((obj as THREE.Bone).isBone) {
+      validBoneNames.add(obj.name);
+      if (obj.name === 'pelvis') {
+        const len = obj.position.length();
+        if (len > 0.2) targetPelvisLen = len;
+      }
+    }
+  });
+
+  const pelvisRatio = targetPelvisLen / Math.max(0.1, bundle.pelvisRestLen);
+
+  const hasMeleeRight = Boolean(
+    config.rightHandWeapon &&
+      config.rightHandWeapon !== 'none' &&
+      !config.rightHandWeapon.startsWith('bow_') &&
+      config.rightHandWeapon !== 'torch'
+  );
+  const hasShieldLeft = Boolean(config.leftHandWeapon && config.leftHandWeapon.startsWith('shield_'));
+  const hasTorch = config.rightHandWeapon === 'torch' || config.leftHandWeapon === 'torch';
+
+  // Escolhe os clipes ideais com nomes semanticos para o mixer do modelNormalizer.ts
+  const clipByName = new Map<string, THREE.AnimationClip>();
+  for (const c of bundle.clips) {
+    clipByName.set(c.name, c);
+  }
+
+  const wantedEntries: Array<{ src: string; outName: string }> = [
+    { src: hasTorch ? 'Idle_Torch_Loop' : 'Idle_Loop', outName: 'Idle' },
+    { src: 'Walk_Loop', outName: 'Walk' },
+    { src: 'Jog_Fwd_Loop', outName: 'Running' },
+    { src: 'Idle_Talking_Loop', outName: 'Talk' },
+    { src: hasShieldLeft ? 'Idle_Shield_Loop' : hasMeleeRight ? 'Sword_Idle' : 'Idle_FoldArms_Loop', outName: 'Alert_Combat_Idle' },
+    { src: 'Hit_Chest', outName: 'Hit_React' },
+    { src: 'Death01', outName: 'Death' },
+  ];
+
+  if (hasMeleeRight) {
+    wantedEntries.push(
+      { src: 'Sword_Attack', outName: 'Attack_Sword_1' },
+      { src: 'Sword_Regular_A', outName: 'Attack_Sword_2' },
+      { src: 'Sword_Regular_B', outName: 'Attack_Sword_3' },
+      { src: 'Sword_Heavy_Combo', outName: 'Attack_Sword_Heavy' }
+    );
+  } else {
+    wantedEntries.push(
+      { src: 'Punch_Jab', outName: 'Attack_Punch_1' },
+      { src: 'Punch_Cross', outName: 'Attack_Punch_2' },
+      { src: 'Spell_Simple_Shoot', outName: 'Attack_Cast' }
+    );
+  }
+
+  const result: THREE.AnimationClip[] = [];
+
+  for (const entry of wantedEntries) {
+    const srcClip = clipByName.get(entry.src);
+    if (!srcClip) continue;
+    const newTracks: THREE.KeyframeTrack[] = [];
+
+    for (const track of srcClip.tracks) {
+      const dotIdx = track.name.lastIndexOf('.');
+      if (dotIdx <= 0) continue;
+      const boneName = track.name.slice(0, dotIdx);
+      const prop = track.name.slice(dotIdx + 1);
+
+      if (!validBoneNames.has(boneName)) continue;
+
+      if (prop === 'quaternion') {
+        newTracks.push(track.clone());
+      } else if (prop === 'position' && boneName === 'pelvis') {
+        const cloned = track.clone();
+        const vals = cloned.values;
+        for (let i = 0; i < vals.length; i += 3) {
+          // Mantem oscilacao natural do quadril ajustada a altura do personagem
+          vals[i] = vals[i] * pelvisRatio;
+          vals[i + 1] = vals[i + 1] * pelvisRatio;
+          vals[i + 2] = vals[i + 2] * pelvisRatio;
+        }
+        newTracks.push(cloned);
+      }
+      // Ignora .scale e .position de outros ossos para preservar 100% das proporcoes da raca
+    }
+
+    if (newTracks.length > 0) {
+      result.push(new THREE.AnimationClip(entry.outName, srcClip.duration, newTracks));
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Re-vincula um SkinnedMesh (ex.: armadura modular ou cabelo) aos ossos vivos do personagem base.
+ */
+function rebindSkinnedMeshToTarget(
+  skinned: THREE.SkinnedMesh,
+  targetBoneByName: Map<string, THREE.Bone>,
+  targetParent: THREE.Object3D
+) {
+  const srcSkeleton = skinned.skeleton;
+  if (!srcSkeleton) return;
+
+  const newBones: THREE.Bone[] = [];
+  const newInverses: THREE.Matrix4[] = [];
+
+  for (let i = 0; i < srcSkeleton.bones.length; i++) {
+    const origBone = srcSkeleton.bones[i];
+    const matched = targetBoneByName.get(origBone.name);
+    newBones.push(matched || origBone);
+    newInverses.push(srcSkeleton.boneInverses[i].clone());
+  }
+
+  const nextSkeleton = new THREE.Skeleton(newBones, newInverses);
+  targetParent.add(skinned);
+  skinned.bind(nextSkeleton, skinned.bindMatrix.clone());
+  skinned.frustumCulled = false;
+}
+
+function applyMaterialVariant(
+  root: THREE.Object3D,
+  tex: THREE.Texture | null,
+  tintHex?: string,
+  metallicArmor?: boolean
+) {
+  const tintColor = tintHex ? new THREE.Color(tintHex) : null;
+  root.traverse((child) => {
+    if (!(child as THREE.Mesh).isMesh) return;
+    const mesh = child as THREE.Mesh;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const clonedMats = mats.map((m) => {
+      if (!m) return m;
+      const c = m.clone() as THREE.MeshStandardMaterial;
+      if (tex && 'map' in c) {
+        c.map = tex;
+      }
+      if (tintColor && 'color' in c) {
+        c.color = tintColor.clone();
+      }
+      if (metallicArmor && 'metalness' in c) {
+        c.metalness = 0.72;
+        c.roughness = 0.34;
+        // Remove roughness/metalness map override that forces cloth roughness=1.0
+        if ('roughnessMap' in c) c.roughnessMap = null;
+        if ('metalnessMap' in c) c.metalnessMap = null;
+      }
+      c.needsUpdate = true;
+      return c;
+    });
+    mesh.material = Array.isArray(mesh.material) ? clonedMats : clonedMats[0];
+  });
+}
+
+function createWeaponGripPivot(
+  weaponObj: THREE.Object3D,
+  option: QuaterniusWeaponOption,
+  hand: 'right' | 'left'
+): THREE.Group {
+  const pivot = new THREE.Group();
+  pivot.name = hand === 'right' ? '__modular_weapon_r' : '__modular_weapon_l';
+  pivot.userData.__modularWeapon = true;
+
+  const model = cloneSkinnedObject(weaponObj);
+  model.traverse((ch) => {
+    if ((ch as THREE.Mesh).isMesh) {
+      const m = ch as THREE.Mesh;
+      m.castShadow = true;
+      m.receiveShadow = true;
+    }
+  });
+
+  if (option.scale && option.scale !== 1) {
+    model.scale.multiplyScalar(option.scale);
+  }
+
+  // Coordenadas locais dos ossos hand_r / hand_l no rig universal Quaternius (glTF Y-up):
+  // hand_r: +Y = dedos, +Z = frente/polegar, +X = dorso da mao (cima)
+  // hand_l: +Y = dedos, +Z = frente/polegar, -X = dorso da mao (fora do corpo)
+  // Armas no GLB: cabo em (0,0,0), lamina em +Y. Escudos: frente em +Z, topo em +Y, alcas em -Z.
+  if (option.kind === 'shield') {
+    model.scale.multiplyScalar(0.82);
+    if (hand === 'left') {
+      // Face frontal (+Z) -> -X (para fora do braco), topo (+Y) -> -Y (para o cotovelo)
+      pivot.position.set(-0.085, 0.02, 0.0);
+      pivot.rotation.set(0, -Math.PI / 2, Math.PI);
+    } else {
+      pivot.position.set(0.085, 0.02, 0.0);
+      pivot.rotation.set(0, Math.PI / 2, Math.PI);
+    }
+  } else if (option.kind === 'bow') {
+    // Arco segurado verticalmente no punho com a curva apontando para fora/frente
+    pivot.position.set(0, 0.085, 0.015);
+    if (hand === 'left') {
+      pivot.rotation.set(Math.PI / 2, 0, Math.PI);
+    } else {
+      pivot.rotation.set(Math.PI / 2, 0, 0);
+    }
+  } else {
+    // Espadas, machados, adagas, martelos, lancas, tochas:
+    // Lamina (+Y) -> +Z (saindo pela frente do punho / lado do polegar)
+    pivot.position.set(0, 0.085, 0.015);
+    pivot.rotation.set(Math.PI / 2, 0, 0);
+  }
+
+  pivot.add(model);
+  return pivot;
+}
+
+/**
+ * Monta um personagem modular Quaternius completo:
+ * 1) Corpo base (com partes cobertas ocultadas automaticamente -> zero clipping)
+ * 2) Pecas modulares de armadura/roupa vinculadas ao mesmo esqueleto de 65 ossos
+ * 3) Cabelo / Barba opcionais vinculados ao esqueleto
+ * 4) Armas e escudos destacaveis acoplados diretamente nos ossos hand_r / hand_l
+ * 5) 28 animacoes nativas da Universal Animation Library retargetadas para o personagem
+ */
+export async function assembleQuaterniusCharacter(
+  baseRawObj: THREE.Object3D,
+  rawConfig: ModularEquipmentConfig | null | undefined,
+  sourceUrl: string | undefined,
+  loadAssetFn: (url: string) => Promise<THREE.Object3D>
+): Promise<THREE.Object3D> {
+  const race = rawConfig?.race || inferRaceFromUrl(sourceUrl);
+  const config: ModularEquipmentConfig = {
+    ...getDefaultModularConfig(race),
+    ...(rawConfig || {}),
+    race,
+  };
+
+  const raceMeta = QUATERNIUS_RACES.find((r) => r.id === race) || QUATERNIUS_RACES[0];
+  const genderPrefix = raceMeta.gender; // 'male' | 'female'
+
+  const charRoot = cloneSkinnedObject(baseRawObj);
+  charRoot.userData.__isQuaterniusModular = true;
+  charRoot.userData.__alreadyCloned = true;
+
+  // Mapeia os 65 ossos vivos e o container onde ficam os SkinnedMeshes do personagem
+  const targetBoneByName = new Map<string, THREE.Bone>();
+  let meshContainer: THREE.Object3D = charRoot;
+  charRoot.traverse((obj) => {
+    if ((obj as THREE.Bone).isBone) {
+      targetBoneByName.set(obj.name, obj as THREE.Bone);
+    }
+    if ((obj as THREE.SkinnedMesh).isSkinnedMesh && obj.parent) {
+      meshContainer = obj.parent;
+    }
+  });
+
+  // 1. Tom de pele humano (light / dark)
+  if (raceMeta.supportsSkinTone && config.skinTone) {
+    const texUrl = `${QUATERNIUS_BASE_PATH}/textures/skin_${genderPrefix}_${config.skinTone}.jpg`;
+    try {
+      const skinTex = await loadModularTexture(texUrl);
+      charRoot.traverse((ch) => {
+        if (!(ch as THREE.Mesh).isMesh) return;
+        const n = ch.name;
+        if (!n.startsWith('Base_')) return;
+        const mesh = ch as THREE.Mesh;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        const next = mats.map((m) => {
+          if (!m) return m;
+          const c = m.clone() as THREE.MeshStandardMaterial;
+          c.map = skinTex;
+          c.needsUpdate = true;
+          return c;
+        });
+        mesh.material = Array.isArray(mesh.material) ? next : next[0];
+      });
+    } catch {
+      // mantem textura embutida
+    }
+  }
+
+  // 2. Oculta partes do corpo cobertas pela armadura (zero skin clipping!)
+  const hasTorso = config.torso && config.torso !== 'none';
+  const hasArms = config.arms && config.arms !== 'none';
+  const hasLegs = config.legs && config.legs !== 'none';
+  const hasBoots = config.boots && config.boots !== 'none';
+  const hasCustomHair = Boolean(config.hair && config.hair !== 'none');
+
+  charRoot.traverse((ch) => {
+    if (!(ch as THREE.Mesh).isMesh) return;
+    const n = ch.name;
+    if (n === 'Base_Torso' && hasTorso) ch.visible = false;
+    if (n === 'Base_Arms' && hasArms) ch.visible = false;
+    if (n === 'Base_Legs' && hasLegs) ch.visible = false;
+    if (n === 'Base_Feet' && hasBoots) ch.visible = false;
+    // Esconde cabelo embutido do elfo/orc quando usa capuz ou cabelo modular
+    if (/hair/i.test(n) && (config.hood || hasCustomHair)) ch.visible = false;
+    // Esconde chifres do elfo quando pedido ou sob capuz
+    if (/horn/i.test(n) && (config.hideHorns || config.hood)) ch.visible = false;
+  });
+
+  // 3. Determina quais pecas precisam ser carregadas de Ranger e Peasant
+  const wantedRangerParts = new Set<string>();
+  const wantedPeasantParts = new Set<string>();
+
+  if (config.torso === 'ranger') wantedRangerParts.add('Part_Body');
+  if (config.torso === 'peasant') wantedPeasantParts.add('Part_Body');
+  if (config.arms === 'ranger') wantedRangerParts.add('Part_Arms');
+  if (config.arms === 'peasant') wantedPeasantParts.add('Part_Arms');
+  if (config.legs === 'ranger') wantedRangerParts.add('Part_Legs');
+  if (config.legs === 'peasant') wantedPeasantParts.add('Part_Legs');
+  if (config.boots === 'ranger') wantedRangerParts.add('Part_Boots');
+  if (config.boots === 'peasant') wantedPeasantParts.add('Part_Boots');
+
+  if (config.hood) wantedRangerParts.add('Part_Hood');
+  if (config.pauldrons) wantedRangerParts.add('Part_Pauldrons');
+  if (config.belts) wantedRangerParts.add('Part_Belts');
+  if (config.bracers) wantedRangerParts.add('Part_Bracer');
+  if (config.kneepads) wantedRangerParts.add('Part_Kneepads');
+
+  const attachOutfitKit = async (
+    kitStyle: 'ranger' | 'peasant',
+    partNames: Set<string>,
+    variant: 1 | 2 | 3
+  ) => {
+    if (partNames.size === 0) return;
+    const kitUrl = `${QUATERNIUS_BASE_PATH}/outfits/${genderPrefix}_${kitStyle}.glb`;
+    const texUrl = `${QUATERNIUS_BASE_PATH}/textures/${kitStyle}_${variant}.jpg`;
+    const [kitRaw, variantTex] = await Promise.all([
+      loadAssetFn(kitUrl),
+      loadModularTexture(texUrl).catch(() => null),
+    ]);
+    const kitClone = cloneSkinnedObject(kitRaw);
+    const toAttach: THREE.SkinnedMesh[] = [];
+    kitClone.traverse((ch) => {
+      if ((ch as THREE.SkinnedMesh).isSkinnedMesh && partNames.has(ch.name)) {
+        toAttach.push(ch as THREE.SkinnedMesh);
+      }
+    });
+    for (const partMesh of toAttach) {
+      applyMaterialVariant(partMesh, variantTex, config.armorTint, config.metallicArmor);
+      rebindSkinnedMeshToTarget(partMesh, targetBoneByName, meshContainer);
+    }
+  };
+
+  // 4. Carrega em paralelo: kits de armadura, cabelo, barba, armas e biblioteca UAL
+  const tasks: Promise<unknown>[] = [
+    attachOutfitKit('ranger', wantedRangerParts, config.rangerVariant || 1),
+    attachOutfitKit('peasant', wantedPeasantParts, config.peasantVariant || 1),
+  ];
+
+  // Cabelo modular (oculto se estiver usando capuz)
+  if (hasCustomHair && !config.hood) {
+    const hairOpt = QUATERNIUS_HAIRS.find((h) => h.id === config.hair);
+    if (hairOpt?.url) {
+      tasks.push(
+        loadAssetFn(hairOpt.url)
+          .then((hairRaw) => {
+            const hClone = cloneSkinnedObject(hairRaw);
+            const meshes: THREE.SkinnedMesh[] = [];
+            hClone.traverse((ch) => {
+              if ((ch as THREE.SkinnedMesh).isSkinnedMesh) meshes.push(ch as THREE.SkinnedMesh);
+            });
+            for (const m of meshes) {
+              rebindSkinnedMeshToTarget(m, targetBoneByName, meshContainer);
+            }
+          })
+          .catch(() => {})
+      );
+    }
+  }
+
+  // Barba modular
+  if (config.beard) {
+    tasks.push(
+      loadAssetFn(`${QUATERNIUS_BASE_PATH}/hair/hair_beard.glb`)
+        .then((beardRaw) => {
+          const bClone = cloneSkinnedObject(beardRaw);
+          const meshes: THREE.SkinnedMesh[] = [];
+          bClone.traverse((ch) => {
+            if ((ch as THREE.SkinnedMesh).isSkinnedMesh) meshes.push(ch as THREE.SkinnedMesh);
+          });
+          for (const m of meshes) {
+            rebindSkinnedMeshToTarget(m, targetBoneByName, meshContainer);
+          }
+        })
+        .catch(() => {})
+    );
+  }
+
+  // Arma da mao direita
+  if (config.rightHandWeapon && config.rightHandWeapon !== 'none') {
+    const wOpt = QUATERNIUS_WEAPONS.find((w) => w.id === config.rightHandWeapon);
+    const handR = targetBoneByName.get('hand_r');
+    if (wOpt && handR) {
+      tasks.push(
+        loadAssetFn(wOpt.url)
+          .then((wRaw) => {
+            const pivot = createWeaponGripPivot(wRaw, wOpt, 'right');
+            handR.add(pivot);
+          })
+          .catch(() => {})
+      );
+    }
+  }
+
+  // Escudo ou arma secundaria na mao esquerda
+  if (config.leftHandWeapon && config.leftHandWeapon !== 'none') {
+    const wOpt = QUATERNIUS_WEAPONS.find((w) => w.id === config.leftHandWeapon);
+    const handL = targetBoneByName.get('hand_l');
+    if (wOpt && handL) {
+      tasks.push(
+        loadAssetFn(wOpt.url)
+          .then((wRaw) => {
+            const pivot = createWeaponGripPivot(wRaw, wOpt, 'left');
+            handL.add(pivot);
+          })
+          .catch(() => {})
+      );
+    }
+  }
+
+  // Animacoes UAL1 + UAL2
+  let ualBundle: UalBundle | null = null;
+  tasks.push(
+    loadUalBundle(loadAssetFn).then((b) => {
+      ualBundle = b;
+    })
+  );
+
+  await Promise.all(tasks);
+
+  if (ualBundle) {
+    const retargeted = buildRetargetedClips(ualBundle, charRoot, config);
+    if (retargeted.length > 0) {
+      charRoot.userData.animations = retargeted;
+    }
+  }
+
+  return charRoot;
+}
+
+export function isQuaterniusUalMonsterUrl(url?: string | null): boolean {
+  if (!url) return false;
+  return (
+    url.includes('/models/quaternius/monsters/imp.glb') ||
+    url.includes('/models/quaternius/monsters/puglin.glb')
+  );
+}
+
+/**
+ * Aplica as 28 animacoes da Universal Animation Library em monstros Quaternius
+ * do Bestiary (Imp, Puglin) que usam o mesmo rig humanoide universal.
+ */
+export async function attachUalAnimationsToMonster(
+  baseRawObj: THREE.Object3D,
+  loadAssetFn: (url: string) => Promise<THREE.Object3D>
+): Promise<THREE.Object3D> {
+  const monsterRoot = cloneSkinnedObject(baseRawObj);
+  monsterRoot.userData.__isQuaterniusModular = true;
+  monsterRoot.userData.__alreadyCloned = true;
+  const ualBundle = await loadUalBundle(loadAssetFn);
+  if (ualBundle) {
+    const retargeted = buildRetargetedClips(ualBundle, monsterRoot, {});
+    if (retargeted.length > 0) {
+      monsterRoot.userData.animations = retargeted;
+    }
+  }
+  return monsterRoot;
+}

@@ -8,10 +8,12 @@ import type { MiniatureData } from '../types/vtt';
 
 export type InteractTarget =
   | { kind: 'stand'; actor: MiniatureData }
+  | { kind: 'pickup'; actor: MiniatureData; item: MiniatureData }
   | { kind: 'bed'; actor: MiniatureData; bed: MiniatureData; slot: number; capacity: number }
   | { kind: 'npc'; actor: MiniatureData; npc: MiniatureData };
 
 const NPC_RANGE = 4.5;
+const PICKUP_RANGE = 2.6;
 
 const identityOf = (mini: MiniatureData) =>
   `${mini.name || ''} ${mini.assetId || ''} ${mini.assetName || ''} ${mini.aiDescription || ''}`
@@ -35,6 +37,18 @@ export function findInteractTarget(
 
   let best: InteractTarget | null = null;
   let bestDist = Infinity;
+
+  // 1. Itens pegáveis no chão (espadas, escudos, poções, armaduras, moedas) têm prioridade próxima.
+  let bestPickup: InteractTarget | null = null;
+  let bestPickupDist = Infinity;
+  for (const item of all) {
+    if (!item.isPropOnly || !item.pickupItem || !inScene(item)) continue;
+    const distance = Math.hypot(item.x - actor.x, item.z - actor.z);
+    if (distance > PICKUP_RANGE || distance >= bestPickupDist) continue;
+    bestPickup = { kind: 'pickup', actor, item };
+    bestPickupDist = distance;
+  }
+  if (bestPickup) return bestPickup;
 
   for (const bed of all) {
     if (!bed.isPropOnly || !inScene(bed) || !isBed(bed)) continue;

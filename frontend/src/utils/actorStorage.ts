@@ -1,9 +1,18 @@
 import { CharacterSheet, MiniatureData, ModelFormat, FootprintSize, BaseStyle, MiniFinish, SavedActorTemplate } from '../types/vtt';
 
 const ACTORS_KEY = 'rpg_v2_saved_actors';
+const ACTORS_RESET_KEY = 'rpg_v2_saved_actors_cleared_2026_12';
+
+function clearLegacyActorsOnce(): void {
+  if (typeof localStorage === 'undefined') return;
+  if (localStorage.getItem(ACTORS_RESET_KEY) === '1') return;
+  localStorage.removeItem(ACTORS_KEY);
+  localStorage.setItem(ACTORS_RESET_KEY, '1');
+}
 
 export function getSavedActors(): SavedActorTemplate[] {
   try {
+    clearLegacyActorsOnce();
     const raw = localStorage.getItem(ACTORS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
@@ -15,6 +24,7 @@ export function getSavedActors(): SavedActorTemplate[] {
 }
 
 export function saveActorFromMini(mini: MiniatureData, customName?: string): SavedActorTemplate {
+  clearLegacyActorsOnce();
   const actors = getSavedActors();
   const name = customName?.trim() || mini.name;
   const isMonster = Boolean(mini.sheet?.isMonster || mini.ownerName === '__GM__');
@@ -67,6 +77,7 @@ export function saveActorFromMini(mini: MiniatureData, customName?: string): Sav
 }
 
 export function deleteSavedActor(id: string): void {
+  clearLegacyActorsOnce();
   const actors = getSavedActors().filter((a) => a.id !== id);
   try {
     localStorage.setItem(ACTORS_KEY, JSON.stringify(actors));
@@ -94,6 +105,7 @@ export function exportActorAsJson(actor: SavedActorTemplate | MiniatureData): vo
 }
 
 export async function importActorFromJson(file: File): Promise<SavedActorTemplate> {
+  clearLegacyActorsOnce();
   const text = await file.text();
   const parsed = JSON.parse(text);
 

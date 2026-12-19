@@ -6,12 +6,21 @@ import {
   FootprintSize,
   MiniFinish,
   ModelFormat,
+  ModularEquipmentConfig,
   TILE_SIZE,
 } from '../types/vtt';
 import {
   loadAndParseAsset,
+  MiniAnimationControl,
   normalizeAndDimensionModel,
 } from '../engine/modelNormalizer';
+import {
+  assembleQuaterniusCharacter,
+  attachUalAnimationsToMonster,
+  getRaceUrl,
+  isQuaterniusModularUrl,
+  isQuaterniusUalMonsterUrl,
+} from '../engine/modularCharacter';
 import { createMiniBase } from '../engine/proceduralModels';
 import { apiUrl } from '../utils/backendUrl';
 
@@ -59,6 +68,8 @@ interface ModelPreview3DProps {
   label?: string;
   sizePx?: number;
   className?: string;
+  modularEquipment?: ModularEquipmentConfig | null;
+  previewAnimMode?: 'idle' | 'walk' | 'run' | 'attack';
 }
 
 function createFrontLabelSprite(): THREE.Sprite {
@@ -110,10 +121,37 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
   label,
   sizePx = 128,
   className = '',
+  modularEquipment,
+  previewAnimMode = 'idle',
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const animControlRef = useRef<MiniAnimationControl | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const modularSig = modularEquipment ? JSON.stringify(modularEquipment) : '';
+
+  useEffect(() => {
+    const ctrl = animControlRef.current;
+    if (!ctrl) return;
+    if (previewAnimMode === 'attack') {
+      ctrl.setWalking(false);
+      ctrl.setRunning(false);
+      ctrl.setAlert(true);
+      ctrl.playAttack();
+    } else if (previewAnimMode === 'run') {
+      ctrl.setAlert(false);
+      ctrl.setWalking(true);
+      ctrl.setRunning(true);
+    } else if (previewAnimMode === 'walk') {
+      ctrl.setAlert(false);
+      ctrl.setRunning(false);
+      ctrl.setWalking(true);
+    } else {
+      ctrl.setWalking(false);
+      ctrl.setRunning(false);
+      ctrl.setAlert(false);
+    }
+  }, [previewAnimMode]);
 
   useEffect(() => {
     if (format === 'image' || imagePreviewUrl) {
@@ -261,15 +299,40 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
 
+    let activeAnimControl: MiniAnimationControl | null = null;
+    let isModularModel = false;
+
     const mountModel = async () => {
       setLoading(true);
       setError(null);
       try {
+        const effectiveUrl =
+          modularEquipment?.race && isQuaterniusModularUrl(remoteUrl || assetId)
+            ? getRaceUrl(modularEquipment.race)
+            : remoteUrl;
         let sourceObj = rawObject || null;
         if (!sourceObj) {
-          sourceObj = await loadAndParseAsset(format, assetId, remoteUrl);
+          sourceObj = await loadAndParseAsset(format, assetId, effectiveUrl);
         }
         if (cancelled || !sourceObj) return;
+
+        const srcStr = effectiveUrl || assetId || '';
+        if (!isPropOnly && isQuaterniusModularUrl(srcStr)) {
+          isModularModel = true;
+          sourceObj = await assembleQuaterniusCharacter(
+            sourceObj,
+            modularEquipment,
+            srcStr,
+            (url) => loadAndParseAsset('glb', undefined, url)
+          );
+          if (cancelled) return;
+        } else if (!isPropOnly && isQuaterniusUalMonsterUrl(srcStr)) {
+          isModularModel = true;
+          sourceObj = await attachUalAnimationsToMonster(sourceObj, (url) =>
+            loadAndParseAsset('glb', undefined, url)
+          );
+          if (cancelled) return;
+        }
 
         if (showBase && !isPropOnly) {
           const base = createMiniBase(footprint, color, baseStyle || 'rune');
@@ -287,9 +350,23 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
           finish,
           color,
           isPropOnly,
-          enableWalkAnimation: false,
+          enableWalkAnimation: isModularModel,
         });
         turret.add(normalizedRoot);
+        activeAnimControl = (normalizedRoot.userData?.animControl as MiniAnimationControl) || null;
+        animControlRef.current = activeAnimControl;
+        if (activeAnimControl) {
+          if (previewAnimMode === 'attack') {
+            activeAnimControl.setAlert(true);
+            activeAnimControl.playAttack();
+          } else if (previewAnimMode === 'run') {
+            activeAnimControl.setWalking(true);
+            activeAnimControl.setRunning(true);
+          } else if (previewAnimMode === 'walk') {
+            activeAnimControl.setWalking(true);
+            activeAnimControl.setRunning(false);
+          }
+        }
 
         // Fit camera cleanly to the normalized bounding box
         turret.updateMatrixWorld(true);
@@ -318,8 +395,12 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     const animate = (time: number) => {
       if (cancelled) return;
       animId = requestAnimationFrame(animate);
-      if (time - lastRenderTime < 33) return; // Cap previews at ~30 FPS to save GPU
+      const dtMs = time - lastRenderTime;
+      if (dtMs < 33) return; // Cap previews at ~30 FPS to save GPU
       lastRenderTime = time;
+      if (activeAnimControl) {
+        activeAnimControl.mixer.update(Math.min(0.08, dtMs / 1000));
+      }
       if (!dragActive && autoRotate && !showFrontIndicator) {
         userYaw += 0.01;
       }
@@ -331,21 +412,24 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
 
     return () => {
       cancelled = true;
+      animControlRef.current = null;
       cancelAnimationFrame(animId);
       canvasEl.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
-      turret.traverse((child) => {
-        if ((child as THREE.Mesh).isMesh) {
-          const mesh = child as THREE.Mesh;
-          mesh.geometry?.dispose();
-          if (Array.isArray(mesh.material)) {
-            mesh.material.forEach((m) => m.dispose());
-          } else if (mesh.material) {
-            mesh.material.dispose();
+      if (!isModularModel) {
+        turret.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh) {
+            const mesh = child as THREE.Mesh;
+            mesh.geometry?.dispose();
+            if (Array.isArray(mesh.material)) {
+              mesh.material.forEach((m) => m.dispose());
+            } else if (mesh.material) {
+              mesh.material.dispose();
+            }
           }
-        }
-      });
+        });
+      }
       tilePad.geometry.dispose();
       (tilePad.material as THREE.Material).dispose();
       gridEdges.geometry.dispose();
@@ -380,6 +464,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     collisionWidth,
     collisionDepth,
     sizePx,
+    modularSig,
   ]);
 
   if (format === 'image' || imagePreviewUrl) {

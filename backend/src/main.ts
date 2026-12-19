@@ -37,19 +37,12 @@ async function bootstrap() {
     fs.mkdirSync(uploadDir, { recursive: true });
   }
 
-  await app.register(fastifyStatic, {
+  // @fastify/static e o adaptador Nest podem resolver cópias distintas dos
+  // tipos do Fastify; em runtime usam a mesma API de plugin.
+  await app.register(fastifyStatic as any, {
     root: uploadDir,
     prefix: '/uploads/',
   });
-
-  const catalogDir = path.resolve(process.cwd(), 'catalog-assets');
-  if (fs.existsSync(catalogDir)) {
-    await app.register(fastifyStatic, {
-      root: catalogDir,
-      prefix: '/catalog-assets/',
-      decorateReply: false,
-    });
-  }
 
   app.useWebSocketAdapter(new WsAdapter(app));
 

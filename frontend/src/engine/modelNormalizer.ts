@@ -365,6 +365,9 @@ export function createFinishMaterial(
 
 function resolveAssetEndpoint(assetId?: string, remoteUrl?: string): string {
   if (remoteUrl) {
+    if (remoteUrl.startsWith('/models/')) {
+      return remoteUrl;
+    }
     if (
       remoteUrl.startsWith('/uploads/') ||
       remoteUrl.startsWith('/api/') ||
@@ -378,6 +381,9 @@ function resolveAssetEndpoint(assetId?: string, remoteUrl?: string): string {
     return apiUrl(`/api/assets/${encodeURIComponent(remoteUrl)}`);
   }
   if (assetId) {
+    if (assetId.startsWith('/models/')) {
+      return assetId;
+    }
     if (
       assetId.startsWith('/uploads/') ||
       assetId.startsWith('/api/') ||
@@ -694,7 +700,7 @@ export function normalizeAndDimensionModel(
   }
 ): { normalizedRoot: THREE.Group; info: ModelDimensionsInfo } {
   const wrapper = new THREE.Group();
-  const inner = cloneSkinnedObject(rawObject);
+  const inner = rawObject.userData?.__alreadyCloned ? rawObject : cloneSkinnedObject(rawObject);
 
   // Se o GLB tem animacoes de esqueleto (Meshy, Mixamo, KayKit...), monta um mixer com
   // idle, andar, correr, alerta, conversa, ataque, dano e morte, achando os clipes pelo nome.
@@ -899,6 +905,7 @@ export function normalizeAndDimensionModel(
   // usuario nao definiu rotacao manual, alinha automaticamente para frente (+Z).
   if (
     !options.isPropOnly &&
+    !rawObject.userData?.__isQuaterniusModular &&
     (options.modelRotY || 0) === 0 &&
     !hasManualRig &&
     options.enableWalkAnimation !== false
@@ -989,9 +996,30 @@ export function normalizeAndDimensionModel(
           options.stoneMap,
           options.stoneBump
         );
+      } else {
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (!m) continue;
+          if (!m.transparent && m.opacity >= 0.99) {
+            m.depthWrite = true;
+          }
+        }
       }
     }
   });
+
+  const isQuaterniusModular = Boolean(rawObject.userData?.__isQuaterniusModular);
+  // Oculta armas acopladas nas maos durante a medicao do bounding box para que uma
+  // lanca ou Claymore longa nunca encolha o personagem nem desloque o centro dos pes.
+  const hiddenWeaponNodes: THREE.Object3D[] = [];
+  if (isQuaterniusModular) {
+    inner.traverse((ch) => {
+      if (ch.userData?.__modularWeapon && ch.visible) {
+        ch.visible = false;
+        hiddenWeaponNodes.push(ch);
+      }
+    });
+  }
 
   inner.updateMatrixWorld(true);
   const rawBox = new THREE.Box3().setFromObject(inner);
@@ -1014,6 +1042,10 @@ export function normalizeAndDimensionModel(
     const horizScale = maxHorizontalTarget / Math.max(safeW, safeD);
     const heightScale = targetHeight / safeH;
     baseScale = Math.min(horizScale * 1.18, Math.max(horizScale * 0.72, heightScale));
+  } else if (isQuaterniusModular) {
+    // Personagens modulares Quaternius tem altura padrao ~1.8m; escala uniforme pela altura
+    // garante que trocar ombreiras/capuz nunca mude a estatura do heroi.
+    baseScale = (footprintUnits * 1.38) / safeH;
   } else {
     // Strictly dimension character/monster miniatures like carved chess pieces on their pedestal:
     // never overflow horizontal tile boundaries (0.84x) and keep balanced tabletop height (~1.34x)
@@ -1044,6 +1076,11 @@ export function normalizeAndDimensionModel(
   inner.position.x -= scaledCenter.x;
   inner.position.z -= scaledCenter.z;
   inner.position.y += baseOffsetY - scaledBox.min.y;
+
+  // Restaura a visibilidade das armas acopladas apos centralizar o corpo
+  for (const w of hiddenWeaponNodes) {
+    w.visible = true;
+  }
 
   wrapper.add(inner);
   // Usado por posturas que giram o modelo em torno do pivô dos pés. Ao

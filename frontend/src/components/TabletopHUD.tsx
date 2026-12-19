@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import type * as THREE from 'three';
 import { User } from 'firebase/auth';
 import {
+  Backpack,
   Box,
   Check,
   ChevronDown,
@@ -89,7 +90,7 @@ import {
   TerrainKind,
   tileKey,
 } from '../types/vtt';
-import { buildMapPreset } from '../utils/mapPresets';
+import { buildMapPreset, MAP_PRESET_OPTIONS } from '../utils/mapPresets';
 import {
   AnnotationBrush,
   CameraPreset,
@@ -105,6 +106,13 @@ import {
 } from '../engine/modelNormalizer';
 import { uploadImageFileAsTazoAsset } from '../engine/tazoTokenBuilder';
 import { RigMapperModal } from './RigMapperModal';
+import { ModularCustomizerModal } from './ModularCustomizerModal';
+import { InventoryModal } from './InventoryModal';
+import {
+  getDefaultModularConfig,
+  getRaceUrl,
+  isQuaterniusModularUrl,
+} from '../engine/modularCharacter';
 import {
   CATALOG_BY_ID,
   CURATED_3D_CATALOG,
@@ -160,6 +168,7 @@ interface TabletopHUDProps {
   onApplyAiSheet?: (
     patch: import('../utils/aiScenario').AiSheetPatch
   ) => { ok: true; name: string } | { ok: false; error: string };
+  onDropItem?: (actor: MiniatureData, item: import('../types/vtt').InventoryItem) => void;
   annotationBrush: AnnotationBrush;
   measureRule: MeasureRule;
   measureSnap: boolean;
@@ -268,6 +277,27 @@ interface TabletopHUDProps {
   onDeleteScene?: (sceneId: string) => void;
   onMoveMiniToScene?: (miniId: string, sceneId: string, targetX?: number, targetZ?: number) => void;
   onGatherAllToScene?: (sceneId: string) => void;
+}
+
+interface GoogleDriveAssetItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number | null;
+  path: string;
+  url: string;
+  anchorsFileId?: string;
+  rigFileId?: string;
+}
+
+const CHARACTER_DRIVE_FOLDER_URL =
+  'https://drive.google.com/drive/folders/1TnSmdAVE1As-2vt0EhdfptsGWViDxFSA?usp=drive_link';
+
+function formatAssetSize(bytes: number | null): string {
+  if (!bytes || bytes <= 0) return 'tamanho desconhecido';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${bytes} B`;
 }
 
 const TERRAINS: {
@@ -439,6 +469,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   onPaintTile,
   onApplyAiScenario,
   onApplyAiSheet,
+  onDropItem,
   annotationBrush,
   measureRule,
   measureSnap,
@@ -544,11 +575,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [showAnnotationListModal, setShowAnnotationListModal] = useState(false);
   const [catalogMode, setCatalogMode] = useState<'table' | 'player-character'>('table');
   const [newMapName, setNewMapName] = useState('');
-  const [newMapTemplate, setNewMapTemplate] = useState<string>('tavern');
+  const [newMapTemplate, setNewMapTemplate] = useState<string>('blank');
   const [boardCols, setBoardCols] = useState(String(roomState?.cols || 16));
   const [boardRows, setBoardRows] = useState(String(roomState?.rows || 16));
   const [gmTab, setGmTab] = useState<'map' | 'minis' | 'scale' | 'annotations' | 'music' | 'players'>('map');
-  const [assetSourceView, setAssetSourceView] = useState<'catalog' | 'import'>('catalog');
+  const [assetSourceView, setAssetSourceView] = useState<'catalog' | 'import'>('import');
   const [catalogFilter, setCatalogFilter] = useState<'all' | 'scenery' | CatalogCategory>('all');
   const charCount = Object.values(roomState?.miniatures || {}).filter((m) => !m.isPropOnly).length;
   const propCount = Object.values(roomState?.miniatures || {}).filter((m) => !!m.isPropOnly).length;
@@ -602,6 +633,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [showDiceLog, setShowDiceLog] = useState(false);
   const [showAIAssistant, setShowAIAssistant] = useState(false);
   const [rigMapperMiniId, setRigMapperMiniId] = useState<string | null>(null);
+  const [modularCustomizerMiniId, setModularCustomizerMiniId] = useState<string | null>(null);
+  const [inventoryMiniId, setInventoryMiniId] = useState<string | null>(null);
+  const [customCreateMode, setCustomCreateMode] = useState<'gm' | 'player' | null>(null);
+  const [playerCustomModular, setPlayerCustomModular] = useState<import('../types/vtt').ModularEquipmentConfig | null>(null);
 
   // Modais de Cenários e Biblioteca Pessoal
   const [showSaveScenarioModal, setShowSaveScenarioModal] = useState(false);
@@ -647,7 +682,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [playerTokenMode, setPlayerTokenMode] = useState<'3d' | 'tazo'>('3d');
   const [playerCharName, setPlayerCharName] = useState('');
   const [playerHeroTplId, setPlayerHeroTplId] = useState<string>(HERO_SHEET_TEMPLATES[0].id);
-  const [playerHeroAssetId, setPlayerHeroAssetId] = useState<string>('eirvana-barbarian');
+  const [playerHeroAssetId, setPlayerHeroAssetId] = useState<string>(
+    CURATED_3D_CATALOG[0]?.id || 'quaternius-knight'
+  );
   const [playerHeroColor, setPlayerHeroColor] = useState<string>(userColor || '#0ea5e9');
   const [playerCustomFile, setPlayerCustomFile] = useState<File | null>(null);
   const [playerTazoFile, setPlayerTazoFile] = useState<File | null>(null);
@@ -669,6 +706,12 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   // Remote URL importer state
   const [remoteUrl, setRemoteUrl] = useState('');
   const [fetchingUrl, setFetchingUrl] = useState(false);
+  const [driveAssets, setDriveAssets] = useState<GoogleDriveAssetItem[]>([]);
+  const [driveAssetCache, setDriveAssetCache] = useState<
+    Record<string, { assetId: string; name: string; format: ModelFormat }>
+  >({});
+  const [loadingDriveAssetId, setLoadingDriveAssetId] = useState<string | null>(null);
+  const [refreshingDriveCatalog, setRefreshingDriveCatalog] = useState(false);
 
   // 3D Model & Image Tazo Import State (.stl, .obj, .glb, .gltf, .png, .jpg, .webp)
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -696,6 +739,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     collision: boolean;
     collisionWidth: number;
     collisionDepth: number;
+    autoRig?: boolean;
+    rigConfig?: MiniatureData['rigConfig'];
     dimInfo: ModelDimensionsInfo | null;
     rawObject: unknown;
   } | null>(null);
@@ -718,6 +763,51 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       setGmTab('annotations');
     }
   }, [selectedAnnotationId]);
+
+  const refreshDriveCatalog = async (force = false) => {
+    if (refreshingDriveCatalog) return;
+    setRefreshingDriveCatalog(true);
+    try {
+      const res = await fetch(apiUrl('/api/assets/drive-folder'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: CHARACTER_DRIVE_FOLDER_URL, refresh: force }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { items?: GoogleDriveAssetItem[] };
+      if (res.ok && Array.isArray(data.items) && data.items.length > 0) {
+        setDriveAssets(data.items);
+        if (force) {
+          showToast(`Catálogo do Google Drive atualizado (${data.items.length} modelos).`);
+        }
+      }
+    } catch {
+      if (force) showToast('Falha ao atualizar lista do Google Drive.');
+    } finally {
+      setRefreshingDriveCatalog(false);
+    }
+  };
+
+  // Catálogo 3D exibe exclusivamente os novos personagens modulares Quaternius.
+
+  useEffect(() => {
+    if (!showCatalogModal || !previewCatalogId.startsWith('gdrive:')) return;
+    const driveId = previewCatalogId.slice(7);
+    if (driveAssetCache[driveId] || loadingDriveAssetId) return;
+    const item = driveAssets.find((d) => d.id === driveId);
+    if (!item) return;
+    let cancelled = false;
+    setLoadingDriveAssetId(driveId);
+    downloadDriveAssetToStorage(item)
+      .catch(() => {
+        // Usuario pode tentar novamente pelo botao se falhar
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingDriveAssetId((cur) => (cur === driveId ? null : cur));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showCatalogModal, previewCatalogId, driveAssets]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -761,7 +851,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     fileName: string,
     format: ModelFormat,
     file?: File,
-    preUploadedAssetId?: string
+    preUploadedAssetId?: string,
+    rigHint?: { autoRig?: boolean; rigConfig?: MiniatureData['rigConfig'] }
   ) => {
     if (format === 'image') {
       const previewUrl = file
@@ -856,6 +947,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         collision: true,
         collisionWidth: 1,
         collisionDepth: 1,
+        autoRig: rigHint?.autoRig,
+        rigConfig: rigHint?.rigConfig,
         dimInfo: info,
         rawObject: rawObj,
       };
@@ -918,33 +1011,211 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     }
   };
 
-  const handleImportFromUrl = async () => {
-    if (!remoteUrl.trim()) return;
+  const readApiError = (data: { error?: string; message?: string | string[] }, fallback: string) => {
+    if (Array.isArray(data.message)) return data.message.join(' ');
+    return data.message || data.error || fallback;
+  };
+
+  const importRemoteAsset = async (
+    url: string,
+    name?: string,
+    rigHint?: { autoRig?: boolean; rigConfig?: MiniatureData['rigConfig'] }
+  ) => {
+    const res = await fetch(apiUrl('/api/assets/from-url'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, ...(name ? { name } : {}) }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      assetId?: string;
+      name?: string;
+      format?: ModelFormat;
+      error?: string;
+      message?: string | string[];
+    };
+    if (!res.ok || !data.assetId || !data.format) {
+      throw new Error(readApiError(data, 'Falha ao baixar arquivo da URL.'));
+    }
+    const buf = await fetchAssetBuffer(data.assetId);
+    await stageParsedModel(buf, data.name || name || 'modelo', data.format, undefined, data.assetId, rigHint);
+  };
+
+  const handleImportFromUrl = async (overrideUrl?: string) => {
+    const url = (overrideUrl || remoteUrl).trim();
+    if (!url) return;
+    if (overrideUrl) setRemoteUrl(url);
     setImportError(null);
     setFetchingUrl(true);
 
     try {
-      const res = await fetch(apiUrl('/api/assets/from-url'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: remoteUrl.trim() }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        assetId?: string;
-        name?: string;
-        format?: ModelFormat;
-        error?: string;
-      };
-      if (!res.ok || !data.assetId || !data.format) {
-        throw new Error(data.error || 'Falha ao baixar arquivo da URL.');
+      const isDriveFolder = /drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\//i.test(url);
+      if (isDriveFolder) {
+        const res = await fetch(apiUrl('/api/assets/drive-folder'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          items?: GoogleDriveAssetItem[];
+          error?: string;
+          message?: string | string[];
+        };
+        if (!res.ok || !Array.isArray(data.items)) {
+          throw new Error(readApiError(data, 'Falha ao listar a pasta do Google Drive.'));
+        }
+        setDriveAssets(data.items);
+        if (data.items.length === 0) {
+          throw new Error('Nenhum modelo 3D ou imagem compatível foi encontrado nessa pasta.');
+        }
+        return;
       }
-      const buf = await fetchAssetBuffer(data.assetId);
-      await stageParsedModel(buf, data.name || 'modelo', data.format, undefined, data.assetId);
+
+      setDriveAssets([]);
+      await importRemoteAsset(url);
       setRemoteUrl('');
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'Erro ao importar URL.');
     } finally {
       setFetchingUrl(false);
+    }
+  };
+
+  const downloadDriveAssetToStorage = async (item: GoogleDriveAssetItem) => {
+    const cached = driveAssetCache[item.id];
+    if (cached) return cached;
+    const res = await fetch(apiUrl('/api/assets/from-url'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: item.url, name: item.name }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      assetId?: string;
+      name?: string;
+      format?: ModelFormat;
+      error?: string;
+      message?: string | string[];
+    };
+    if (!res.ok || !data.assetId || !data.format) {
+      throw new Error(readApiError(data, 'Falha ao baixar personagem do Google Drive.'));
+    }
+    const entry = {
+      assetId: data.assetId,
+      name: data.name || item.name,
+      format: data.format,
+    };
+    setDriveAssetCache((prev) => ({ ...prev, [item.id]: entry }));
+    return entry;
+  };
+
+  const spawnDriveCatalogAsset = async (
+    driveItem: GoogleDriveAssetItem,
+    displayName: string,
+    overrideFinish?: MiniFinish,
+    isMonster = false
+  ) => {
+    setImportError(null);
+    setLoadingDriveAssetId(driveItem.id);
+    try {
+      const { assetId, name, format } = await downloadDriveAssetToStorage(driveItem);
+      const spawnX = hoverInfo ? Math.round(hoverInfo.x) : 7;
+      const spawnZ = hoverInfo ? Math.round(hoverInfo.z) : 8;
+      const newMini: MiniatureData = {
+        id: `mini-${crypto.randomUUID().slice(0, 8)}`,
+        name: displayName,
+        format,
+        assetId,
+        assetName: name,
+        x: spawnX,
+        z: spawnZ,
+        rotationY: Math.PI,
+        footprint: 1,
+        scaleMultiplier: 1,
+        fixZUp: false,
+        modelRotX: 0,
+        modelRotY: 0,
+        modelRotZ: 0,
+        showBase: true,
+        baseStyle: 'rune',
+        color: isMonster ? '#dc2626' : '#10b981',
+        finish: overrideFinish || 'original',
+        hp: isMonster ? 40 : 35,
+        maxHp: isMonster ? 40 : 35,
+        ownerName: isMonster ? '__GM__' : '',
+        isPropOnly: false,
+        collision: true,
+        collisionWidth: 1,
+        collisionDepth: 1,
+        autoRig: true,
+        sheet: createDefaultSheet(isMonster, displayName),
+      };
+      onCreateMini(newMini);
+      onSelectMini(newMini.id);
+      onSetToolMode('interact');
+      onCameraPreset('top');
+      setShowCatalogModal(false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao baixar do Google Drive.');
+    } finally {
+      setLoadingDriveAssetId(null);
+    }
+  };
+
+  const applyDriveCatalogAssetToSelected = async (
+    driveItem: GoogleDriveAssetItem,
+    displayName: string,
+    overrideFinish?: MiniFinish
+  ) => {
+    if (!selectedMini) return;
+    setImportError(null);
+    setLoadingDriveAssetId(driveItem.id);
+    try {
+      const { assetId, name, format } = await downloadDriveAssetToStorage(driveItem);
+      onUpdateMini(selectedMini.id, {
+        format,
+        assetId,
+        assetName: name,
+        remoteUrl: undefined,
+        footprint: 1,
+        scaleMultiplier: 1,
+        fixZUp: false,
+        modelRotX: 0,
+        modelRotY: 0,
+        modelRotZ: 0,
+        showBase: true,
+        baseStyle: 'rune',
+        finish: overrideFinish || 'original',
+        isPropOnly: false,
+        collision: true,
+        collisionWidth: 1,
+        collisionDepth: 1,
+        autoRig: true,
+        rigConfig: undefined,
+      });
+      setShowCatalogModal(false);
+      showToast(`"${displayName}" aplicado em "${selectedMini.name}".`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao baixar do Google Drive.');
+    } finally {
+      setLoadingDriveAssetId(null);
+    }
+  };
+
+  const handleImportDriveAsset = async (item: GoogleDriveAssetItem) => {
+    setImportError(null);
+    setLoadingDriveAssetId(item.id);
+    try {
+      const isChar = Boolean(
+        item.anchorsFileId || item.rigFileId || item.path.toLowerCase().startsWith('caracteres/')
+      );
+      await importRemoteAsset(
+        item.url,
+        item.name,
+        isChar ? { autoRig: true } : undefined
+      );
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Erro ao importar modelo do Google Drive.');
+    } finally {
+      setLoadingDriveAssetId(null);
     }
   };
 
@@ -1102,6 +1373,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           collision: importDraft.collision,
           collisionWidth: importDraft.collision ? importDraft.collisionWidth : null,
           collisionDepth: importDraft.collision ? importDraft.collisionDepth : null,
+          ...(importDraft.autoRig !== undefined ? { autoRig: importDraft.autoRig } : {}),
+          ...(importDraft.rigConfig !== undefined ? { rigConfig: importDraft.rigConfig } : {}),
         });
         clearImportDraft();
         setGmTab('scale');
@@ -1137,6 +1410,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         collision: importDraft.collision,
         collisionWidth: importDraft.collision ? importDraft.collisionWidth : null,
         collisionDepth: importDraft.collision ? importDraft.collisionDepth : null,
+        ...(importDraft.autoRig !== undefined ? { autoRig: importDraft.autoRig } : {}),
+        ...(importDraft.rigConfig !== undefined ? { rigConfig: importDraft.rigConfig } : {}),
         sheet: importDraft.isPropOnly
           ? undefined
           : createDefaultSheet(isMonster, importDraft.name),
@@ -1198,6 +1473,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       collisionDepth: item.collisionDepth,
       autoRig: item.autoRig,
       rigConfig: item.rigConfig ?? undefined,
+      modularEquipment: item.modularEquipment ? { ...item.modularEquipment } : undefined,
+      pickupItem: item.pickupItem ? { ...item.pickupItem } : undefined,
       sheet: defaultSheet,
     };
     onCreateMini(newMini);
@@ -1231,6 +1508,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       collisionDepth: item.collisionDepth,
       autoRig: item.autoRig,
       rigConfig: item.rigConfig ?? null,
+      modularEquipment: item.modularEquipment ? { ...item.modularEquipment } : null,
+      pickupItem: item.pickupItem ? { ...item.pickupItem } : null,
     });
     setGmTab('scale');
   };
@@ -1385,6 +1664,12 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       isPropOnly: false,
       autoRig: format === 'image' ? false : catItem.autoRig,
       rigConfig: format === 'image' ? null : catItem.rigConfig ?? undefined,
+      modularEquipment:
+        format === 'image'
+          ? null
+          : catItem.modularEquipment
+            ? { ...catItem.modularEquipment }
+            : undefined,
       sheet: cloneSheet(tpl.sheet),
     };
     onCreateMini(newMini);
@@ -1403,28 +1688,24 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     try {
       const tpl =
         HERO_SHEET_TEMPLATES.find((t) => t.id === playerHeroTplId) || HERO_SHEET_TEMPLATES[0];
-      const catItem =
-        getEffectiveCatalogItem(playerHeroAssetId) ||
-        (tpl.catalogAssetId && CATALOG_BY_ID[tpl.catalogAssetId]) ||
-        CATALOG_BY_ID['eirvana-barbarian']!;
-
-      let assetId: string = `cat:${catItem.id}`;
-      let assetName: string = catItem.name;
-      let format: ModelFormat = catItem.format;
-      let remoteUrlField: string | undefined = catItem.url;
-      let fixZUp = catItem.fixZUp;
-      let finish: MiniFinish = catItem.finish;
+      let assetId = '';
+      let assetName = '';
+      let format: ModelFormat = 'glb';
+      let remoteUrlField: string | undefined;
+      let fixZUp = false;
+      let finish: MiniFinish = 'original';
       let showBase = true;
-      let rotationY = Math.PI;
-      let scaleMultiplier = catItem.scaleMultiplier || 1;
-      let footprint = catItem.footprint;
-      let baseStyle = catItem.baseStyle;
-      let modelRotX = catItem.modelRotX || 0;
-      let modelRotY = catItem.modelRotY || 0;
-      let modelRotZ = catItem.modelRotZ || 0;
-      let autoRig = catItem.autoRig;
-      let rigConfig = catItem.rigConfig ?? undefined;
-      let aiDescription: string | undefined = catItem.description;
+      let rotationY = 0;
+      let scaleMultiplier = 1;
+      let footprint: FootprintSize = 1;
+      let baseStyle: BaseStyle = 'rune';
+      let modelRotX = 0;
+      let modelRotY = 0;
+      let modelRotZ = 0;
+      let autoRig: boolean | undefined;
+      let rigConfig: MiniatureData['rigConfig'];
+      let modularEquipment: MiniatureData['modularEquipment'];
+      let aiDescription: string | undefined;
 
       if (playerTokenMode === 'tazo') {
         if (playerTazoFile) {
@@ -1561,6 +1842,49 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         autoRig = undefined;
         rigConfig = undefined;
         aiDescription = undefined;
+      } else if (playerCustomModular) {
+        format = 'glb';
+        assetId = '';
+        assetName = 'Personagem Personalizado';
+        remoteUrlField = getRaceUrl(playerCustomModular.race);
+        fixZUp = false;
+        finish = 'original';
+        showBase = true;
+        scaleMultiplier = 1;
+        footprint = 1;
+        baseStyle = 'rune';
+        modelRotX = 0;
+        modelRotY = 0;
+        modelRotZ = 0;
+        autoRig = false;
+        rigConfig = undefined;
+        modularEquipment = { ...playerCustomModular };
+        aiDescription = 'Personagem modular personalizado pelo jogador.';
+      } else if (
+        (playerHeroAssetId && getEffectiveCatalogItem(playerHeroAssetId)) ||
+        CURATED_3D_CATALOG[0]
+      ) {
+        const catItem =
+          getEffectiveCatalogItem(playerHeroAssetId) || CURATED_3D_CATALOG[0]!;
+        format = catItem.format;
+        assetId = `cat:${catItem.id}`;
+        assetName = catItem.name;
+        remoteUrlField = catItem.url;
+        fixZUp = catItem.fixZUp;
+        finish = catItem.finish;
+        showBase = catItem.showBase;
+        scaleMultiplier = catItem.scaleMultiplier;
+        footprint = catItem.footprint;
+        baseStyle = catItem.baseStyle;
+        modelRotX = catItem.modelRotX || 0;
+        modelRotY = catItem.modelRotY || 0;
+        modelRotZ = catItem.modelRotZ || 0;
+        autoRig = catItem.autoRig;
+        rigConfig = catItem.rigConfig ?? undefined;
+        modularEquipment = catItem.modularEquipment ? { ...catItem.modularEquipment } : undefined;
+        aiDescription = catItem.description;
+      } else {
+        throw new Error('Escolha um personagem no Catálogo 3D, envie um .GLB/.GLTF/.STL/.OBJ ou use uma imagem como Tazo.');
       }
 
       const existingCount = Object.values(roomState?.miniatures || {}).length;
@@ -1595,6 +1919,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         isPropOnly: false,
         autoRig,
         rigConfig,
+        modularEquipment,
         aiDescription,
         sheet: {
           ...cloneSheet(tpl.sheet),
@@ -3052,13 +3377,13 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         type="button"
                         onClick={() => {
                           setGmTab('minis');
-                          setAssetSourceView('catalog');
+                          setAssetSourceView('import');
                           onSetToolMode('interact');
                         }}
                         className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs bg-[#181d27] hover:bg-[#222938] border border-stone-700/70 rounded-lg text-sky-300 cursor-pointer"
                       >
                         <Box className="w-3.5 h-3.5" />
-                        <span>Objetos 3D (Skyrim / TaleSpire)</span>
+                        <span>Importar Personagem / Objeto 3D</span>
                       </button>
 
                       <select
@@ -3082,11 +3407,12 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             ))}
                           </optgroup>
                         )}
-                        <optgroup label="── Mapas Padrão ──">
-                          <option value="blank">Mapa: Tabuleiro Limpo (Padrão)</option>
-                          <option value="crypt">Mapa: Cripta Nórdica (Skyrim)</option>
-                          <option value="tavern">Mapa: Taverna de Whiterun</option>
-                          <option value="arena">Mapa: Pico dos Dragões</option>
+                        <optgroup label="── Cenários Prontos 3D ──">
+                          {MAP_PRESET_OPTIONS.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
                         </optgroup>
                       </select>
 
@@ -3173,34 +3499,31 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   </div>
                 )}
 
-                {/* GM Tab: Skyrim / TaleSpire Curated Online 3D Models + File/URL Importer */}
+                {/* GM Tab: imports do Drive ou de arquivo local */}
                 {gmTab === 'minis' && (
                   <div className="space-y-2.5">
-                    {/* Sub-mode switcher: Curated Online 3D Catalog vs Custom File/URL */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-1 p-0.5 bg-[#0b0e14] border border-stone-800 rounded-lg">
                         <button
                           type="button"
-                          onClick={() => setAssetSourceView('catalog')}
-                          className={`flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md cursor-pointer ${
-                            assetSourceView === 'catalog'
-                              ? 'bg-amber-600 text-stone-950 font-semibold'
-                              : 'text-stone-300 hover:text-white'
-                          }`}
+                          onClick={() => {
+                            setCatalogMode('table');
+                            setCatalogFilter('character');
+                            setPreviewCatalogId(CURATED_3D_CATALOG[0]?.id || '');
+                            setPreviewFinish(CURATED_3D_CATALOG[0]?.finish || 'original');
+                            setShowCatalogModal(true);
+                          }}
+                          className="flex items-center gap-1.5 px-3 py-1 text-xs rounded-md bg-emerald-600 hover:bg-emerald-500 text-stone-950 font-bold cursor-pointer transition-colors"
                         >
-                          <Globe className="w-3.5 h-3.5" />
-                          <span>Acervo Skyrim & TaleSpire (.GLB / .STL)</span>
+                          <Swords className="w-3.5 h-3.5" />
+                          <span>Catálogo 3D & Modulares</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setAssetSourceView('import')}
-                          className={`px-2.5 py-1 text-xs rounded-md cursor-pointer ${
-                            assetSourceView === 'import'
-                              ? 'bg-[#222938] text-amber-300 font-medium'
-                              : 'text-stone-400 hover:text-stone-200'
-                          }`}
+                          className="px-2.5 py-1 text-xs rounded-md bg-[#222938] text-amber-300 font-medium cursor-pointer"
                         >
-                          Importar Arquivo / URL
+                          Drive / Importar Arquivo
                         </button>
                       </div>
 
@@ -3255,47 +3578,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       </div>
                     </div>
 
-                    {/* View 1: Compact Launcher for the Full 3D Catalog Modal */}
-                    {assetSourceView === 'catalog' && (
-                      <div className="flex flex-wrap items-center justify-between gap-2.5 p-2.5 bg-[#0c0f15] border border-stone-800 rounded-xl">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCatalogMode('table');
-                              setShowCatalogModal(true);
-                            }}
-                            className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 rounded-lg shadow-sm transition-colors cursor-pointer"
-                          >
-                            <Search className="w-3.5 h-3.5" />
-                            <span>Abrir Catálogo 3D ({CURATED_3D_CATALOG.length} modelos)</span>
-                          </button>
-                          <span className="text-[11px] text-stone-400">
-                            Cenários, móveis, heróis e monstros com preview 3D em tela cheia.
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const res = clearUnusedModelCache(allMiniatures || roomState?.miniatures);
-                            setCacheNotice(`Cache limpo: ${res.clearedModels} modelos e ${res.clearedBuffers} arquivos liberados da memória.`);
-                            setTimeout(() => setCacheNotice(null), 3500);
-                          }}
-                          title="Libera da memória modelos 3D que foram visualizados mas não foram escolhidos"
-                          className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] bg-[#1a202c] hover:bg-stone-700 border border-stone-700 rounded-lg text-stone-300 hover:text-amber-300 cursor-pointer transition-colors"
-                        >
-                          <Trash2 className="w-3 h-3 text-stone-400" />
-                          <span>Limpar Cache</span>
-                        </button>
-                        {cacheNotice && (
-                          <div className="w-full text-[11px] text-emerald-400 bg-emerald-950/50 border border-emerald-500/40 rounded px-2.5 py-1">
-                            {cacheNotice}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* View 3: Custom URL + MakerWorld / GitHub Browser */}
+                    {/* Drive + arquivo/URL customizado */}
                     {assetSourceView === 'import' && (
                       <div className="space-y-2">
                         <div className="flex flex-wrap items-center gap-2">
@@ -3305,17 +3588,17 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               type="url"
                               value={remoteUrl}
                               onChange={(e) => setRemoteUrl(e.target.value)}
-                              placeholder="Cole URL de imagem (.png/.jpg/.webp p/ Tazo) ou modelo 3D (.stl/.glb)..."
+                              placeholder="Cole uma pasta do Google Drive ou URL de modelo 3D/imagem..."
                               className="w-full text-xs bg-transparent text-stone-200 placeholder:text-stone-500 focus:outline-none"
                             />
                           </div>
                           <button
                             type="button"
                             disabled={fetchingUrl || !remoteUrl.trim()}
-                            onClick={handleImportFromUrl}
+                            onClick={() => handleImportFromUrl()}
                             className="px-3 py-1.5 text-xs font-medium bg-[#1f2634] hover:bg-[#2b3447] disabled:opacity-45 border border-stone-700 text-stone-200 rounded-lg cursor-pointer"
                           >
-                            {fetchingUrl ? 'Baixando...' : 'Carregar URL'}
+                            {fetchingUrl ? 'Lendo...' : 'Carregar URL'}
                           </button>
                           <button
                             type="button"
@@ -3326,6 +3609,60 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             <span>MakerWorld & GitHub</span>
                           </button>
                         </div>
+
+                        {driveAssets.length > 0 && (
+                          <div className="rounded-lg border border-emerald-600/40 bg-emerald-950/20 overflow-hidden">
+                            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-emerald-700/30">
+                              <div>
+                                <div className="text-xs font-semibold text-emerald-300">
+                                  Google Drive: {driveAssets.length} modelos encontrados
+                                </div>
+                                <div className="text-[10px] text-stone-400 mt-0.5">
+                                  O modelo só será copiado para o RPG quando você clicar em importar.
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setDriveAssets([])}
+                                className="p-1 text-stone-400 hover:text-white cursor-pointer"
+                                title="Fechar lista"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <div className="max-h-64 overflow-y-auto divide-y divide-stone-800/80">
+                              {driveAssets.map((item) => {
+                                const parentPath = item.path.includes('/')
+                                  ? item.path.slice(0, item.path.lastIndexOf('/'))
+                                  : '';
+                                const loading = loadingDriveAssetId === item.id;
+                                return (
+                                  <div
+                                    key={item.id}
+                                    className="flex items-center justify-between gap-3 px-3 py-2 hover:bg-stone-800/40"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="text-xs text-stone-200 truncate">{item.name}</div>
+                                      <div className="text-[10px] text-stone-500 truncate">
+                                        {parentPath ? `${parentPath} · ` : ''}
+                                        {formatAssetSize(item.size)}
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(loadingDriveAssetId)}
+                                      onClick={() => handleImportDriveAsset(item)}
+                                      className="shrink-0 flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold bg-emerald-700 hover:bg-emerald-600 disabled:opacity-45 text-white rounded-md cursor-pointer"
+                                    >
+                                      <FolderDown className="w-3.5 h-3.5" />
+                                      {loading ? 'Baixando...' : 'Importar'}
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
 
                         {showSources && (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 bg-[#0c0f15] border border-stone-700/70 rounded-lg">
@@ -3510,6 +3847,39 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               {selectedMini.aiControlled ? 'IA ativa' : 'IA'}
                             </button>
                           )}
+                          {!selectedMini.isPropOnly && (
+                            <button
+                              type="button"
+                              onClick={() => setInventoryMiniId(selectedMini.id)}
+                              title="Abrir Mochila (itens pegos no chão, poções, trocar armas e largar itens)"
+                              className="flex items-center gap-1 px-2.5 py-1 text-xs rounded-lg border font-medium bg-emerald-950/60 hover:bg-emerald-600 hover:text-stone-950 border-emerald-500/50 text-emerald-200 transition-colors cursor-pointer"
+                            >
+                              <Backpack className="w-3.5 h-3.5" />
+                              <span>
+                                Mochila
+                                {(selectedMini.inventory?.length || 0) > 0
+                                  ? ` (${selectedMini.inventory!.length})`
+                                  : ''}
+                              </span>
+                            </button>
+                          )}
+
+                          {!selectedMini.isPropOnly && (
+                            <button
+                              type="button"
+                              onClick={() => setModularCustomizerMiniId(selectedMini.id)}
+                              title="Escolher raça, trocar peças de armadura e equipar/destacar espada e escudo nas mãos (Quaternius Modular)"
+                              className={`flex items-center gap-1 px-2.5 py-1 text-xs rounded-lg border font-medium transition-colors cursor-pointer ${
+                                isQuaterniusModularUrl(selectedMini.remoteUrl || selectedMini.assetId)
+                                  ? 'bg-emerald-600/25 hover:bg-emerald-600 hover:text-stone-950 border-emerald-500/60 text-emerald-200'
+                                  : 'bg-[#181d27] border-stone-700 text-amber-200 hover:border-amber-500'
+                              }`}
+                            >
+                              <Swords className="w-3.5 h-3.5" />
+                              <span>Armadura & Armas</span>
+                            </button>
+                          )}
+
                           {role === 'gm' && !selectedMini.isPropOnly && (
                             <button
                               type="button"
@@ -3643,10 +4013,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                                   setPreviewFinish(first.finish);
                                 }
                               }
-                              setAssetSourceView('catalog');
+                              setAssetSourceView('import');
                               setGmTab('minis');
                             }}
-                            title="Pre-visualizar e trocar o modelo 3D desta miniatura"
+                            title="Importar outro modelo 3D para esta miniatura"
                             className="flex items-center gap-1 px-2.5 py-1 text-xs bg-[#181d27] hover:bg-[#242c3d] border border-sky-500/40 rounded-lg text-sky-300 font-medium cursor-pointer"
                           >
                             <Box className="w-3.5 h-3.5" />
@@ -3916,10 +4286,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               </optgroup>
                             )}
                             <optgroup label="── Mapas Padrão ──">
-                              <option value="blank">Mapa Limpo (Padrão)</option>
-                              <option value="crypt">Cripta Nórdica</option>
-                              <option value="tavern">Taverna de Whiterun</option>
-                              <option value="arena">Pico dos Dragões</option>
+                              <option value="blank">Mapa vazio</option>
                             </optgroup>
                             {savedScenarios.length > 0 && (
                               <optgroup label="── Cenários Salvos ──">
@@ -4295,6 +4662,26 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           </button>
                           <button
                             type="button"
+                            onClick={() => setInventoryMiniId(m.id)}
+                            title={`Abrir Mochila de ${m.name} (poções, armas pegas no chão e largar itens)`}
+                            className="flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium bg-[#12161e] hover:bg-sky-600 hover:text-stone-950 border-l border-stone-700/80 text-sky-300 transition-colors cursor-pointer"
+                          >
+                            <Backpack className="w-3 h-3" />
+                            <span>
+                              Mochila{(m.inventory?.length || 0) > 0 ? ` (${m.inventory!.length})` : ''}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setModularCustomizerMiniId(m.id)}
+                            title={`Personalizar armadura e armas de ${m.name}`}
+                            className="flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium bg-[#12161e] hover:bg-emerald-600 hover:text-stone-950 border-l border-stone-700/80 text-emerald-300 transition-colors cursor-pointer"
+                          >
+                            <Swords className="w-3 h-3" />
+                            <span>Equipar</span>
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => onOpenSheet(m.id)}
                             title={`Abrir ficha de ${m.name}`}
                             className="flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium bg-[#12161e] hover:bg-amber-600 hover:text-stone-950 border-l border-stone-700/80 text-amber-300 transition-colors cursor-pointer"
@@ -4434,7 +4821,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           const id = e.target.value;
                           setPlayerHeroTplId(id);
                           const tpl = HERO_SHEET_TEMPLATES.find((t) => t.id === id);
-                          if (tpl?.catalogAssetId) setPlayerHeroAssetId(tpl.catalogAssetId);
+                          if (tpl?.catalogAssetId && getEffectiveCatalogItem(tpl.catalogAssetId)) {
+                            setPlayerHeroAssetId(tpl.catalogAssetId);
+                          }
                         }}
                         className="px-2.5 py-1.5 text-xs bg-[#161b24] border border-stone-700 rounded-lg text-stone-200"
                       >
@@ -4510,68 +4899,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         </div>
                       ) : (
                         <>
-                          {(() => {
-                            const heroPreview =
-                              getEffectiveCatalogItem(playerHeroAssetId) || CATALOG_BY_ID['eirvana-barbarian']!;
-                            return !playerCustomFile ? (
-                              <ModelPreview3D
-                                format={heroPreview.format}
-                                assetId={`cat:${heroPreview.id}`}
-                                remoteUrl={heroPreview.url}
-                                footprint={heroPreview.footprint}
-                                scaleMultiplier={heroPreview.scaleMultiplier}
-                                fixZUp={heroPreview.fixZUp}
-                                modelRotX={heroPreview.modelRotX}
-                                modelRotY={heroPreview.modelRotY}
-                                modelRotZ={heroPreview.modelRotZ}
-                                showBase={heroPreview.showBase}
-                                baseStyle={heroPreview.baseStyle}
-                                finish={heroPreview.finish}
-                                color={playerHeroColor || heroPreview.color}
-                                isPropOnly={false}
-                                label={heroPreview.name}
-                                sizePx={72}
-                              />
-                            ) : null;
-                          })()}
-                          <select
-                            value={playerHeroAssetId}
-                            onChange={(e) => {
-                              setPlayerHeroAssetId(e.target.value);
-                              setPlayerCustomFile(null);
-                            }}
-                            className="px-2.5 py-1.5 text-xs bg-[#161b24] border border-stone-700 rounded-lg text-stone-200"
-                          >
-                            {CURATED_3D_CATALOG.filter((c) => c.category === 'character').map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.title || c.name}
-                              </option>
-                            ))}
-                          </select>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const heroes = getEffectiveCatalog().filter(
-                                (item) => item.category === 'character'
-                              );
-                              const current = heroes.find((item) => item.id === playerHeroAssetId);
-                              const first = current || heroes[0];
-                              setCatalogMode('player-character');
-                              setCatalogFilter('character');
-                              setCatalogSearch('');
-                              if (first) {
-                                setPreviewCatalogId(first.id);
-                                setPreviewFinish(first.finish);
-                              }
-                              setShowCatalogModal(true);
-                            }}
-                            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/50 rounded-lg text-amber-200 font-semibold cursor-pointer"
-                          >
-                            <Search className="w-3.5 h-3.5" />
-                            <span>Abrir catálogo visual</span>
-                          </button>
-
                           <input
                             ref={playerFileInputRef}
                             type="file"
@@ -4595,14 +4922,76 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               }
                             }}
                           />
+                          <select
+                            value={
+                              playerCustomFile
+                                ? '__custom__'
+                                : playerCustomModular
+                                  ? '__modular_custom__'
+                                  : playerHeroAssetId
+                            }
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val !== '__custom__' && val !== '__modular_custom__') {
+                                setPlayerHeroAssetId(val);
+                                setPlayerCustomFile(null);
+                                setPlayerCustomModular(null);
+                                setPlayerCreateError(null);
+                              }
+                            }}
+                            className="px-2.5 py-1.5 text-xs bg-[#161b24] border border-emerald-500/50 rounded-lg text-emerald-100 font-medium"
+                            title="Escolha um boneco inicial ou clique em Personalizar Boneco ao lado!"
+                          >
+                            {playerCustomModular && (
+                              <option value="__modular_custom__">
+                                🎨 Meu Boneco Personalizado
+                              </option>
+                            )}
+                            {CURATED_3D_CATALOG.filter((item) => item.category === 'character').map((item) => (
+                              <option key={item.id} value={item.id}>
+                                ⚔️ {item.name}
+                              </option>
+                            ))}
+                            {playerCustomFile && (
+                              <option value="__custom__">
+                                Arquivo: {playerCustomFile.name.slice(0, 22)}
+                              </option>
+                            )}
+                          </select>
+
+                          <button
+                            type="button"
+                            onClick={() => setCustomCreateMode('player')}
+                            className="flex items-center gap-1 px-2.5 py-1.5 text-xs bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/60 rounded-lg text-emerald-200 font-semibold cursor-pointer"
+                            title="Escolher raça, pele, cabelo, barba, roupa inicial e se começa sem armas"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>Personalizar Boneco</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCatalogMode('player-character');
+                              setCatalogFilter('character');
+                              setPreviewCatalogId(playerHeroAssetId || CURATED_3D_CATALOG[0]?.id || '');
+                              setPreviewFinish('original');
+                              setShowCatalogModal(true);
+                            }}
+                            className="flex items-center gap-1 px-2.5 py-1.5 text-xs bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/50 rounded-lg text-amber-200 font-medium cursor-pointer"
+                          >
+                            <Swords className="w-3.5 h-3.5" />
+                            <span>Catálogo 3D</span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => playerFileInputRef.current?.click()}
-                            className="flex items-center gap-1 px-2.5 py-1.5 text-xs bg-[#181d27] hover:bg-[#222938] border border-stone-700 rounded-lg text-stone-200 cursor-pointer"
+                            className="flex items-center gap-1 px-2.5 py-1.5 text-xs bg-[#181d27] hover:bg-[#222938] border border-stone-700 rounded-lg text-stone-300 cursor-pointer"
                           >
                             <Upload className="w-3.5 h-3.5 text-amber-400" />
                             <span>
-                              {playerCustomFile ? playerCustomFile.name.slice(0, 16) : 'Ou .STL/.GLB'}
+                              {playerCustomFile ? playerCustomFile.name.slice(0, 18) : 'Enviar .GLB'}
                             </span>
                           </button>
                         </>
@@ -5266,12 +5655,12 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   onChange={(e) => setNewMapTemplate(e.target.value)}
                   className="w-full px-3 py-2 bg-[#161c28] border border-stone-700 rounded-xl text-stone-100 focus:outline-none focus:border-amber-400"
                 >
-                  <optgroup label="── Modelos Prontos ──">
-                    <option value="tavern">Taverna de Whiterun</option>
-                    <option value="crypt">Cripta Nórdica</option>
-                    <option value="arena">Pico dos Dragões</option>
-                    <option value="dungeon-gate">Portão da Masmorra</option>
-                    <option value="blank">Tabuleiro Limpo (Vazio)</option>
+                  <optgroup label="── Cenários Prontos 3D ──">
+                    {MAP_PRESET_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
                   </optgroup>
                   {savedScenarios.length > 0 && (
                     <optgroup label="── Seus Cenários Salvos na Biblioteca ──">
@@ -5305,7 +5694,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   const sceneId = `scene-${Date.now()}`;
                   let tiles = {};
                   let annotations = {};
-                  let presetName: MapPresetId = 'tavern';
+                  let presetName: MapPresetId = 'blank';
+                  let cols = 20;
+                  let rows = 20;
+                  let environment: import('../types/vtt').SceneEnvironment | undefined;
+                  let builtMinis: Record<string, MiniatureData> = {};
 
                   if (newMapTemplate.startsWith('saved:')) {
                     const savedId = newMapTemplate.replace('saved:', '');
@@ -5315,23 +5708,35 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       annotations = JSON.parse(JSON.stringify(sc.annotations || {}));
                     }
                   } else {
-                    presetName = (newMapTemplate || 'tavern') as MapPresetId;
+                    presetName = (newMapTemplate || 'blank') as MapPresetId;
                     const built = buildMapPreset(presetName);
                     tiles = built.tiles;
                     annotations = built.annotations;
+                    cols = built.cols;
+                    rows = built.rows;
+                    environment = built.environment;
+                    builtMinis = built.miniatures;
                   }
 
                   const newScene: RoomScene = {
                     id: sceneId,
                     name: title,
                     presetName,
-                    cols: 20,
-                    rows: 20,
+                    cols,
+                    rows,
+                    environment,
                     tiles,
                     annotations,
                   };
 
                   onCreateScene?.(newScene);
+                  Object.values(builtMinis).forEach((m) => {
+                    onCreateMini({
+                      ...m,
+                      id: `mini-${crypto.randomUUID().slice(0, 8)}`,
+                      sceneId,
+                    });
+                  });
                   setShowAddMapModal(false);
                   showToast(`Mapa "${title}" criado com sucesso!`);
                 }}
@@ -6420,7 +6825,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {showCatalogModal && typeof document !== 'undefined' && createPortal((() => {
         void catalogRevision;
-        const fullCatalog = getEffectiveCatalog();
+        const driveById: Record<string, GoogleDriveAssetItem> = {};
+        const fullCatalog = [...getEffectiveCatalog()];
         const effectiveCatalog =
           catalogMode === 'player-character'
             ? fullCatalog.filter((item) => item.category === 'character')
@@ -6478,6 +6884,19 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
+                  {catalogMode !== 'player-character' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCatalogModal(false);
+                        setCustomCreateMode('gm');
+                      }}
+                      className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-500 text-stone-950 rounded-lg cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>+ Criar Personagem Personalizado</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -6510,6 +6929,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       ? [{ id: 'character', label: `🧙 Heróis (${effectiveCatalog.length})` }]
                       : [
                           { id: 'all', label: `Todos (${effectiveCatalog.length})` },
+                          { id: 'item', label: '🎁 Itens & Loot' },
                           { id: 'scenery', label: '🏰 Cenário & Props' },
                           { id: 'character', label: '🧙 Heróis' },
                           { id: 'monster', label: '👹 Monstros' },
@@ -6619,24 +7039,68 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   {previewItem && (
                     <>
                       <div className="w-full flex flex-col items-center gap-2.5">
-                        <ModelPreview3D
-                          format={previewItem.format}
-                          assetId={`cat:${previewItem.id}`}
-                          remoteUrl={previewItem.url}
-                          footprint={previewItem.footprint}
-                          scaleMultiplier={previewItem.scaleMultiplier}
-                          fixZUp={previewItem.fixZUp}
-                          modelRotX={previewItem.modelRotX}
-                          modelRotY={previewItem.modelRotY}
-                          modelRotZ={previewItem.modelRotZ}
-                          showBase={!previewItem.isPropOnly && previewItem.showBase}
-                          baseStyle={previewItem.baseStyle}
-                          finish={previewFinish}
-                          color={previewItem.color}
-                          isPropOnly={previewItem.isPropOnly}
-                          label={previewItem.name}
-                          sizePx={230}
-                        />
+                        {previewItem.id.startsWith('gdrive:') ? (
+                          driveAssetCache[previewItem.id.slice(7)] ? (
+                            <ModelPreview3D
+                              format={driveAssetCache[previewItem.id.slice(7)].format}
+                              assetId={driveAssetCache[previewItem.id.slice(7)].assetId}
+                              footprint={previewItem.footprint}
+                              scaleMultiplier={previewItem.scaleMultiplier}
+                              fixZUp={false}
+                              showBase={true}
+                              baseStyle="rune"
+                              finish={previewFinish}
+                              color={previewItem.color}
+                              isPropOnly={false}
+                              label={previewItem.name}
+                              sizePx={230}
+                            />
+                          ) : (
+                            <div className="w-full h-[230px] rounded-xl border border-emerald-500/30 bg-emerald-950/20 flex flex-col items-center justify-center gap-2.5 p-4 text-center">
+                              <FolderDown className="w-8 h-8 text-emerald-400" />
+                              <div className="text-xs font-bold text-emerald-200">{previewItem.name}</div>
+                              <button
+                                type="button"
+                                disabled={Boolean(loadingDriveAssetId)}
+                                onClick={async () => {
+                                  const driveItem = driveById[previewItem.id];
+                                  if (!driveItem) return;
+                                  setLoadingDriveAssetId(driveItem.id);
+                                  try {
+                                    await downloadDriveAssetToStorage(driveItem);
+                                  } catch (err) {
+                                    showToast(err instanceof Error ? err.message : 'Erro ao carregar preview do Drive.');
+                                  } finally {
+                                    setLoadingDriveAssetId(null);
+                                  }
+                                }}
+                                className="px-3 py-1.5 text-[11px] font-semibold bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white rounded-lg cursor-pointer"
+                              >
+                                {loadingDriveAssetId === previewItem.id.slice(7) ? 'Carregando 3D...' : 'Visualizar em 3D'}
+                              </button>
+                            </div>
+                          )
+                        ) : (
+                          <ModelPreview3D
+                            format={previewItem.format}
+                            assetId={`cat:${previewItem.id}`}
+                            remoteUrl={previewItem.url}
+                            footprint={previewItem.footprint}
+                            scaleMultiplier={previewItem.scaleMultiplier}
+                            fixZUp={previewItem.fixZUp}
+                            modelRotX={previewItem.modelRotX}
+                            modelRotY={previewItem.modelRotY}
+                            modelRotZ={previewItem.modelRotZ}
+                            showBase={!previewItem.isPropOnly && previewItem.showBase}
+                            baseStyle={previewItem.baseStyle}
+                            finish={previewFinish}
+                            color={previewItem.color}
+                            isPropOnly={previewItem.isPropOnly}
+                            modularEquipment={previewItem.modularEquipment}
+                            label={previewItem.name}
+                            sizePx={230}
+                          />
+                        )}
                         <div className="w-full text-center space-y-1">
                           <p className="text-xs font-bold text-amber-200">{previewItem.title}</p>
                           <p className="text-[10px] font-mono-tabular text-stone-400">
@@ -6755,7 +7219,72 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       </div>
 
                       <div className="w-full flex flex-col gap-2 pt-2 border-t border-stone-800">
-                        {catalogMode === 'player-character' ? (
+                        {previewItem.id.startsWith('gdrive:') ? (
+                          catalogMode === 'player-character' ? (
+                            <button
+                              type="button"
+                              disabled={Boolean(loadingDriveAssetId)}
+                              onClick={async () => {
+                                const driveItem = driveById[previewItem.id];
+                                if (!driveItem) return;
+                                setLoadingDriveAssetId(driveItem.id);
+                                try {
+                                  const { assetId, name } = await downloadDriveAssetToStorage(driveItem);
+                                  const buf = await fetchAssetBuffer(assetId);
+                                  const file = new File([buf], name, { type: 'model/gltf-binary' });
+                                  setPlayerCustomFile(file);
+                                  setPlayerTokenMode('3d');
+                                  setShowCatalogModal(false);
+                                  showToast(`"${previewItem.name}" escolhido para seu personagem.`);
+                                } catch (err) {
+                                  showToast(err instanceof Error ? err.message : 'Erro ao baixar do Google Drive.');
+                                } finally {
+                                  setLoadingDriveAssetId(null);
+                                }
+                              }}
+                              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>{loadingDriveAssetId === previewItem.id.slice(7) ? 'Baixando do Drive...' : 'Escolher para meu personagem'}</span>
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={Boolean(loadingDriveAssetId)}
+                                onClick={() => {
+                                  const driveItem = driveById[previewItem.id];
+                                  if (driveItem) {
+                                    void spawnDriveCatalogAsset(
+                                      driveItem,
+                                      previewItem.name,
+                                      previewFinish,
+                                      previewItem.category === 'monster'
+                                    );
+                                  }
+                                }}
+                                className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-stone-950 rounded-lg cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>{loadingDriveAssetId === previewItem.id.slice(7) ? 'Baixando do Drive...' : 'Colocar na Mesa'}</span>
+                              </button>
+                              {selectedMini && (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(loadingDriveAssetId)}
+                                  onClick={() => {
+                                    const driveItem = driveById[previewItem.id];
+                                    if (driveItem) void applyDriveCatalogAssetToSelected(driveItem, previewItem.name, previewFinish);
+                                  }}
+                                  className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-stone-950 rounded-lg cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>Aplicar em "{selectedMini.name}"</span>
+                                </button>
+                              )}
+                            </>
+                          )
+                        ) : catalogMode === 'player-character' ? (
                           <button
                             type="button"
                             onClick={() => {
@@ -7340,6 +7869,113 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           onApplySheet={onApplyAiSheet}
           canUndo={canUndo}
           onUndo={onUndo}
+        />
+      )}
+
+      {inventoryMiniId && roomState?.miniatures[inventoryMiniId] && (
+        <InventoryModal
+          mini={roomState.miniatures[inventoryMiniId]}
+          onUpdateMini={onUpdateMini}
+          onDropItem={onDropItem}
+          onOpenCustomizer={() => setModularCustomizerMiniId(inventoryMiniId)}
+          onNotice={(msg) => showToast(msg)}
+          onClose={() => setInventoryMiniId(null)}
+        />
+      )}
+
+      {customCreateMode && (
+        <ModularCustomizerModal
+          mini={{
+            id: '__new_custom__',
+            name:
+              customCreateMode === 'player'
+                ? playerCharName.trim() || userName || 'Novo Herói'
+                : 'Personagem Personalizado',
+            format: 'glb',
+            remoteUrl: getRaceUrl(playerCustomModular?.race || 'human_male'),
+            x: 7,
+            z: 7,
+            rotationY: 0,
+            footprint: 1,
+            scaleMultiplier: 1,
+            fixZUp: false,
+            showBase: true,
+            baseStyle: 'rune',
+            color: customCreateMode === 'player' ? playerHeroColor || '#10b981' : '#10b981',
+            finish: 'original',
+            hp: 35,
+            maxHp: 35,
+            ownerName: customCreateMode === 'player' ? userName : '',
+            isPropOnly: false,
+            modularEquipment:
+              customCreateMode === 'player' && playerCustomModular
+                ? playerCustomModular
+                : getDefaultModularConfig('human_male'),
+          }}
+          defaultTab="body"
+          titleOverride={
+            customCreateMode === 'player'
+              ? 'Criar Seu Personagem Personalizado'
+              : 'Criar Novo Personagem Personalizado na Mesa'
+          }
+          confirmLabel={
+            customCreateMode === 'player' ? 'Usar Esta Aparência' : 'Colocar Personagem na Mesa'
+          }
+          onApply={(patch) => {
+            if (customCreateMode === 'player') {
+              setPlayerCustomModular(patch.modularEquipment || getDefaultModularConfig('human_male'));
+              setPlayerCustomFile(null);
+              setPlayerCreateError(null);
+              showToast('Aparência personalizada pronta! Clique em "Colocar na Mesa & Abrir Ficha".');
+            } else {
+              const existingCount = Object.values(roomState?.miniatures || {}).length;
+              const newMini: MiniatureData = {
+                id: `mini-${crypto.randomUUID().slice(0, 8)}`,
+                name: 'Aventureiro',
+                format: 'glb',
+                remoteUrl: patch.remoteUrl || getRaceUrl('human_male'),
+                assetName: patch.assetName || 'Personagem Personalizado',
+                x: Math.max(1, Math.min(14, 5 + (existingCount % 6))),
+                z: Math.max(1, Math.min(14, 6 + Math.floor(existingCount / 6))),
+                rotationY: 0,
+                footprint: 1,
+                scaleMultiplier: 1,
+                fixZUp: false,
+                showBase: true,
+                baseStyle: 'rune',
+                color: '#10b981',
+                finish: 'original',
+                hp: 35,
+                maxHp: 35,
+                ownerName: '',
+                isPropOnly: false,
+                collision: true,
+                collisionWidth: 1,
+                collisionDepth: 1,
+                autoRig: false,
+                modularEquipment: patch.modularEquipment || getDefaultModularConfig('human_male'),
+                inventory: [],
+                gold: 0,
+                sheet: cloneSheet(HERO_SHEET_TEMPLATES[0].sheet),
+              };
+              onCreateMini(newMini);
+              onSelectMini(newMini.id);
+              onSetToolMode('interact');
+              showToast('Personagem personalizado colocado na mesa! Ele pode pegar armas e poções no chão com Enter.');
+            }
+          }}
+          onClose={() => setCustomCreateMode(null)}
+        />
+      )}
+
+      {modularCustomizerMiniId && roomState?.miniatures[modularCustomizerMiniId] && (
+        <ModularCustomizerModal
+          mini={roomState.miniatures[modularCustomizerMiniId]}
+          onApply={(patch) => {
+            onUpdateMini(modularCustomizerMiniId, patch);
+            showToast('Armadura e armas atualizadas na mesa 3D!');
+          }}
+          onClose={() => setModularCustomizerMiniId(null)}
         />
       )}
 

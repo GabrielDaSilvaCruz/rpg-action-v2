@@ -94,8 +94,8 @@ rpg-action-v2/
             ├── sheetTemplates.ts    # Templates D&D 5e e parser de fórmulas de dados (ex: 3d10+2)
             ├── collision.ts         # Regras de colisão por tile invisível
             ├── distanceRules.ts     # Cálculo de distância na grade
-            ├── mapPresets.ts        # Mapas pré-prontos
-            ├── assetCatalog.ts      # Catálogo 3D embutido (KayKit / Skyrim / props)
+            ├── mapPresets.ts        # Estado inicial vazio do mapa
+            ├── assetCatalog.ts      # Contrato vazio para o futuro catálogo de cenários
             ├── scenarioStorage.ts   # Salvar/sobrescrever/exportar cenários localmente
             └── actorStorage.ts      # Biblioteca pessoal de personagens e monstros
 ```
@@ -132,6 +132,7 @@ O Mestre pode trocar a atmosfera 3D de cada cenário em tempo real na aba **Mapa
 
 ### 5.5 Importação 3D & Otimização de Memória
 - **Upload em chunks (`POST /api/assets/chunk`)**: arquivos grandes (`.GLB`, `.OBJ`, `.STL`) são enviados em blocos de 3 MB, contornando limites de proxy como Cloudflare (100 MB/requisição).
+- **Catálogo do Google Drive**: uma pasta pública pode ser percorrida recursivamente; a interface lista os modelos e só copia para o storage o personagem escolhido. Links individuais `/file/d/.../view` também são convertidos automaticamente em download.
 - **Detecção automática de formato** pelos bytes iniciais e suporte a **Draco** + **Meshopt** + ajuste de rotação em X/Y/Z na importação.
 - **Otimização de RAM/VRAM (`modelNormalizer.ts`)**:
   - Deduplicação total de downloads e parses simultâneos (`inFlightModelLoads` / `inFlightModelParses`): múltiplas cópias do mesmo `.GLB` baixam e fazem parse apenas **1 vez**.
@@ -178,6 +179,7 @@ O Mestre pode trocar a atmosfera 3D de cada cenário em tempo real na aba **Mapa
 | `POST` | `/api/assets` | Upload direto de modelo 3D ou imagem |
 | `POST` | `/api/assets/chunk` | Upload fatiado em chunks (3 MB) para arquivos grandes |
 | `POST` | `/api/assets/from-url` | Baixa e salva modelo 3D a partir de URL remota |
+| `POST` | `/api/assets/drive-folder` | Lista modelos de uma pasta pública do Google Drive e suas subpastas |
 | `GET` | `/api/assets/:key` | Serve arquivo 3D/imagem salvo |
 | `GET` | `/api/assets/proxy?url=...` | Proxy seguro para assets externos |
 | `GET` | `/api/ai/settings` | Lista provedores de IA configurados do usuário |
