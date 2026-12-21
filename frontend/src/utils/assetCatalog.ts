@@ -295,8 +295,8 @@ const MONSTER_ITEMS: CuratedAssetItem[] = [
 
 const TAVERN_ITEMS: CuratedAssetItem[] = [
   makePropItem('q-tavern-table', 'Mesa Grande de Taverna', 'tavern', 'props/table_large.glb', { footprint: 2, collisionWidth: 2, collisionDepth: 1, description: 'Mesa rústica de madeira para taverna ou salão.' }),
-  makePropItem('q-tavern-chair', 'Cadeira de Madeira', 'tavern', 'props/chair.glb', { footprint: 1, scaleMultiplier: 0.72 }),
-  makePropItem('q-tavern-bench', 'Banco de Taverna', 'tavern', 'props/bench.glb', { footprint: 1, scaleMultiplier: 0.9 }),
+  makePropItem('q-tavern-chair', 'Cadeira de Madeira', 'tavern', 'props/chair.glb', { footprint: 1, scaleMultiplier: 0.72, collision: false }),
+  makePropItem('q-tavern-bench', 'Banco de Taverna', 'tavern', 'props/bench.glb', { footprint: 1, scaleMultiplier: 0.9, collision: false }),
   makePropItem('q-tavern-stool', 'Banqueta', 'tavern', 'props/stool.glb', { footprint: 0.5, scaleMultiplier: 0.9, collision: false }),
   makePropItem('q-tavern-barrel', 'Barril de Madeira', 'tavern', 'props/barrel.glb', { footprint: 1, scaleMultiplier: 0.78 }),
   makePropItem('q-tavern-barrel-apples', 'Barril de Maçãs', 'tavern', 'props/barrel_apples.glb', { footprint: 1, scaleMultiplier: 0.8 }),
@@ -307,8 +307,30 @@ const TAVERN_ITEMS: CuratedAssetItem[] = [
   makePropItem('q-tavern-candlestick', 'Candelabro Triplo', 'tavern', 'props/candlestick.glb', { footprint: 0.5, scaleMultiplier: 0.85, collision: false }),
   makePropItem('q-tavern-chandelier', 'Lustre Medieval', 'tavern', 'props/chandelier.glb', { footprint: 1, collision: false }),
   makePropItem('q-tavern-lantern', 'Lanterna de Parede', 'tavern', 'props/lantern_wall.glb', { footprint: 0.5, collision: false }),
-  makePropItem('q-tavern-mug', 'Caneca de Taverna', 'tavern', 'props/mug.glb', { footprint: 0.5, scaleMultiplier: 0.55, collision: false }),
-  makePropItem('q-tavern-chalice', 'Cálice Dourado', 'tavern', 'props/chalice.glb', { footprint: 0.5, scaleMultiplier: 0.55, collision: false }),
+  makePropItem('q-tavern-mug', 'Caneca de Hidromel', 'tavern', 'props/mug.glb', {
+    footprint: 0.5,
+    scaleMultiplier: 0.6,
+    collision: false,
+    color: '#d97706',
+    pickupItem: {
+      kind: 'potion_hp',
+      healHp: 12,
+      modelUrl: `${QUATERNIUS_BASE_PATH}/props/mug.glb`,
+      description: 'Hidromel gelado da taverna. Recupera +12 PV ao beber!',
+    },
+  }),
+  makePropItem('q-tavern-chalice', 'Cálice de Vinho Élfico', 'tavern', 'props/chalice.glb', {
+    footprint: 0.5,
+    scaleMultiplier: 0.6,
+    collision: false,
+    color: '#a855f7',
+    pickupItem: {
+      kind: 'potion_mp',
+      healHp: 18,
+      modelUrl: `${QUATERNIUS_BASE_PATH}/props/chalice.glb`,
+      description: 'Vinho nobre envelhecido. Recupera +18 PV e renova o vigor!',
+    },
+  }),
   makePropItem('q-tavern-potion-red', 'Poção de Vida', 'tavern', 'props/potion_red.glb', {
     footprint: 0.5,
     scaleMultiplier: 0.55,
@@ -385,7 +407,28 @@ const HOME_ITEMS: CuratedAssetItem[] = [
   makePropItem('q-home-anvil', 'Bigorna de Ferreiro', 'home', 'props/anvil.glb', { footprint: 1, scaleMultiplier: 0.8 }),
   makePropItem('q-home-cauldron', 'Caldeirão', 'home', 'props/cauldron.glb', { footprint: 1, scaleMultiplier: 0.8 }),
   makePropItem('q-home-weapon-stand', 'Suporte de Armas', 'home', 'props/weapon_stand.glb', { footprint: 1, scaleMultiplier: 0.95 }),
-  makePropItem('q-home-dummy', 'Boneco de Treino', 'home', 'props/training_dummy.glb', { footprint: 1, scaleMultiplier: 1.05 }),
+  {
+    id: 'q-home-dummy',
+    name: 'Boneco de Treino',
+    title: 'Boneco de Treino (Combate)',
+    category: 'monster',
+    description: 'Boneco de treino alvo de combate (500 PV, CA 10) para treinar ataques, habilidades e postura.',
+    format: 'glb',
+    url: `${QUATERNIUS_BASE_PATH}/props/training_dummy.glb`,
+    footprint: 1,
+    scaleMultiplier: 1.05,
+    fixZUp: false,
+    showBase: false,
+    baseStyle: 'cobble',
+    color: '#d97706',
+    finish: 'original',
+    isPropOnly: false,
+    collision: true,
+    collisionWidth: 1,
+    collisionDepth: 1,
+    nativeNormalized: true,
+    sourceLabel: 'Quaternius CC0',
+  },
 ];
 
 const DUNGEON_ITEMS: CuratedAssetItem[] = [
@@ -446,6 +489,9 @@ const LOOT_ITEMS: CuratedAssetItem[] = [
   makePickupItem('q-item-bow-wooden', 'Arco de Madeira (Item)', 'weapons/bow_wooden.glb', { kind: 'weapon', weaponId: 'bow_wooden', description: 'Arco clássico de caçador.' }, { color: '#a16207', scaleMultiplier: 1.05 }),
   makePickupItem('q-item-bow-recurve', 'Arco Recurvo (Item)', 'weapons/bow_recurve.glb', { kind: 'weapon', weaponId: 'bow_recurve', description: 'Arco recurvo de precisão.' }, { color: '#15803d', scaleMultiplier: 1.05 }),
   makePickupItem('q-item-bow-golden', 'Arco Dourado (Item)', 'weapons/bow_golden.glb', { kind: 'weapon', weaponId: 'bow_golden', description: 'Arco élfico dourado.' }, { color: '#eab308', scaleMultiplier: 1.05 }),
+  makePickupItem('q-item-beer-mug', 'Caneca de Cerveja', 'props/mug.glb', { kind: 'potion_hp', healHp: 12, description: 'Cerveja artesanal gelada da taverna — recupera +12 PV ao beber!' }, { color: '#f59e0b', scaleMultiplier: 0.65, modelRotX: 0 }),
+  makePickupItem('q-item-ale-mug', 'Caneca de Hidromel', 'props/mug.glb', { kind: 'potion_hp', healHp: 14, description: 'Hidromel dourado da taverna — recupera +14 PV ao beber!' }, { color: '#d97706', scaleMultiplier: 0.65, modelRotX: 0 }),
+  makePickupItem('q-item-wine-chalice', 'Cálice de Vinho Élfico', 'props/chalice.glb', { kind: 'potion_mp', healHp: 18, description: 'Vinho nobre da taverna — recupera +18 PV e anima o grupo!' }, { color: '#a855f7', scaleMultiplier: 0.65, modelRotX: 0 }),
   makePickupItem('q-item-torch', 'Tocha (Item)', 'weapons/torch.glb', { kind: 'weapon', weaponId: 'torch', description: 'Tocha portátil para explorar masmorras.' }, { color: '#f97316', scaleMultiplier: 0.85 }),
   // Escudos pegáveis no chão
   makePickupItem('q-item-shield-heater', 'Escudo Heráldico (Item)', 'weapons/shield_heater.glb', { kind: 'shield', weaponId: 'shield_heater', description: 'Escudo real — equipa na mão esquerda.' }, { color: '#3b82f6', scaleMultiplier: 0.9 }),

@@ -10,9 +10,20 @@ interface InteractPromptProps {
   action: string;
   /** Clique na tecla faz a mesma ação do Enter (opcional). */
   onActivate?: () => void;
+  /** Ação secundária opcional (ex.: [G] Beber enquanto sentado). */
+  secondaryKey?: string;
+  secondaryAction?: string;
+  onSecondaryActivate?: () => void;
 }
 
-export function InteractPrompt({ target, action, onActivate }: InteractPromptProps) {
+export function InteractPrompt({
+  target,
+  action,
+  onActivate,
+  secondaryKey,
+  secondaryAction,
+  onSecondaryActivate,
+}: InteractPromptProps) {
   return (
     <div
       className="pointer-events-none fixed left-1/2 top-[58%] z-[60] -translate-x-1/2 select-none text-center"
@@ -23,16 +34,31 @@ export function InteractPrompt({ target, action, onActivate }: InteractPromptPro
           {target}
         </div>
       )}
-      <div className="flex items-center justify-center gap-2 text-sm text-stone-200">
-        <button
-          type="button"
-          onClick={onActivate}
-          tabIndex={-1}
-          className={`${onActivate ? 'pointer-events-auto cursor-pointer' : ''} rounded border border-stone-300/80 bg-black/40 px-1.5 py-0.5 font-mono text-[11px] font-bold uppercase text-stone-100 shadow`}
-        >
-          Enter
-        </button>
-        <span className="font-medium uppercase tracking-[0.18em]">{action}</span>
+      <div className="flex flex-wrap items-center justify-center gap-4 text-sm text-stone-200">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onActivate}
+            tabIndex={-1}
+            className={`${onActivate ? 'pointer-events-auto cursor-pointer' : ''} rounded border border-stone-300/80 bg-black/40 px-1.5 py-0.5 font-mono text-[11px] font-bold uppercase text-stone-100 shadow`}
+          >
+            Enter
+          </button>
+          <span className="font-medium uppercase tracking-[0.18em]">{action}</span>
+        </div>
+        {secondaryKey && secondaryAction && (
+          <div className="flex items-center gap-2 text-amber-200">
+            <button
+              type="button"
+              onClick={onSecondaryActivate}
+              tabIndex={-1}
+              className={`${onSecondaryActivate ? 'pointer-events-auto cursor-pointer' : ''} rounded border border-amber-300/80 bg-black/50 px-1.5 py-0.5 font-mono text-[11px] font-bold uppercase text-amber-200 shadow`}
+            >
+              {secondaryKey}
+            </button>
+            <span className="font-medium uppercase tracking-[0.18em]">{secondaryAction}</span>
+          </div>
+        )}
       </div>
     </div>
   );

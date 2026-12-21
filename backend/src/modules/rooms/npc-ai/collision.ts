@@ -68,7 +68,7 @@ export function canMiniOccupy(state: RoomState, mini: MiniatureData, x: number, 
     for (let cellZ = bounds.minZ; cellZ <= bounds.maxZ; cellZ += 1) {
       if (cellX < 0 || cellZ < 0 || cellX >= cols || cellZ >= rows) return false;
       const tile = state.tiles[`${cellX},${cellZ}`];
-      if (tile?.collision === true) return false;
+      if (tile?.collision === true && (tile as { terrain?: string }).terrain !== 'water') return false;
       for (const obstacle of Object.values(state.miniatures)) {
         if (
           obstacle.id !== mini.id &&

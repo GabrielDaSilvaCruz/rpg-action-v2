@@ -57,7 +57,12 @@ export function miniCoversCell(mini: MiniatureData, x: number, z: number): boole
 }
 
 // Todos os personagens, monstros e objetos possuem colisão por padrão,
-// exceto passagens/armadilhas ou itens com colisão explicitamente desativada (collision === false).
+// exceto passagens/armadilhas, cadeiras/bancos (para sentar/levantar sem travar) ou collision === false.
 export function hasMiniCollision(mini: MiniatureData): boolean {
-  return mini.collision !== false;
+  if (mini.collision === false) return false;
+  if (mini.isPropOnly) {
+    const id = `${mini.assetId || ''} ${mini.remoteUrl || ''} ${mini.name || ''}`.toLowerCase();
+    if (/(chair|bench|stool|cadeira|banco|banqueta)/.test(id)) return false;
+  }
+  return true;
 }

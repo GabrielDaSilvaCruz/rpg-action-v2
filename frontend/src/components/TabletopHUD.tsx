@@ -53,6 +53,7 @@ import {
   Sparkles,
   Square,
   Swords,
+  Target,
   Gamepad2,
   Bone,
   Trash2,
@@ -228,6 +229,7 @@ interface TabletopHUDProps {
     positionSec?: number;
   }) => void;
   onStartCombat: () => void;
+  onStartTrainingCombat?: () => void;
   onRollInitiative: (miniId: string) => void;
   onRollMonstersInitiative?: () => void;
   onRollAllInitiative: () => void;
@@ -524,6 +526,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   onOpenSheet,
   onControlMusic,
   onStartCombat,
+  onStartTrainingCombat,
   onRollInitiative,
   onRollMonstersInitiative,
   onRollAllInitiative,
@@ -562,6 +565,14 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   onGatherAllToScene,
 }) => {
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  const inActiveCombatTurns = Boolean(
+    roomState?.combat?.active && roomState?.combat?.phase === 'turns'
+  );
+  useEffect(() => {
+    if (inActiveCombatTurns) {
+      setDockCollapsed(true);
+    }
+  }, [inActiveCombatTurns]);
   const [showAddMapModal, setShowAddMapModal] = useState(false);
   const [showMapSelectorModal, setShowMapSelectorModal] = useState(false);
   const [showEnvironmentModal, setShowEnvironmentModal] = useState(false);
@@ -2241,13 +2252,13 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               ?
             </button>
 
-            {/* Iniciar combate (mestre ou jogador) */}
+            {/* Iniciar combate (mestre ou jogador) — Treino é exclusivo ao apertar Enter no Boneco de Treino */}
             {!roomState?.combat?.active && (
               <button
                 type="button"
                 onClick={onStartCombat}
                 title="Iniciar combate por turnos com os personagens deste cenário (rola a iniciativa)"
-                className="flex items-center gap-1 px-2 py-0.5 text-xs font-semibold bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 text-stone-950 rounded-md shadow border border-amber-400/50 transition-all cursor-pointer whitespace-nowrap animate-pulse ml-0.5"
+                className="flex items-center gap-1 px-2 py-0.5 text-xs font-semibold bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 text-stone-950 rounded-md shadow border border-amber-400/50 transition-all cursor-pointer whitespace-nowrap ml-0.5"
               >
                 <Swords className="w-3 h-3" />
                 <span className="hidden md:inline">Combate</span>
@@ -2335,10 +2346,15 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           <div className="flex items-center p-0.5 bg-[#12161e]/95 border border-stone-700/60 rounded-xl shadow-sm text-xs">
             <button
               type="button"
+              disabled={toolMode === 'game' && Boolean(roomState?.combat?.active)}
               onClick={() => onSetToolMode('interact')}
               aria-pressed={toolMode !== 'game'}
-              title="Modo Tabuleiro: seleção e movimentação tática"
-              className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+              title={
+                toolMode === 'game' && roomState?.combat?.active
+                  ? 'Modo Game mantido fixo durante a batalha'
+                  : 'Modo Tabuleiro: seleção e movimentação tática'
+              }
+              className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                 toolMode !== 'game'
                   ? 'bg-amber-500/25 text-amber-300 font-semibold'
                   : 'text-stone-300 hover:text-white hover:bg-[#1f2633]'
@@ -2632,6 +2648,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       </div>
 
       {/* Painel transparente de atalhos na lateral esquerda (não bloqueia cliques no mapa) */}
+      {!inActiveCombatTurns && (
       <div className="fixed left-3 top-28 z-20 hidden sm:flex flex-col items-start pointer-events-none select-none">
         {shortcutsCollapsed ? (
           <button
@@ -2742,6 +2759,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Modal / Painel Flutuante do Histórico de Rolagens */}
       {showDiceLog && (
@@ -3942,6 +3960,26 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               >
                                 Dançar
                               </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateMini(selectedMini.id, {
+                                    weaponsDrawn: false,
+                                    heldDrink: selectedMini.heldDrink || {
+                                      kind: 'beer',
+                                      name: 'Caneca de Cerveja',
+                                      modelUrl: '/models/quaternius/props/mug.glb',
+                                      healHp: 12,
+                                      sipsLeft: 3,
+                                    },
+                                    actionAnim: { kind: 'consume', seq: Date.now() },
+                                  })
+                                }
+                                title="Segurar caneca pessoal na mão e beber (funciona em pé ou sentado!)"
+                                className="px-2 py-0.5 text-[11px] rounded-md text-amber-200 hover:bg-stone-800 cursor-pointer"
+                              >
+                                🍺 Beber
+                              </button>
                             </div>
                           )}
 
@@ -4900,6 +4938,26 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               className="px-2 py-0.5 text-[11px] rounded-md text-stone-300 hover:bg-stone-800 cursor-pointer"
                             >
                               Dançar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateMini(selectedMini.id, {
+                                  weaponsDrawn: false,
+                                  heldDrink: selectedMini.heldDrink || {
+                                    kind: 'beer',
+                                    name: 'Caneca de Cerveja',
+                                    modelUrl: '/models/quaternius/props/mug.glb',
+                                    healHp: 12,
+                                    sipsLeft: 3,
+                                  },
+                                  actionAnim: { kind: 'consume', seq: Date.now() },
+                                })
+                              }
+                              title="Segurar caneca pessoal na mão e beber (funciona em pé ou sentado!)"
+                              className="px-2 py-0.5 text-[11px] rounded-md text-amber-200 hover:bg-stone-800 cursor-pointer"
+                            >
+                              🍺 Beber
                             </button>
                           </div>
                         )}

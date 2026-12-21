@@ -3,7 +3,10 @@ import { clone as cloneSkinnedObject } from 'three/addons/utils/SkeletonUtils.js
 import type { ModularEquipmentConfig, QuaterniusRaceId } from '../types/vtt';
 
 export const QUATERNIUS_BASE_PATH = '/models/quaternius';
-export const QUATERNIUS_ANIM_URL = `${QUATERNIUS_BASE_PATH}/animations/ual_rpg.glb`;
+export const QUATERNIUS_ANIM_URLS = [
+  `${QUATERNIUS_BASE_PATH}/animations/ual1_standard.glb`,
+  `${QUATERNIUS_BASE_PATH}/animations/ual2_standard.glb`,
+] as const;
 
 export interface QuaterniusRaceOption {
   id: QuaterniusRaceId;
@@ -411,10 +414,12 @@ async function loadUalBundle(
   if (!cachedUalBundlePromise) {
     cachedUalBundlePromise = (async () => {
       try {
-        const scene = await loadAssetFn(QUATERNIUS_ANIM_URL);
-        const clips = (scene.userData?.animations as THREE.AnimationClip[] | undefined) || [];
+        const scenes = await Promise.all(QUATERNIUS_ANIM_URLS.map((url) => loadAssetFn(url)));
+        const clips = scenes.flatMap(
+          (scene) => (scene.userData?.animations as THREE.AnimationClip[] | undefined) || []
+        );
         let pelvisRestLen = 0.918;
-        scene.traverse((obj) => {
+        scenes[0]?.traverse((obj) => {
           if ((obj as THREE.Bone).isBone && obj.name === 'pelvis') {
             const len = obj.position.length();
             if (len > 0.2) pelvisRestLen = len;
@@ -476,17 +481,22 @@ function buildRetargetedClips(
     { src: hasTorch ? 'Idle_Torch_Loop' : 'Idle_Loop', outName: 'Idle' },
     { src: 'Walk_Loop', outName: 'Walk' },
     { src: 'Jog_Fwd_Loop', outName: 'Running' },
+    { src: 'Sprint_Loop', outName: 'Sprint' },
     { src: 'Idle_Talking_Loop', outName: 'Talk' },
     { src: hasShieldLeft ? 'Idle_Shield_Loop' : hasMeleeRight ? 'Sword_Idle' : 'Idle_FoldArms_Loop', outName: 'Alert_Combat_Idle' },
+    { src: 'Sword_Block', outName: 'Block_Guard' },
     { src: 'Sitting_Idle_Loop', outName: 'Sit_Idle' },
+    { src: 'Sitting_Talking_Loop', outName: 'Sit_Talk' },
     { src: 'Sitting_Enter', outName: 'Sit_Enter' },
     { src: 'Sitting_Exit', outName: 'Sit_Exit' },
+    { src: 'IdleToLay', outName: 'Lay_Down' },
     { src: 'LayToIdle', outName: 'Lay_To_Idle' },
     { src: 'Crouch_Idle_Loop', outName: 'Crouch_Idle' },
     { src: 'Crouch_Fwd_Loop', outName: 'Crouch_Walk' },
     { src: 'PickUp_Table', outName: 'Pickup_Item' },
     { src: 'Interact', outName: 'Interact_Action' },
     { src: 'Consume', outName: 'Consume_Potion' },
+    { src: 'Consume', outName: 'Consume_Seated' },
     { src: 'Roll', outName: 'Roll_Action' },
     { src: 'Dance_Loop', outName: 'Dance_Emote' },
     { src: 'Hit_Chest', outName: 'Hit_React' },
@@ -495,9 +505,9 @@ function buildRetargetedClips(
 
   if (hasMeleeRight) {
     wantedEntries.push(
-      { src: 'Sword_Attack', outName: 'Attack_Sword_1' },
-      { src: 'Sword_Regular_A', outName: 'Attack_Sword_2' },
-      { src: 'Sword_Regular_B', outName: 'Attack_Sword_3' },
+      { src: 'Sword_Regular_A', outName: 'Attack_Sword_1' },
+      { src: 'Sword_Regular_B', outName: 'Attack_Sword_2' },
+      { src: 'Sword_Regular_C', outName: 'Attack_Sword_3' },
       { src: 'Sword_Heavy_Combo', outName: 'Attack_Sword_Heavy' }
     );
   } else {
@@ -510,9 +520,12 @@ function buildRetargetedClips(
 
   const result: THREE.AnimationClip[] = [];
 
+  const upperBodyBoneRe = /^(spine|neck|head|clavicle|upperarm|lowerarm|hand|thumb|index|middle|ring|pinky)/i;
+
   for (const entry of wantedEntries) {
     const srcClip = clipByName.get(entry.src);
     if (!srcClip) continue;
+    const isUpperOnly = entry.outName === 'Consume_Seated';
     const newTracks: THREE.KeyframeTrack[] = [];
 
     for (const track of srcClip.tracks) {
@@ -522,10 +535,11 @@ function buildRetargetedClips(
       const prop = track.name.slice(dotIdx + 1);
 
       if (!validBoneNames.has(boneName)) continue;
+      if (isUpperOnly && !upperBodyBoneRe.test(boneName)) continue;
 
       if (prop === 'quaternion') {
         newTracks.push(track.clone());
-      } else if (prop === 'position' && boneName === 'pelvis') {
+      } else if (!isUpperOnly && prop === 'position' && boneName === 'pelvis') {
         const cloned = track.clone();
         const vals = cloned.values;
         for (let i = 0; i < vals.length; i += 3) {
@@ -540,7 +554,15 @@ function buildRetargetedClips(
     }
 
     if (newTracks.length > 0) {
-      result.push(new THREE.AnimationClip(entry.outName, srcClip.duration, newTracks));
+      const clip = new THREE.AnimationClip(entry.outName, srcClip.duration, newTracks);
+      if (isUpperOnly) {
+        const seatedPose = result.find((candidate) => candidate.name === 'Sit_Idle');
+        if (seatedPose) {
+          THREE.AnimationUtils.makeClipAdditive(clip, 0, seatedPose);
+          clip.blendMode = THREE.AdditiveAnimationBlendMode;
+        }
+      }
+      result.push(clip);
     }
   }
 
@@ -611,6 +633,7 @@ function applyMaterialVariant(
 export interface WeaponHolsterControl {
   setDrawn: (drawn: boolean) => void;
   isDrawn: () => boolean;
+  setHeldDrink?: (url: string | null) => void;
 }
 
 interface WeaponAttachmentSlot {
@@ -657,34 +680,36 @@ function createWeaponSlot(
   // hand_l: +Y = dedos, +Z = frente/polegar, -X = dorso da mao (fora do corpo)
   // spine_03: +X = esquerda do corpo, +Y = cima, +Z = frente (peito), -Z = costas!
   if (option.kind === 'shield') {
-    model.scale.multiplyScalar(0.82);
+    model.scale.multiplyScalar(0.74);
     if (hand === 'left') {
-      handPos = new THREE.Vector3(-0.085, 0.02, 0.0);
-      handRot = new THREE.Euler(0, -Math.PI / 2, Math.PI);
+      // Acoplado no antebraco esquerdo (lowerarm_l): face frontal (+Z) para fora/frente (-X do osso),
+      // topo do escudo (+Y) apontando para cima (+Z do osso em Idle_Shield_Loop), alcas coladas ao braco!
+      handPos = new THREE.Vector3(-0.08, 0.19, 0.0);
+      handRot = new THREE.Euler(Math.PI / 2, -Math.PI / 2, 0);
     } else {
-      handPos = new THREE.Vector3(0.085, 0.02, 0.0);
-      handRot = new THREE.Euler(0, Math.PI / 2, Math.PI);
+      handPos = new THREE.Vector3(0.08, 0.19, 0.0);
+      handRot = new THREE.Euler(Math.PI / 2, Math.PI / 2, 0);
     }
-    // Nas costas: face frontal (+Z do escudo) voltada para tras (-Z do spine_03), sobrepondo a espada
-    backPos = new THREE.Vector3(0.0, 0.02, -0.23);
-    backRot = new THREE.Euler(-0.16, Math.PI, 0);
+    // Nas costas: plano paralelo 13cm atrás da espada (z = -0.275 vs espada -0.145) -> ZERO clipping da lâmina no escudo!
+    backPos = new THREE.Vector3(0.0, 0.04, -0.275);
+    backRot = new THREE.Euler(0.0, Math.PI, 0);
   } else if (option.kind === 'bow') {
     handPos = new THREE.Vector3(0, 0.085, 0.015);
     handRot = hand === 'left' ? new THREE.Euler(Math.PI / 2, 0, Math.PI) : new THREE.Euler(Math.PI / 2, 0, 0);
     // Arco atravessado na diagonal nas costas
-    backPos = new THREE.Vector3(0.02, 0.04, -0.18);
+    backPos = new THREE.Vector3(0.02, 0.04, -0.17);
     backRot = new THREE.Euler(0, Math.PI / 2, -0.45);
   } else {
     handPos = new THREE.Vector3(0, 0.085, 0.015);
     handRot = new THREE.Euler(Math.PI / 2, 0, 0);
     if (hand === 'right') {
-      // Cabo acima do ombro direito (-X, +Y), lamina descendo na diagonal para baixo-esquerda
-      backPos = new THREE.Vector3(-0.18, 0.21, -0.17);
-      backRot = new THREE.Euler(0.12, 0, Math.PI + 0.56);
+      // Cabo acima do ombro direito (-X, +Y), lâmina reta paralela às costas (z = -0.145, sem inclinar em X p/ nunca furar o escudo!)
+      backPos = new THREE.Vector3(-0.15, 0.21, -0.145);
+      backRot = new THREE.Euler(0.0, 0, Math.PI + 0.52);
     } else {
-      // Arma secundaria: cabo acima do ombro esquerdo (+X, +Y), lamina descendo na diagonal oposta
-      backPos = new THREE.Vector3(0.18, 0.21, -0.17);
-      backRot = new THREE.Euler(0.12, 0, Math.PI - 0.56);
+      // Arma secundária: cabo acima do ombro esquerdo (+X, +Y), lâmina paralela às costas
+      backPos = new THREE.Vector3(0.15, 0.21, -0.145);
+      backRot = new THREE.Euler(0.0, 0, Math.PI - 0.52);
     }
   }
 
@@ -887,7 +912,10 @@ export async function assembleQuaterniusCharacter(
   // Arma da mao direita (vai para hand_r em combate ou spine_03 nas costas fora de combate)
   if (config.rightHandWeapon && config.rightHandWeapon !== 'none') {
     const wOpt = QUATERNIUS_WEAPONS.find((w) => w.id === config.rightHandWeapon);
-    const handR = targetBoneByName.get('hand_r');
+    const handR =
+      wOpt?.kind === 'shield'
+        ? targetBoneByName.get('lowerarm_r') || targetBoneByName.get('hand_r')
+        : targetBoneByName.get('hand_r');
     if (wOpt && handR) {
       tasks.push(
         loadAssetFn(wOpt.url)
@@ -901,10 +929,13 @@ export async function assembleQuaterniusCharacter(
     }
   }
 
-  // Escudo ou arma secundaria na mao esquerda (hand_l em combate / costas fora de combate)
+  // Escudo (no antebraco lowerarm_l) ou arma secundaria (hand_l) em combate / costas fora de combate
   if (config.leftHandWeapon && config.leftHandWeapon !== 'none') {
     const wOpt = QUATERNIUS_WEAPONS.find((w) => w.id === config.leftHandWeapon);
-    const handL = targetBoneByName.get('hand_l');
+    const handL =
+      wOpt?.kind === 'shield'
+        ? targetBoneByName.get('lowerarm_l') || targetBoneByName.get('hand_l')
+        : targetBoneByName.get('hand_l');
     if (wOpt && handL) {
       tasks.push(
         loadAssetFn(wOpt.url)
@@ -929,6 +960,47 @@ export async function assembleQuaterniusCharacter(
   await Promise.all(tasks);
 
   let currentDrawn = initialDrawn;
+  let currentDrinkUrl: string | null = null;
+  let drinkLoadSeq = 0;
+  // Acopla o copo à mão que a animação Consume realmente leva à boca. A UAL
+  // pode trocar o lado entre revisões; medir o giro do braço evita copos parados.
+  const consumeClip = ualBundle?.clips.find((clip) => clip.name === 'Consume');
+  const handMotion = (side: 'l' | 'r') => {
+    if (!consumeClip) return 0;
+    let motion = 0;
+    for (const track of consumeClip.tracks) {
+      if (!track.name.endsWith('.quaternion')) continue;
+      const boneName = track.name.slice(0, track.name.lastIndexOf('.')).split('.').pop() || '';
+      if (!/^(upperarm|lowerarm|hand)_/i.test(boneName) || !boneName.toLowerCase().endsWith(`_${side}`)) continue;
+      const values = track.values;
+      if (values.length < 8) continue;
+      const start = new THREE.Quaternion().fromArray(values, 0);
+      let maxAngle = 0;
+      for (let i = 4; i + 3 < values.length; i += 4) {
+        maxAngle = Math.max(maxAngle, start.angleTo(new THREE.Quaternion().fromArray(values, i)));
+      }
+      motion += maxAngle;
+    }
+    return motion;
+  };
+  const drinkHandSide = handMotion('r') > handMotion('l') ? 'r' : 'l';
+  const drinkHand = targetBoneByName.get(`hand_${drinkHandSide}`) || targetBoneByName.get('hand_l') || null;
+  const drinkPivot = new THREE.Group();
+  drinkPivot.name = '__modular_held_drink';
+  drinkPivot.userData.__modularWeapon = true;
+  // Boca do copo (+Y) alinhada ao eixo que sobe até a boca no clipe Consume.
+  drinkPivot.position.set(drinkHandSide === 'l' ? -0.02 : 0.02, 0.085, 0.032);
+  drinkPivot.rotation.set(Math.PI / 2, 0, 0);
+  if (drinkHand) {
+    drinkHand.add(drinkPivot);
+  }
+
+  const clearDrinkMesh = () => {
+    while (drinkPivot.children.length > 0) {
+      drinkPivot.remove(drinkPivot.children[0]);
+    }
+  };
+
   const weaponHolster: WeaponHolsterControl = {
     isDrawn: () => currentDrawn,
     setDrawn: (drawn: boolean) => {
@@ -937,6 +1009,31 @@ export async function assembleQuaterniusCharacter(
       for (const slot of weaponSlots) {
         applySlotState(slot, drawn);
       }
+    },
+    setHeldDrink: (url: string | null) => {
+      const nextUrl = url || null;
+      if (nextUrl === currentDrinkUrl) return;
+      currentDrinkUrl = nextUrl;
+      drinkLoadSeq += 1;
+      const mySeq = drinkLoadSeq;
+      clearDrinkMesh();
+      if (!nextUrl || !drinkHand) return;
+      loadAssetFn(nextUrl)
+        .then((rawCup) => {
+          if (mySeq !== drinkLoadSeq || currentDrinkUrl !== nextUrl) return;
+          const cup = cloneSkinnedObject(rawCup);
+          cup.traverse((ch) => {
+            if ((ch as THREE.Mesh).isMesh) {
+              const m = ch as THREE.Mesh;
+              m.castShadow = true;
+              m.receiveShadow = true;
+            }
+          });
+          cup.scale.setScalar(1.15);
+          clearDrinkMesh();
+          drinkPivot.add(cup);
+        })
+        .catch(() => {});
     },
   };
   charRoot.userData.weaponHolster = weaponHolster;

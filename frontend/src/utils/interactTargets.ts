@@ -9,12 +9,19 @@ import type { MiniatureData } from '../types/vtt';
 export type InteractTarget =
   | { kind: 'stand'; actor: MiniatureData }
   | { kind: 'pickup'; actor: MiniatureData; item: MiniatureData }
+  | { kind: 'train'; actor: MiniatureData; dummy: MiniatureData }
   | { kind: 'chair'; actor: MiniatureData; chair: MiniatureData }
   | { kind: 'bed'; actor: MiniatureData; bed: MiniatureData; slot: number; capacity: number }
+  | { kind: 'drink'; actor: MiniatureData; source: MiniatureData; drinkKind: 'beer' | 'wine' }
   | { kind: 'npc'; actor: MiniatureData; npc: MiniatureData };
 
-const NPC_RANGE = 4.5;
-const PICKUP_RANGE = 2.6;
+// Raios curtos e precisos para evitar que NPCs ou móveis distantes interfiram nas ações próximas.
+const NPC_RANGE = 1.95;
+const PICKUP_RANGE = 1.65;
+const DUMMY_RANGE = 1.9;
+const CHAIR_RANGE = 1.55;
+const BED_RANGE = 1.75;
+const DRINK_RANGE = 1.65;
 
 const identityOf = (mini: MiniatureData) =>
   `${mini.name || ''} ${mini.assetId || ''} ${mini.assetName || ''} ${mini.aiDescription || ''}`
@@ -25,6 +32,15 @@ const identityOf = (mini: MiniatureData) =>
 const isBed = (mini: MiniatureData) => /(^|[^a-z])(cama|bed|leito)([^a-z]|$)/.test(identityOf(mini));
 const isChair = (mini: MiniatureData) =>
   /(^|[^a-z])(cadeira|banco|banqueta|trono|chair|bench|stool|throne)([^a-z]|$)/.test(identityOf(mini));
+const isDrinkBarrel = (mini: MiniatureData) =>
+  /(barril|barrel)/.test(identityOf(mini)) && !/maca|apple/.test(identityOf(mini));
+const isDrinkShelf = (mini: MiniatureData) =>
+  /(prateleira de bebidas|shelf_bottles|bebida|vinho|cerveja)/.test(identityOf(mini));
+export const isTrainingDummy = (mini: MiniatureData) =>
+  mini.assetId === 'q-home-dummy' ||
+  mini.assetId === 'cat:q-home-dummy' ||
+  String(mini.remoteUrl || '').includes('training_dummy') ||
+  /boneco de treino|training.?dummy/.test(identityOf(mini));
 
 /** Nome curto para mostrar: "Elfa Negra — Spellblade..." → "Elfa Negra". */
 export const shortName = (name: string | undefined) => String(name || '').split(/\s+[—–-]\s+/)[0].trim();
@@ -41,22 +57,27 @@ export function findInteractTarget(
   let best: InteractTarget | null = null;
   let bestDist = Infinity;
 
-  // 1. Itens pegáveis no chão (espadas, escudos, poções, armaduras, moedas) têm prioridade próxima.
-  let bestPickup: InteractTarget | null = null;
-  let bestPickupDist = Infinity;
+  // Escolhe sempre o alvo MAIS PRÓXIMO dentro dos raios curtos (sem interferência de longe!)
   for (const item of all) {
     if (!item.isPropOnly || !item.pickupItem || !inScene(item)) continue;
     const distance = Math.hypot(item.x - actor.x, item.z - actor.z);
-    if (distance > PICKUP_RANGE || distance >= bestPickupDist) continue;
-    bestPickup = { kind: 'pickup', actor, item };
-    bestPickupDist = distance;
+    if (distance > PICKUP_RANGE || distance >= bestDist) continue;
+    best = { kind: 'pickup', actor, item };
+    bestDist = distance;
   }
-  if (bestPickup) return bestPickup;
+
+  for (const dummy of all) {
+    if (dummy.id === actor.id || !inScene(dummy) || !isTrainingDummy(dummy)) continue;
+    const distance = Math.hypot(dummy.x - actor.x, dummy.z - actor.z);
+    if (distance > DUMMY_RANGE || distance >= bestDist) continue;
+    best = { kind: 'train', actor, dummy };
+    bestDist = distance;
+  }
 
   for (const bed of all) {
     if (!bed.isPropOnly || !inScene(bed) || !isBed(bed)) continue;
     const distance = Math.hypot(bed.x - actor.x, bed.z - actor.z);
-    if (distance > Math.max(3, (bed.footprint || 1) / 2 + 1.5) || distance >= bestDist) continue;
+    if (distance > BED_RANGE || distance >= bestDist) continue;
     const capacity = /(casal|double|queen|king)/.test(identityOf(bed)) ? 2 : 1;
     const occupied = new Set(
       all
@@ -72,13 +93,24 @@ export function findInteractTarget(
   for (const chair of all) {
     if (!chair.isPropOnly || !inScene(chair) || !isChair(chair)) continue;
     const distance = Math.hypot(chair.x - actor.x, chair.z - actor.z);
-    if (distance > 2.4 || distance >= bestDist) continue;
+    if (distance > CHAIR_RANGE || distance >= bestDist) continue;
     best = { kind: 'chair', actor, chair };
     bestDist = distance;
   }
 
+  for (const src of all) {
+    if (!src.isPropOnly || !inScene(src)) continue;
+    const shelf = isDrinkShelf(src);
+    const barrel = !shelf && isDrinkBarrel(src);
+    if (!shelf && !barrel) continue;
+    const distance = Math.hypot(src.x - actor.x, src.z - actor.z);
+    if (distance > DRINK_RANGE || distance >= bestDist) continue;
+    best = { kind: 'drink', actor, source: src, drinkKind: shelf ? 'wine' : 'beer' };
+    bestDist = distance;
+  }
+
   for (const npc of all) {
-    if (npc.id === actor.id || npc.isPropOnly || !inScene(npc)) continue;
+    if (npc.id === actor.id || npc.isPropOnly || !inScene(npc) || isTrainingDummy(npc)) continue;
     if (!(npc.aiControlled || npc.sheet?.isMonster || npc.ownerName === '__GM__')) continue;
     const distance = Math.hypot(npc.x - actor.x, npc.z - actor.z);
     if (distance > NPC_RANGE || distance >= bestDist) continue;

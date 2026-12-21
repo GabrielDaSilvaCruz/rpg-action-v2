@@ -71,6 +71,7 @@ import {
 } from './utils/collision';
 import { combatBlockReason, controlsCombatant } from './utils/combatTurns';
 import CombatOverlay from './components/CombatOverlay';
+import { InventoryModal } from './components/InventoryModal';
 import { npcTts } from './utils/npcTts';
 import {
   AnnotationBrush,
@@ -157,7 +158,7 @@ function canMiniOccupy(
       }
 
       const tile = state.tiles[tileKey(cellX, cellZ)];
-      if (tile?.collision === true) return false;
+      if (tile?.collision === true && tile.terrain !== 'water') return false;
       if (
         Object.values(state.miniatures).some(
           (obstacle) =>
@@ -440,6 +441,9 @@ export default function App() {
   >({});
 
   const [viewSceneId, setViewSceneId] = useState<string>('scene-default');
+  const [cinematicCombatCamera, setCinematicCombatCamera] = useState<boolean>(true);
+  const [combatFocusTargetId, setCombatFocusTargetId] = useState<string | null>(null);
+  const [combatBagMiniId, setCombatBagMiniId] = useState<string | null>(null);
 
   const effectiveScenes = useMemo<Record<string, RoomScene>>(() => {
     if (roomState.scenes && Object.keys(roomState.scenes).length > 0) {
@@ -1998,13 +2002,16 @@ export default function App() {
       }
 
       const miniSceneId = existing.sceneId || viewSceneIdRef.current;
+      const movedPosition = Math.hypot(x - existing.x, z - existing.z) > 0.08;
+      const shouldStandFromMove =
+        movedPosition && (existing.pose === 'lying' || existing.pose === 'sitting');
       const nextMini: MiniatureData = {
         ...existing,
         x,
         z,
         rotationY: typeof rotationY === 'number' ? rotationY : existing.rotationY,
         sceneId: miniSceneId,
-        ...(existing.pose === 'lying'
+        ...(shouldStandFromMove
           ? { pose: 'standing' as const, restingOnId: null, restingSlot: null }
           : {}),
       };
@@ -2038,7 +2045,7 @@ export default function App() {
       });
       localMoveAtRef.current[id] = Date.now();
       sendWs({ type: 'mini:move', payload: { id, x, z, rotationY, sceneId: miniSceneId } });
-      if (existing.pose === 'lying' || existing.pose === 'sitting') {
+      if (shouldStandFromMove) {
         sendWs({
           type: 'mini:update',
           payload: { id, patch: { pose: 'standing', restingOnId: null, restingSlot: null } },
@@ -2249,6 +2256,10 @@ export default function App() {
   const handleSetToolMode = useCallback(
     (nextMode: 'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack' | 'game') => {
       const wasGame = toolMode === 'game';
+      // Se estiver em Modo Game durante a batalha, mantém fixo em Modo Game até o fim do combate!
+      if (wasGame && nextMode !== 'game' && roomStateRef.current.combat?.active) {
+        return;
+      }
       setToolMode(nextMode);
 
       if (nextMode === 'game') {
@@ -2507,7 +2518,7 @@ export default function App() {
         const blocked = combatBlockReason(roomStateRef.current, attacker, 'attack');
         if (blocked) {
           showError(blocked);
-          setToolMode('interact');
+          setToolMode((m) => (m === 'game' ? 'game' : 'interact'));
           return;
         }
       }
@@ -2809,7 +2820,7 @@ export default function App() {
       setSheetMiniId(null);
       setSelectedMiniId(attackerId);
       setPendingAttack({ attackerId, ...attack });
-      setToolMode('attack');
+      setToolMode((m) => (m === 'game' && roomStateRef.current.combat?.active ? 'game' : 'attack'));
     },
     []
   );
@@ -4405,7 +4416,43 @@ export default function App() {
     );
     if (!target) return;
     if (target.kind === 'stand') {
-      handleUpdateMini(target.actor.id, { pose: 'standing', restingOnId: null, restingSlot: null });
+      const actor = target.actor;
+      const patch: Partial<MiniatureData> = {
+        pose: 'standing',
+        restingOnId: null,
+        restingSlot: null,
+      };
+      // Ao levantar da cama ou cadeira, dá um passo suave para fora do móvel
+      if (actor.pose === 'lying' && actor.restingOnId) {
+        const bed = roomStateRef.current.miniatures[actor.restingOnId];
+        if (bed) {
+          const rot = bed.rotationY || 0;
+          const cols = roomStateRef.current.cols || 20;
+          const rows = roomStateRef.current.rows || 20;
+          const sideSign = actor.restingSlot === 1 ? 1 : -1;
+          const sx = Math.max(0.5, Math.min(cols - 1.5, bed.x + Math.cos(rot) * 1.15 * sideSign));
+          const sz = Math.max(0.5, Math.min(rows - 1.5, bed.z - Math.sin(rot) * 1.15 * sideSign));
+          patch.x = sx;
+          patch.z = sz;
+        }
+      } else if (actor.pose === 'sitting' && actor.restingOnId) {
+        const chair = roomStateRef.current.miniatures[actor.restingOnId];
+        if (chair) {
+          const rot = actor.rotationY || chair.rotationY || 0;
+          const cols = roomStateRef.current.cols || 20;
+          const rows = roomStateRef.current.rows || 20;
+          patch.x = Math.max(0.5, Math.min(cols - 1.5, chair.x - Math.sin(rot) * 0.65));
+          patch.z = Math.max(0.5, Math.min(rows - 1.5, chair.z - Math.cos(rot) * 0.65));
+        }
+      }
+      handleUpdateMini(actor.id, patch);
+      return;
+    }
+    if (target.kind === 'train') {
+      sendWs({
+        type: 'combat:start_training',
+        payload: { sceneId: viewSceneIdRef.current, dummyId: target.dummy.id },
+      });
       return;
     }
     if (target.kind === 'pickup') {
@@ -4481,6 +4528,21 @@ export default function App() {
           notice = `Vestiu: ${item.name.replace(/^Kit:\s*/i, '')}!`;
         }
       }
+      // Se pegou uma caneca de cerveja/hidromel ou cálice de vinho, já segura na mão para levar e beber!
+      const pickupUrl = pickup.modelUrl || item.remoteUrl || '';
+      if (pickupUrl.includes('mug.glb') || pickupUrl.includes('chalice.glb')) {
+        const isWineCup = pickupUrl.includes('chalice.glb');
+        const cupName = item.name.replace(/\s*\(Item\)\s*$/i, '');
+        patch.heldDrink = {
+          kind: isWineCup ? 'wine' : 'beer',
+          name: cupName,
+          modelUrl: pickupUrl,
+          healHp: pickup.healHp || (isWineCup ? 18 : 12),
+          sipsLeft: 3,
+        };
+        patch.weaponsDrawn = false;
+        notice = `${isWineCup ? '🍷' : '🍺'} Pegou ${cupName} na mão! Leve à mesa, sente e aperte [G] para beber.`;
+      }
 
       handleUpdateMini(actor.id, patch);
       showPickupBanner(notice);
@@ -4496,6 +4558,51 @@ export default function App() {
         restingOnId: chair.id,
         restingSlot: 0,
       });
+      return;
+    }
+    if (target.kind === 'drink') {
+      const { actor, drinkKind } = target;
+      const isWine = drinkKind === 'wine';
+      const itemName = isWine ? 'Cálice de Vinho Élfico' : 'Caneca de Cerveja';
+      const modelUrl = isWine
+        ? '/models/quaternius/props/chalice.glb'
+        : '/models/quaternius/props/mug.glb';
+      const healHp = isWine ? 18 : 12;
+      const prevInv: InventoryItem[] = Array.isArray(actor.inventory) ? [...actor.inventory] : [];
+      const existingIdx = prevInv.findIndex((it) => it.name === itemName);
+      if (existingIdx >= 0) {
+        prevInv[existingIdx] = {
+          ...prevInv[existingIdx],
+          quantity: (prevInv[existingIdx].quantity || 1) + 1,
+        };
+      } else {
+        prevInv.push({
+          id: `inv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          name: itemName,
+          kind: isWine ? 'potion_mp' : 'potion_hp',
+          quantity: 1,
+          healHp,
+          modelUrl,
+          description: isWine
+            ? 'Vinho nobre da taverna — recupera +18 PV ao beber!'
+            : 'Cerveja gelada tirada do barril — recupera +12 PV ao beber!',
+        });
+      }
+      handleUpdateMini(actor.id, {
+        inventory: prevInv,
+        weaponsDrawn: false,
+        heldDrink: {
+          kind: isWine ? 'wine' : 'beer',
+          name: itemName,
+          modelUrl,
+          healHp,
+          sipsLeft: 3,
+        },
+        actionAnim: { kind: 'pickup', seq: Date.now() },
+      });
+      showPickupBanner(
+        `${isWine ? '🍷' : '🍺'} Serviu ${itemName} na mão! Leve para a mesa, sente-se e aperte [G] para beber.`
+      );
       return;
     }
     if (target.kind === 'bed') {
@@ -4527,13 +4634,53 @@ export default function App() {
     [canInteractWithEnter, npcTalk, resolveInteractTarget, roomState, viewSceneId, selectedMiniId]
   );
 
+  const handleSipHeldDrink = useCallback(
+    (actor: MiniatureData) => {
+      const drink = actor.heldDrink;
+      if (!drink) return;
+      const sips = Math.max(1, drink.sipsLeft ?? 3);
+      const healPerSip = Math.max(4, Math.round((drink.healHp || 12) / 3));
+      const nextHp = Math.min(actor.maxHp || 30, (actor.hp || 0) + healPerSip);
+      const remaining = sips - 1;
+      const patch: Partial<MiniatureData> = {
+        hp: nextHp,
+        weaponsDrawn: false,
+        actionAnim: { kind: 'consume', seq: Date.now() },
+      };
+      if (remaining <= 0) {
+        patch.heldDrink = null;
+        if (Array.isArray(actor.inventory)) {
+          let removed = false;
+          patch.inventory = actor.inventory
+            .map((it) => {
+              if (!removed && it.name === drink.name) {
+                removed = true;
+                return { ...it, quantity: (it.quantity || 1) - 1 };
+              }
+              return it;
+            })
+            .filter((it) => (it.quantity || 0) > 0);
+        }
+      } else {
+        patch.heldDrink = { ...drink, sipsLeft: remaining };
+      }
+      handleUpdateMini(actor.id, patch);
+      const icon = drink.kind === 'wine' ? '🍷' : '🍺';
+      showPickupBanner(
+        remaining > 0
+          ? `${icon} Bebeu ${drink.name} (+${healPerSip} PV · ${remaining} gole${remaining === 1 ? '' : 's'} restante${remaining === 1 ? '' : 's'})`
+          : `${icon} Terminou ${drink.name}! (+${healPerSip} PV)`
+      );
+    },
+    [handleUpdateMini, showPickupBanner]
+  );
+
   // No modo Interagir (jogador) ou no modo Game (jogador/mestre), Enter
-  // interage com camas (deitar/levantar) e inicia conversa com o NPC mais
-  // próximo. Se houver portal ativo, o portal continua tendo prioridade.
+  // interage com camas/cadeiras/barris/itens/NPCs e G dá um gole na bebida na mão (em pé ou sentado!).
   useEffect(() => {
     if (!canInteractWithEnter) return;
     const onTalkKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Enter' || e.repeat || activePortalPrompt) return;
+      if (e.repeat) return;
       const active = document.activeElement;
       if (
         active instanceof HTMLInputElement ||
@@ -4544,7 +4691,25 @@ export default function App() {
         return;
       }
 
-      // No modo Interagir / Game, Enter fica reservado para conversa e camas.
+      if ((e.key === 'g' || e.key === 'G') && !e.ctrlKey && !e.metaKey && !e.altKey && !roomStateRef.current.combat?.active) {
+        const rs = roomStateRef.current;
+        const sid = viewSceneIdRef.current;
+        const curSel = selectedMiniIdRef.current;
+        const minis = Object.values(rs.miniatures || {});
+        const actor =
+          (curSel && rs.miniatures[curSel] && !rs.miniatures[curSel].isPropOnly ? rs.miniatures[curSel] : null) ||
+          minis.find((m) => !m.isPropOnly && (m.sceneId || 'scene-default') === sid && m.ownerName === userName) ||
+          minis.find((m) => !m.isPropOnly && (m.sceneId || 'scene-default') === sid && !m.sheet?.isMonster);
+        if (actor?.heldDrink) {
+          e.preventDefault();
+          handleSipHeldDrink(actor);
+          return;
+        }
+      }
+
+      if (e.key !== 'Enter' || activePortalPrompt) return;
+
+      // No modo Interagir / Game, Enter fica reservado para interações próximas.
       e.preventDefault();
       e.stopImmediatePropagation();
 
@@ -4557,7 +4722,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onTalkKeyDown, true);
     return () => window.removeEventListener('keydown', onTalkKeyDown, true);
-  }, [activePortalPrompt, canInteractWithEnter, npcTalk, runInteractTarget]);
+  }, [activePortalPrompt, canInteractWithEnter, npcTalk, runInteractTarget, handleSipHeldDrink, userName]);
 
   const handleClearCharacters = useCallback(() => {
     const curr = roomStateRef.current;
@@ -4915,7 +5080,11 @@ export default function App() {
   );
 
   const handleStartCombat = useCallback(() => {
-    sendWs({ type: 'combat:start' });
+    sendWs({ type: 'combat:start', payload: { sceneId: viewSceneIdRef.current } });
+  }, [sendWs]);
+
+  const handleStartTrainingCombat = useCallback(() => {
+    sendWs({ type: 'combat:start_training', payload: { sceneId: viewSceneIdRef.current } });
   }, [sendWs]);
 
   const handleRollInitiative = useCallback(
@@ -4952,6 +5121,25 @@ export default function App() {
     sendWs({ type: 'combat:roll_hit' });
   }, [sendWs]);
 
+  const handleQuickCombatAttack = useCallback(
+    (
+      attackerId: string,
+      targetId: string,
+      attack: { name: string; bonus: number; damage: string; attackIndex: number }
+    ) => {
+      sendWs({
+        type: 'combat:declare_attack',
+        payload: {
+          attackerId,
+          targetId,
+          attackIndex: attack.attackIndex,
+          attackName: attack.name,
+        },
+      });
+    },
+    [sendWs]
+  );
+
   const handleCombatRollDamage = useCallback(() => {
     sendWs({ type: 'combat:roll_damage' });
   }, [sendWs]);
@@ -4965,8 +5153,8 @@ export default function App() {
   }, [sendWs]);
 
   const handleEndCombat = useCallback(() => {
-    sendWs({ type: 'combat:end' });
-  }, [sendWs]);
+    sendWs({ type: 'combat:end', payload: { flee: role !== 'gm' } });
+  }, [sendWs, role]);
 
   const handleToggleBalloons = () => {
     const next = !showBalloons;
@@ -5015,6 +5203,8 @@ export default function App() {
         selectedMiniIds={selectedMiniIds}
         selectedAnnotationId={selectedAnnotationId}
         followCameraMode={playerPhotoMode ? 'none' : followCameraMode}
+        cinematicCombatCamera={cinematicCombatCamera}
+        combatFocusTargetId={combatFocusTargetId}
         playerPhotoMode={playerPhotoMode}
         photoCommand={photoCommand}
         portalPickMode={Boolean(portalPickState)}
@@ -5090,33 +5280,102 @@ export default function App() {
         </div>
       )}
 
-      {interactTarget && !activePortalPrompt && !doorTransition && (
+      {interactTarget && !activePortalPrompt && !doorTransition && !roomState.combat?.active && (
         <InteractPrompt
           target={
             interactTarget.kind === 'pickup'
               ? shortName(interactTarget.item.name.replace(/\s*\(Item\)\s*$/i, ''))
-              : interactTarget.kind === 'chair'
-                ? shortName(interactTarget.chair.name) || 'Cadeira'
-                : interactTarget.kind === 'npc'
-                  ? shortName(interactTarget.npc.name)
-                  : interactTarget.kind === 'bed'
-                    ? shortName(interactTarget.bed.name) || 'Cama'
-                    : ''
+              : interactTarget.kind === 'train'
+                ? shortName(interactTarget.dummy.name) || 'Boneco de Treino'
+                : interactTarget.kind === 'chair'
+                  ? shortName(interactTarget.chair.name) || 'Cadeira'
+                  : interactTarget.kind === 'drink'
+                    ? interactTarget.drinkKind === 'wine'
+                      ? 'Prateleira de Vinhos'
+                      : 'Barril de Cerveja'
+                    : interactTarget.kind === 'npc'
+                      ? shortName(interactTarget.npc.name)
+                      : interactTarget.kind === 'bed'
+                        ? shortName(interactTarget.bed.name) || 'Cama'
+                        : ''
           }
           action={
             interactTarget.kind === 'pickup'
               ? 'Pegar'
-              : interactTarget.kind === 'chair'
-                ? 'Sentar'
-                : interactTarget.kind === 'npc'
-                  ? 'Falar'
-                  : interactTarget.kind === 'bed'
-                    ? 'Deitar'
-                    : 'Levantar'
+              : interactTarget.kind === 'train'
+                ? 'Treinar'
+                : interactTarget.kind === 'chair'
+                  ? 'Sentar'
+                  : interactTarget.kind === 'drink'
+                    ? interactTarget.drinkKind === 'wine'
+                      ? 'Pegar Vinho'
+                      : 'Pegar Cerveja'
+                    : interactTarget.kind === 'npc'
+                      ? 'Falar'
+                      : interactTarget.kind === 'bed'
+                        ? 'Deitar'
+                        : 'Levantar'
           }
           onActivate={runInteractTarget}
+          secondaryKey={
+            interactTarget.kind === 'stand' &&
+            interactTarget.actor.pose === 'sitting' &&
+            interactTarget.actor.heldDrink
+              ? 'G'
+              : undefined
+          }
+          secondaryAction={
+            interactTarget.kind === 'stand' &&
+            interactTarget.actor.pose === 'sitting' &&
+            interactTarget.actor.heldDrink
+              ? `Beber (${interactTarget.actor.heldDrink.sipsLeft ?? 1})`
+              : undefined
+          }
+          onSecondaryActivate={
+            interactTarget.kind === 'stand' &&
+            interactTarget.actor.pose === 'sitting' &&
+            interactTarget.actor.heldDrink
+              ? () => handleSipHeldDrink(interactTarget.actor)
+              : undefined
+          }
         />
       )}
+
+      {/* Indicador discreto quando o personagem está levando um copo na mão */}
+      {!inLobby &&
+        !roomState.combat?.active &&
+        canInteractWithEnter &&
+        (!interactTarget || interactTarget.kind !== 'stand') &&
+        (() => {
+          const minis = Object.values(roomState.miniatures || {});
+          const actor =
+            (selectedMiniId && roomState.miniatures[selectedMiniId] && !roomState.miniatures[selectedMiniId].isPropOnly
+              ? roomState.miniatures[selectedMiniId]
+              : null) ||
+            minis.find((m) => !m.isPropOnly && (m.sceneId || 'scene-default') === viewSceneId && m.ownerName === userName);
+          if (!actor?.heldDrink) return null;
+          return (
+            <div className="fixed left-1/2 bottom-16 z-[52] -translate-x-1/2 flex items-center gap-2 rounded-full border border-amber-400/50 bg-[#0d1017]/90 px-3.5 py-1.5 text-xs text-amber-100 shadow-lg backdrop-blur-sm">
+              <span>
+                {actor.heldDrink.kind === 'wine' ? '🍷' : '🍺'} {actor.heldDrink.name} ({actor.heldDrink.sipsLeft ?? 1} goles)
+              </span>
+              <button
+                type="button"
+                onClick={() => handleSipHeldDrink(actor)}
+                className="px-2 py-0.5 rounded-full bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-[11px] cursor-pointer"
+              >
+                [G] Beber
+              </button>
+              <button
+                type="button"
+                onClick={() => handleUpdateMini(actor.id, { heldDrink: null })}
+                className="px-2 py-0.5 rounded-full bg-stone-800 hover:bg-stone-700 text-stone-300 text-[11px] cursor-pointer"
+              >
+                Guardar
+              </button>
+            </div>
+          );
+        })()}
 
       {!inLobby && role === 'gm' && (selectedMiniIds.length > 1 || copiedGroup) && (
         <div className="fixed left-1/2 top-16 z-40 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-full border border-emerald-500/70 bg-[#101620]/95 px-3 py-1.5 text-xs text-stone-100 shadow-xl">
@@ -5213,16 +5472,32 @@ export default function App() {
           roomState={roomState}
           role={role}
           userName={userName}
+          cinematicCamera={cinematicCombatCamera}
+          onToggleCinematicCamera={() => setCinematicCombatCamera((v) => !v)}
+          focusTargetId={combatFocusTargetId}
+          onSelectFocusTarget={setCombatFocusTargetId}
+          onOpenBag={(id) => setCombatBagMiniId(id)}
           onRollInitiative={handleRollInitiative}
           onRollMonstersInitiative={handleRollMonstersInitiative}
           onRollAllInitiative={handleRollAllInitiative}
           onEndCombat={handleEndCombat}
           onNextTurn={handleNextTurn}
           onAimAttack={handleStartAttackAim}
+          onQuickAttack={handleQuickCombatAttack}
           onRollHit={handleCombatRollHit}
           onRollDamage={handleCombatRollDamage}
           onCancelAttack={handleCombatCancelAttack}
           onDeathSave={handleCombatDeathSave}
+        />
+      )}
+
+      {!inLobby && combatBagMiniId && roomState.miniatures[combatBagMiniId] && (
+        <InventoryModal
+          mini={roomState.miniatures[combatBagMiniId]}
+          inCombat={Boolean(roomState.combat?.active)}
+          onUpdateMini={handleUpdateMini}
+          onDropItem={handleDropItemOnGround}
+          onClose={() => setCombatBagMiniId(null)}
         />
       )}
 
@@ -5402,6 +5677,7 @@ export default function App() {
           onOpenSheet={(id) => setSheetMiniId(id)}
           onControlMusic={handleControlMusic}
           onStartCombat={handleStartCombat}
+          onStartTrainingCombat={handleStartTrainingCombat}
           onRollInitiative={handleRollInitiative}
           onRollMonstersInitiative={handleRollMonstersInitiative}
           onRollAllInitiative={handleRollAllInitiative}
@@ -5455,6 +5731,11 @@ export default function App() {
         <VoiceVideoDock
           myUserId={myUserId}
           roomState={roomState}
+          className={
+            roomState.combat?.active && roomState.combat?.phase === 'turns'
+              ? '!bottom-40 sm:!bottom-44'
+              : ''
+          }
           onFocusMiniature={(miniId) => {
             const m = roomState.miniatures[miniId];
             if (m) {

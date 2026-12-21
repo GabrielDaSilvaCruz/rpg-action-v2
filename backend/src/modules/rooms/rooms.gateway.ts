@@ -318,6 +318,25 @@ export class RoomsGateway
         };
         c.turnKey = `${c.round}:${c.turnIndex}:${mini.id}`;
         console.log(`[Combate] rodada ${c.round}: vez de ${mini.name}`);
+        // Boneco de treino: balança com o golpe e passa a vez automaticamente após 1.2s
+        const isTrainingDummy =
+          mini.assetId === 'q-home-dummy' ||
+          String(mini.remoteUrl || '').includes('training_dummy');
+        if (isTrainingDummy) {
+          const expectedKey = c.turnKey;
+          setTimeout(() => {
+            if (
+              room.combat?.active &&
+              room.combat.phase === 'turns' &&
+              room.combat.turnKey === expectedKey
+            ) {
+              if (typeof mini.hp === 'number' && mini.hp < 100) {
+                mini.hp = mini.maxHp || 500;
+              }
+              this.advanceCombatTurn(room, 1);
+            }
+          }, 1200);
+        }
         return;
       }
       this.stepTurnIndex(c, dir);
@@ -2292,6 +2311,129 @@ export class RoomsGateway
           break;
         }
 
+        case 'combat:start_training': {
+          if (room.combat?.active) break;
+          const sceneId =
+            msg.payload?.sceneId || session.user.currentSceneId || room.activeSceneId || 'scene-default';
+          const allMinis = Object.values(room.miniatures || {}) as any[];
+          const inScene = allMinis.filter((m) => m?.id && this.combatSceneOf(room, m) === sceneId);
+          // Escolhe o herói do usuário (ou primeiro herói da cena)
+          const hero =
+            inScene.find((m) => !m.isPropOnly && this.ownsCombatant(session, m)) ||
+            inScene.find((m) => !m.isPropOnly && !m.sheet?.isMonster);
+          if (!hero) {
+            this.sendError(session, 'Coloque um personagem no cenário antes de treinar no boneco.');
+            break;
+          }
+
+          // Treinamento exclusivo em um Boneco de Treino existente na cena!
+          const requestedDummyId = msg.payload?.dummyId ? String(msg.payload.dummyId) : '';
+          const dummy =
+            (requestedDummyId && inScene.find((m) => m.id === requestedDummyId)) ||
+            inScene.find(
+              (m) =>
+                m.assetId === 'q-home-dummy' ||
+                m.assetId === 'cat:q-home-dummy' ||
+                String(m.remoteUrl || '').includes('training_dummy') ||
+                String(m.name || '').toLowerCase().includes('boneco de treino')
+            );
+
+          if (!dummy) {
+            this.sendError(session, 'Aproxime-se do Boneco de Treino para treinar combate.');
+            break;
+          }
+
+          const dummySheet = {
+            raceOrType: 'Boneco de Treino',
+            classOrRole: 'Alvo de Prática',
+            levelOrCr: 'ND 0',
+            ac: 10,
+            speed: '0 ft',
+            initiativeBonus: -5,
+            stats: { str: 10, dex: 6, con: 20, int: 1, wis: 1, cha: 1 },
+            attacks: [
+              {
+                name: 'Contra-Golpe de Madeira',
+                bonus: '+0',
+                damage: '1d2',
+                range: 1,
+                needsHit: true,
+              },
+            ],
+            abilities: 'Boneco de treino resistente para praticar ataques, habilidades e postura.',
+            equipment: '',
+            notes: 'Alvo de treino em combate.',
+            isMonster: true,
+            hiddenFromPlayers: false,
+          };
+
+          dummy.isPropOnly = false;
+          dummy.hp = 500;
+          dummy.maxHp = 500;
+          dummy.sheet = dummySheet;
+          dummy.ownerName = '__GM__';
+          dummy.aiControlled = false;
+
+          // Reúne os heróis aliados da cena + o Boneco de Treino e entra direto nos turnos!
+          const partyMinis = inScene.filter(
+            (m) =>
+              !m.isPropOnly &&
+              !m.sheet?.isMonster &&
+              m.id !== dummy.id &&
+              (typeof m.hp !== 'number' || m.hp > 0)
+          );
+          const heroes = partyMinis.length > 0 ? partyMinis : [hero];
+          const entries: any[] = heroes.map((h: any, idx: number) => ({
+            id: h.id,
+            miniId: h.id,
+            name: h.name || 'Herói',
+            isMonster: false,
+            initiative: 20 - idx,
+            bonus: Number(h.sheet?.initiativeBonus || 0),
+            roll: 20 - idx,
+            hasRolled: true,
+            color: h.color || '#f59e0b',
+            hp: h.hp,
+            maxHp: h.maxHp,
+            ownerName: h.ownerName || '',
+            side: 'heroes',
+          }));
+          entries.push({
+            id: dummy.id,
+            miniId: dummy.id,
+            name: dummy.name || 'Boneco de Treino',
+            isMonster: true,
+            initiative: 1,
+            bonus: -5,
+            roll: 1,
+            hasRolled: true,
+            color: '#d97706',
+            hp: dummy.hp,
+            maxHp: dummy.maxHp,
+            ownerName: '__GM__',
+            side: 'monsters',
+          });
+
+          room.combat = {
+            active: true,
+            sceneId,
+            phase: 'turns',
+            round: 1,
+            turnIndex: 0,
+            entries,
+            enemiesOf: { [hero.id]: [dummy.id] },
+            turn: null,
+            turnKey: 'training',
+            reason: 'Treino no Boneco',
+            lastUpdated: Date.now(),
+          };
+          this.beginCombatTurn(room, 1);
+          this.broadcast(room.roomId, { type: 'room:state', payload: room });
+          this.broadcastCombat(room);
+          this.schedulePersistToPostgres(room.roomId);
+          break;
+        }
+
         case 'combat:start': {
           if (room.combat?.active) break;
           let combatScene =
@@ -2435,7 +2577,49 @@ export class RoomsGateway
         }
 
         case 'combat:end': {
-          if (session.user.role !== 'gm') break;
+          const combatNow = room.combat;
+          if (!combatNow?.active) break;
+          const isFlee = Boolean(msg.payload?.flee);
+          const monstersInCombat = (combatNow.entries || []).filter((e: any) => e.isMonster);
+          const onlyTrainingDummies =
+            combatNow.reason === 'Treino no Boneco' ||
+            (monstersInCombat.length > 0 &&
+              monstersInCombat.every((e: any) => {
+                const m = room.miniatures?.[e.miniId || e.id];
+                return (
+                  m?.assetId === 'q-home-dummy' ||
+                  m?.assetId === 'cat:q-home-dummy' ||
+                  String(m?.remoteUrl || '').includes('training_dummy') ||
+                  String(m?.name || e.name || '').toLowerCase().includes('boneco de treino')
+                );
+              }));
+
+          // Mestre, batalha de treino no boneco, ou jogador fugindo da batalha:
+          if (session.user.role !== 'gm' && !onlyTrainingDummies && !isFlee) break;
+
+          // Se for um jogador fugindo de uma batalha real com outros jogadores ainda lutando,
+          // remove só o personagem dele; se era o único herói (ou treino / Mestre), encerra o combate.
+          if (session.user.role !== 'gm' && !onlyTrainingDummies && isFlee) {
+            const remainingHeroes = (combatNow.entries || []).filter((e: any) => {
+              if (e.isMonster) return false;
+              const m = room.miniatures?.[e.miniId || e.id];
+              return !this.ownsCombatant(session, m, e);
+            });
+            if (remainingHeroes.length > 0) {
+              combatNow.entries = (combatNow.entries || []).filter((e: any) => {
+                const m = room.miniatures?.[e.miniId || e.id];
+                return !this.ownsCombatant(session, m, e);
+              });
+              if (combatNow.turnIndex >= combatNow.entries.length) {
+                combatNow.turnIndex = 0;
+              }
+              this.beginCombatTurn(room, 1);
+              this.broadcastCombat(room);
+              this.schedulePersistToPostgres(room.roomId);
+              break;
+            }
+          }
+
           room.combat = null;
           this.combatEndedAt.set(room.roomId, Date.now());
           this.getNpcAi(room.roomId).setCombat(null);
@@ -3497,6 +3681,34 @@ export class RoomsGateway
 
       const current = room.miniatures?.[npc.id] as MiniatureData | undefined;
       if (!current) return;
+      if (!line) {
+        console.warn(`[IA NPC] ${npc.name} usou resposta local (provedor indisponível ou sem chave).`);
+        const lowerMsg = String(text || '').toLowerCase();
+        const fallbackPool = isMonster
+          ? [
+              '*rosna baixo e observa cada passo seu*',
+              'Fique longe do meu território!',
+              '*ergue a guarda em silêncio ameaçador*',
+            ]
+          : /\b(oi|olá|ola|tudo bem|bom dia|boa tarde|boa noite|salve|eae)\b/.test(lowerMsg)
+            ? [
+                'Olá, viajante! Tudo tranquilo por aqui. Como posso ajudar?',
+                'Saudações! Bom ver um rosto amigo por estas bandas.',
+                'Tudo em ordem por aqui! Se precisar de algo, é só dizer.',
+              ]
+            : /\b(bebida|cerveja|vinho|hidromel|taverna|fome|comida)\b/.test(lowerMsg)
+              ? [
+                  'Tem cerveja gelada nos barris e vinho na prateleira — sirva-se à vontade!',
+                  'Nada melhor que uma caneca de hidromel depois da estrada.',
+                ]
+              : [
+                  'Entendido, viajante. Ficarei atento por aqui.',
+                  'Interessante… conte-me mais quando tiver tempo.',
+                  'Certo! Mantenha a guarda alta nessas terras.',
+                ];
+        line = fallbackPool[Math.floor(Math.random() * fallbackPool.length)];
+      }
+
       if (line) {
         this.broadcastSpeech(room.roomId, {
           miniId: npc.id,
@@ -3506,16 +3718,6 @@ export class RoomsGateway
           talk: true,
         });
         this.rememberSpeech(room.roomId, room, current, player, line);
-      } else {
-        console.warn(`[IA NPC] ${npc.name} ficou calado: a IA do provedor não respondeu a tempo.`);
-        this.send(session.ws, {
-          type: 'error',
-          payload: {
-            message: !useLlm
-              ? 'Entre na conta e configure um provedor de IA para os NPCs responderem.'
-              : `${npc.name} não conseguiu responder: provedor de IA no limite (cota/429) ou sem resposta. Confira o terminal do backend ou configure outro provedor (ex.: Groq ou OpenRouter).`,
-          },
-        });
       }
       if (delayedExpulsion) {
         // Mesma duração usada pelo balão no frontend. A fuga só começa

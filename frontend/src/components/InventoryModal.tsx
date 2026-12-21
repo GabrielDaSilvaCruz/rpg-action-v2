@@ -138,6 +138,23 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     ];
   };
 
+  const handleHoldDrink = (item: InventoryItem) => {
+    if (!canEdit) return;
+    const url = resolveItemModelUrl(item);
+    const isWine = url.includes('chalice.glb') || item.kind === 'potion_mp';
+    onUpdateMini(mini.id, {
+      weaponsDrawn: false,
+      heldDrink: {
+        kind: isWine ? 'wine' : url.includes('mug.glb') ? 'beer' : 'potion',
+        name: item.name,
+        modelUrl: url,
+        healHp: item.healHp || 12,
+        sipsLeft: 3,
+      },
+    });
+    notify(`Segurando ${item.name} na mão! Leve à mesa e aperte [G] para beber.`);
+  };
+
   const handleUsePotion = (item: InventoryItem) => {
     if (!canEdit) return;
     const heal = item.healHp || 15;
@@ -145,9 +162,18 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     const nextInv = rawInventory
       .map((it) => (it.id === item.id ? { ...it, quantity: (it.quantity || 1) - 1 } : it))
       .filter((it) => (it.quantity || 0) > 0);
+    const url = resolveItemModelUrl(item);
     onUpdateMini(mini.id, {
       hp: nextHp,
       inventory: nextInv,
+      weaponsDrawn: false,
+      heldDrink: {
+        kind: url.includes('chalice.glb') ? 'wine' : url.includes('mug.glb') ? 'beer' : 'potion',
+        name: item.name,
+        modelUrl: url,
+        healHp: heal,
+        sipsLeft: 1,
+      },
       actionAnim: { kind: 'consume', seq: Date.now() },
     });
     notify(`Bebeu ${item.name}! PV: ${nextHp}/${mini.maxHp}`);
@@ -278,7 +304,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     { id: 'all', label: 'Tudo', icon: Package, count: displayItems.length },
     { id: 'weapons', label: 'Armas', icon: Swords, count: displayItems.filter((i) => i.kind === 'weapon').length },
     { id: 'armor', label: 'Armaduras & Escudos', icon: Shield, count: displayItems.filter((i) => i.kind === 'armor' || i.kind === 'shield').length },
-    { id: 'potions', label: 'Poções', icon: FlaskConical, count: displayItems.filter((i) => i.kind === 'potion_hp' || i.kind === 'potion_mp').length },
+    { id: 'potions', label: 'Poções & Bebidas', icon: FlaskConical, count: displayItems.filter((i) => i.kind === 'potion_hp' || i.kind === 'potion_mp').length },
     { id: 'misc', label: 'Outros', icon: Sparkles, count: displayItems.filter((i) => i.kind === 'misc' || i.kind === 'coins').length },
   ];
 
@@ -478,14 +504,23 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                 {canEdit && (
                 <div className="w-full space-y-1.5">
                   {(selectedItem.kind === 'potion_hp' || selectedItem.kind === 'potion_mp') && (
-                    <button
-                      type="button"
-                      onClick={() => handleUsePotion(selectedItem)}
-                      className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-stone-950 cursor-pointer"
-                    >
-                      <FlaskConical className="w-4 h-4" />
-                      <span>[E] Beber Poção (+{selectedItem.healHp || 15} PV)</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleUsePotion(selectedItem)}
+                        className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-stone-950 cursor-pointer"
+                      >
+                        <FlaskConical className="w-4 h-4" />
+                        <span>[E] Beber (+{selectedItem.healHp || 15} PV)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleHoldDrink(selectedItem)}
+                        className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-600/25 hover:bg-amber-600/40 border border-amber-500/50 text-amber-200 cursor-pointer"
+                      >
+                        <span>🍺 Levar na Mão (Beber Sentado com G)</span>
+                      </button>
+                    </>
                   )}
 
                   {selectedItem.kind === 'weapon' && selectedItem.weaponId && (

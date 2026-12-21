@@ -304,6 +304,14 @@ export interface MiniatureData {
   modularEquipment?: ModularEquipmentConfig | null; // Configuracao modular de armadura, cabelo e armas destacaveis (Quaternius)
   /** Quando true, mantem armas sacadas nas maos mesmo fora de batalha (tecla R). Quando falso/indefinido, ficam nas costas fora de combate. */
   weaponsDrawn?: boolean;
+  /** Copo/caneca pessoal carregado na mão direita (servido no barril/mesa — pode levar andando e beber sentado!). */
+  heldDrink?: {
+    kind: 'beer' | 'wine' | 'potion';
+    name: string;
+    modelUrl: string;
+    healHp?: number;
+    sipsLeft?: number;
+  } | null;
   /** Quando preenchido num prop no chao, permite ao personagem pegar o item apertando Enter. */
   pickupItem?: PickupItemData | null;
   /** Mochila / inventario de itens coletados pelo personagem. */
@@ -718,14 +726,15 @@ export type ClientMessage =
       };
     }
   | { type: 'dice:roll'; payload: { die: number; modifier?: number; count?: number; label?: string } }
-  | { type: 'combat:start' }
+  | { type: 'combat:start'; payload?: { sceneId?: string } }
+  | { type: 'combat:start_training'; payload?: { sceneId?: string; dummyId?: string } }
   | { type: 'combat:roll'; payload: { miniId: string } }
   | { type: 'combat:roll_monsters' }
   | { type: 'combat:roll_all' }
   | { type: 'combat:next_turn' }
   | { type: 'combat:prev_turn' }
   | { type: 'combat:set_turn'; payload: { turnIndex: number } }
-  | { type: 'combat:end' }
+  | { type: 'combat:end'; payload?: { flee?: boolean } }
   | {
       type: 'combat:declare_attack';
       payload: { attackerId: string; targetId: string; attackIndex?: number; attackName?: string };
