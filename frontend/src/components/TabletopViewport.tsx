@@ -223,6 +223,12 @@ interface MiniVisualEntry {
   stepDistAccum?: number;
   /** Opacidade atual (morrendo = meio apagado; morto = vai a 0 e some). */
   fadeOpacity?: number;
+  /** Transparência automática quando uma casa/estrutura bloqueia a visão da câmera. */
+  camFade?: number;
+  camFadedActive?: boolean;
+  camHidden?: boolean;
+  camOccBox?: THREE.Box3;
+  camOccBoxKey?: string;
   idleElapsed: number;
   idleGestureElapsed: number;
   idleGestureStyle: number;
@@ -1829,8 +1835,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const colors: number[] = [];
       const tips: number[] = [];
       const indices: number[] = [];
-      const cBase = new THREE.Color(0x368626);
-      const cTip = new THREE.Color(0xd2ee58);
+      const cBase = new THREE.Color(0x145a1b);
+      const cTip = new THREE.Color(0x4bc824);
       // 6 lâminas largas de 1 triângulo cada (6 tris/tufo vs 24 antes -> 4× mais leve, visual bem cheio)
       const bladeCount = 6;
       for (let b = 0; b < bladeCount; b++) {
@@ -2128,8 +2134,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               _grassDummy.updateMatrix();
               inst.setMatrixAt(idx, _grassDummy.matrix);
 
-              const tint = 0.88 + r3 * 0.24;
-              _grassColor.setRGB(tint * 1.04, tint, tint * 0.9);
+              const tint = 0.84 + r3 * 0.30;
+              _grassColor.setRGB(tint * 0.78, tint * 1.12, tint * 0.72);
               inst.setColorAt(idx, _grassColor);
               idx += 1;
             }
@@ -2257,6 +2263,181 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         oceanMesh.renderOrder = 2;
         oceanSurfaceMesh = oceanMesh;
         tilesRoot.add(oceanMesh);
+      }
+      rebuildAmbientWildlife(state);
+    };
+
+    // 🦋🐦 Vida ambiente 3D: borboletas coloridas perto das árvores/flores + pássaros pequenos planando no céu
+    const ambientWildlifeRoot = new THREE.Group();
+    tilesRoot.add(ambientWildlifeRoot);
+
+    const createWingGeo = (sign: number, w: number, h: number): THREE.BufferGeometry => {
+      const geo = new THREE.BufferGeometry();
+      const verts = new Float32Array([
+        0, 0, h * 0.35,
+        sign * w, 0.015, h * 0.65,
+        sign * w * 0.85, 0, -h * 0.55,
+        0, 0, h * 0.35,
+        sign * w * 0.85, 0, -h * 0.55,
+        0, 0, -h * 0.45,
+      ]);
+      geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+      geo.computeVertexNormals();
+      return geo;
+    };
+    const butterflyWingLGeo = createWingGeo(-1, 0.095, 0.11);
+    const butterflyWingRGeo = createWingGeo(1, 0.095, 0.11);
+    const birdBodyGeo = new THREE.ConeGeometry(0.032, 0.16, 5);
+    birdBodyGeo.rotateX(Math.PI / 2);
+    const birdWingLGeo = createWingGeo(-1, 0.22, 0.09);
+    const birdWingRGeo = createWingGeo(1, 0.22, 0.09);
+
+    const butterflyPalette = [0xf6cf65, 0x67d8f7, 0xfb923c, 0xf5e9c8, 0xd8b4fe];
+    const butterflyMats = butterflyPalette.map(
+      (hex) =>
+        new THREE.MeshBasicMaterial({
+          color: hex,
+          side: THREE.DoubleSide,
+        })
+    );
+    const birdPalette = [0xf7f2e4, 0xdbeafe, 0x93c5fd, 0xfde68a];
+    const birdMats = birdPalette.map(
+      (hex) =>
+        new THREE.MeshBasicMaterial({
+          color: hex,
+          side: THREE.DoubleSide,
+        })
+    );
+
+    interface AmbientButterfly {
+      group: THREE.Group;
+      wingL: THREE.Mesh;
+      wingR: THREE.Mesh;
+      cx: number;
+      cy: number;
+      cz: number;
+      radiusX: number;
+      radiusZ: number;
+      speed: number;
+      phase: number;
+      flapSpeed: number;
+    }
+    interface AmbientBird {
+      group: THREE.Group;
+      wingL: THREE.Mesh;
+      wingR: THREE.Mesh;
+      cx: number;
+      cy: number;
+      cz: number;
+      radiusX: number;
+      radiusZ: number;
+      speed: number;
+      phase: number;
+      dir: number;
+    }
+    const ambientButterflies: AmbientButterfly[] = [];
+    const ambientBirds: AmbientBird[] = [];
+    let lastWildlifeSig = '';
+
+    const rebuildAmbientWildlife = (state: RoomState) => {
+      const minis = Object.values(state.miniatures || {});
+      const treeAnchors: Array<{ x: number; y: number; z: number; count: number }> = [];
+      const birdAnchors: Array<{ x: number; y: number; z: number }> = [];
+      const sigParts: string[] = [`${state.cols || boardCols}x${state.rows || boardRows}`];
+
+      for (const m of minis) {
+        const idStr = `${m.assetId || ''} ${m.remoteUrl || ''} ${m.name || ''}`.toLowerCase();
+        if (m.assetId === 'ambient-butterflies' || /borboleta|butterfl/.test(idStr)) {
+          const sy = getSurfaceYForCoord(state, m.x, m.z);
+          treeAnchors.push({ x: m.x, y: sy + 0.9, z: m.z, count: 4 });
+          sigParts.push(`bf:${m.id}:${Math.round(m.x)},${Math.round(m.z)}`);
+        } else if (m.assetId === 'ambient-birds' || /pássaro|passaro|bird/.test(idStr)) {
+          const sy = getSurfaceYForCoord(state, m.x, m.z);
+          birdAnchors.push({ x: m.x, y: sy + 4.4, z: m.z });
+          sigParts.push(`bd:${m.id}:${Math.round(m.x)},${Math.round(m.z)}`);
+        } else if (/(tree|pine|bush_flowers|flowers|arvore|árvore|flor)/.test(idStr)) {
+          const sy = getSurfaceYForCoord(state, m.x, m.z);
+          treeAnchors.push({ x: m.x, y: sy + 1.35, z: m.z, count: 2 });
+          sigParts.push(`tr:${m.id}:${Math.round(m.x)},${Math.round(m.z)}`);
+        }
+      }
+
+      const nextSig = sigParts.join('|');
+      if (nextSig === lastWildlifeSig) return;
+      lastWildlifeSig = nextSig;
+
+      ambientWildlifeRoot.clear();
+      ambientButterflies.length = 0;
+      ambientBirds.length = 0;
+
+      const curCols = state.cols || boardCols;
+      const curRows = state.rows || boardRows;
+      // Fallback caso o mapa tenha poucas árvores: alguns pontos floridos no centro
+      if (treeAnchors.length === 0) {
+        for (let i = 0; i < 4; i++) {
+          const fx = curCols * (0.25 + (i % 2) * 0.5);
+          const fz = curRows * (0.25 + Math.floor(i / 2) * 0.5);
+          treeAnchors.push({ x: fx, y: getSurfaceYForCoord(state, fx, fz) + 0.85, z: fz, count: 2 });
+        }
+      }
+
+      let bSeed = 1;
+      for (const anchor of treeAnchors) {
+        if (ambientButterflies.length >= 34) break;
+        for (let k = 0; k < anchor.count && ambientButterflies.length < 34; k++) {
+          bSeed += 1;
+          const r1 = (Math.sin(bSeed * 127.1 + anchor.x * 31.7) * 43758.5453) % 1;
+          const f1 = r1 < 0 ? r1 + 1 : r1;
+          const mat = butterflyMats[ambientButterflies.length % butterflyMats.length];
+          const group = new THREE.Group();
+          const wingL = new THREE.Mesh(butterflyWingLGeo, mat);
+          const wingR = new THREE.Mesh(butterflyWingRGeo, mat);
+          group.add(wingL, wingR);
+          const sc = 0.85 + f1 * 0.45;
+          group.scale.setScalar(sc);
+          ambientWildlifeRoot.add(group);
+          ambientButterflies.push({
+            group,
+            wingL,
+            wingR,
+            cx: anchor.x + (f1 - 0.5) * 1.4,
+            cy: anchor.y + (k % 2) * 0.45,
+            cz: anchor.z + ((bSeed % 5) - 2) * 0.35,
+            radiusX: 0.75 + f1 * 1.15,
+            radiusZ: 0.65 + ((bSeed * 0.37) % 1) * 1.1,
+            speed: 0.65 + f1 * 0.55,
+            phase: bSeed * 1.9,
+            flapSpeed: 13 + f1 * 6,
+          });
+        }
+      }
+
+      // Pássaros pequenos planando acima das árvores e do mar (estilo Oceanhorn 2)
+      const totalBirds = Math.min(18, 9 + birdAnchors.length * 3);
+      for (let i = 0; i < totalBirds; i++) {
+        const customAnchor = birdAnchors.length > 0 && i >= 9 ? birdAnchors[(i - 9) % birdAnchors.length] : null;
+        const mat = birdMats[i % birdMats.length];
+        const group = new THREE.Group();
+        const body = new THREE.Mesh(birdBodyGeo, mat);
+        const wingL = new THREE.Mesh(birdWingLGeo, mat);
+        const wingR = new THREE.Mesh(birdWingRGeo, mat);
+        group.add(body, wingL, wingR);
+        const sc = 0.75 + ((i * 0.29) % 0.55);
+        group.scale.setScalar(sc);
+        ambientWildlifeRoot.add(group);
+        ambientBirds.push({
+          group,
+          wingL,
+          wingR,
+          cx: customAnchor ? customAnchor.x : curCols * (0.28 + ((i * 0.37) % 0.48)),
+          cy: customAnchor ? customAnchor.y + (i % 3) * 0.8 : 4.6 + (i % 5) * 0.95,
+          cz: customAnchor ? customAnchor.z : curRows * (0.28 + ((i * 0.53) % 0.48)),
+          radiusX: customAnchor ? 2.4 + (i % 3) * 0.9 : 4.2 + (i % 4) * 2.1,
+          radiusZ: customAnchor ? 2.1 + (i % 2) * 0.8 : 3.8 + ((i + 2) % 4) * 1.9,
+          speed: 0.24 + (i % 4) * 0.055,
+          phase: i * 1.43,
+          dir: i % 2 === 0 ? 1 : -1,
+        });
       }
     };
     const collisionOverlayRoot = new THREE.Group();
@@ -2547,6 +2728,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const turnLabelSprite = new THREE.Sprite(turnLabelMat);
     turnLabelSprite.renderOrder = 999;
     turnLabelSprite.scale.set(1.0, 0.19, 1);
+    turnLabelSprite.visible = false;
     turnHighlightGroup.add(turnLabelSprite);
     let turnLabelText = '';
     const drawTurnLabel = (text: string) => {
@@ -2675,6 +2857,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         metalness: 0.05,
       }),
       grass: new THREE.MeshStandardMaterial({
+        color: new THREE.Color(0x6ad148),
         map: textures.grassMap,
         bumpMap: textures.grassBump,
         bumpScale: 0.035,
@@ -3341,6 +3524,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
 
     const syncMinis = (state: RoomState) => {
+      rebuildAmbientWildlife(state);
       const seen = new Set<string>();
       for (const [id, mini] of Object.entries(state.miniatures)) {
         seen.add(id);
@@ -3639,6 +3823,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       const freshRolls = (rolls || []).slice(0, 4).filter((r) => !seenRollIds.has(r.id));
+      // Dados 3D no tabuleiro desativados — rolagens aparecem com ícone do dado no canto superior direito
+      for (const roll of freshRolls) {
+        seenRollIds.add(roll.id);
+      }
+      return;
       const boardCols = state.cols || 20;
       const boardRows = state.rows || 20;
       for (const roll of freshRolls.reverse()) {
@@ -3694,6 +3883,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           visual.group.position.set(startX, 0, startZ);
           visual.dieMesh.position.y = startY;
           visual.shadowMesh.position.y = surfY + 0.014;
+          visual.badgeSprite.visible = false;
           visual.badgeSprite.position.y = surfY + visual.restingOffsetY + 0.62;
 
           diceRoot.add(visual.group);
@@ -5696,6 +5886,40 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const dt = Math.min(rawDt, 0.05);
       const elapsed = clock.elapsedTime;
       grassUniforms.uTime.value = elapsed;
+      // Anima borboletas (voo em 8 perto das árvores) e pássaros pequenos (bater de asas + planar)
+      for (let i = 0; i < ambientButterflies.length; i++) {
+        const bf = ambientButterflies[i];
+        const t = elapsed * bf.speed + bf.phase;
+        const nx = bf.cx + Math.sin(t) * bf.radiusX;
+        const nz = bf.cz + Math.sin(t * 2) * bf.radiusZ * 0.65;
+        const ny = bf.cy + Math.sin(t * 2.7 + bf.phase) * 0.32;
+        const vx = Math.cos(t) * bf.radiusX * bf.speed;
+        const vz = Math.cos(t * 2) * 2 * bf.radiusZ * 0.65 * bf.speed;
+        bf.group.position.set(nx, ny, nz);
+        bf.group.rotation.y = Math.atan2(vx, vz);
+        const flap = Math.sin(elapsed * bf.flapSpeed + bf.phase) * 0.95 + 0.15;
+        bf.wingL.rotation.z = -flap;
+        bf.wingR.rotation.z = flap;
+      }
+      for (let i = 0; i < ambientBirds.length; i++) {
+        const bd = ambientBirds[i];
+        const t = (elapsed * bd.speed + bd.phase) * bd.dir;
+        const nx = bd.cx + Math.cos(t) * bd.radiusX;
+        const nz = bd.cz + Math.sin(t) * bd.radiusZ;
+        const ny = bd.cy + Math.sin(elapsed * 0.85 + bd.phase) * 0.45;
+        const vx = -Math.sin(t) * bd.radiusX * bd.dir;
+        const vz = Math.cos(t) * bd.radiusZ * bd.dir;
+        bd.group.position.set(nx, ny, nz);
+        bd.group.rotation.y = Math.atan2(vx, vz);
+        bd.group.rotation.z = -0.22 * bd.dir;
+        // Ciclo natural: bate asas por ~2s e plana suave por ~2.5s
+        const glideCycle = Math.sin(elapsed * 1.1 + bd.phase);
+        const wingAngle = glideCycle > 0.1
+          ? Math.sin(elapsed * 9.5 + bd.phase) * 0.58
+          : 0.12;
+        bd.wingL.rotation.z = -wingAngle;
+        bd.wingR.rotation.z = wingAngle;
+      }
       const treeAnchors = Object.values(propsRef.current.roomState?.miniatures || {}).filter((mini) =>
         mini.isPropOnly && /q-nature-(tree|pine)/i.test(`${mini.assetId || ''} ${mini.assetName || ''} ${mini.name || ''}`)
       );
@@ -7498,6 +7722,148 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       // Animação de bounce suave do cursor de seleção Yu-Gi-Oh
       hoverCursor.scale.lerp(_unitVec3, Math.min(1, dt * 14));
 
+      // 🏠 Transparência automática de casas/estruturas que ficam na frente da câmera (somente durante batalha)
+      const combatActiveNow = Boolean(propsRef.current.roomState?.combat?.active);
+      const shouldFadeOccluding = combatActiveNow;
+      const _occCamPos = camera.position;
+      const _occFocus = controls.target.clone();
+      if (combatActiveNow && propsRef.current.roomState?.combat) {
+        const cbt = propsRef.current.roomState.combat;
+        const activeCombatEntry = cbt.entries?.[cbt.turnIndex];
+        const activeMiniEntry = activeCombatEntry ? miniEntries.get(activeCombatEntry.miniId) : null;
+        if (activeMiniEntry) {
+          _occFocus.set(
+            activeMiniEntry.group.position.x,
+            activeMiniEntry.group.position.y + 1.15,
+            activeMiniEntry.group.position.z
+          );
+        }
+      } else if (isGameMode) {
+        const selId = propsRef.current.selectedMiniId;
+        const selEntry = selId ? miniEntries.get(selId) : null;
+        if (selEntry && selEntry.isCharacter) {
+          _occFocus.set(
+            selEntry.group.position.x,
+            selEntry.group.position.y + 1.15,
+            selEntry.group.position.z
+          );
+        }
+      }
+      const _occDir = _occFocus.clone().sub(_occCamPos);
+      const _occDist = _occDir.length();
+      if (_occDist > 0.001) _occDir.divideScalar(_occDist);
+      const _occRay = new THREE.Ray(_occCamPos, _occDir);
+      const _occHit = new THREE.Vector3();
+      const _occExpanded = new THREE.Box3();
+      const _occSize = new THREE.Vector3();
+
+      miniEntries.forEach((entry) => {
+        if (entry.isCharacter) return;
+        // Se foi ocultado pelo culling de distância (não pela câmera), ignora
+        if (!entry.group.visible && !entry.camHidden) return;
+
+        let occluded = false;
+        if (shouldFadeOccluding && _occDist > 0.3) {
+          const boxKey = `${entry.group.position.x.toFixed(2)},${entry.group.position.y.toFixed(2)},${entry.group.position.z.toFixed(2)},${entry.group.children.length}`;
+          if (!entry.camOccBox || entry.camOccBoxKey !== boxKey) {
+            const wasVis = entry.group.visible;
+            entry.group.visible = true;
+            entry.group.updateMatrixWorld(true);
+            entry.camOccBox = new THREE.Box3().setFromObject(entry.group);
+            entry.group.visible = wasVis;
+            entry.camOccBoxKey = boxKey;
+          }
+          const box = entry.camOccBox;
+          if (!box.isEmpty()) {
+            box.getSize(_occSize);
+            // Apenas estruturas/casas/paredes/árvores altas (>= 1.15m) que realmente tampam a câmera
+            if (_occSize.y >= 1.15) {
+              _occExpanded.copy(box).expandByVector(new THREE.Vector3(0.85, 0.45, 0.85));
+              if (_occExpanded.containsPoint(_occCamPos)) {
+                occluded = true;
+              } else if (_occRay.intersectBox(box, _occHit)) {
+                const hitDist = _occCamPos.distanceTo(_occHit);
+                if (hitDist < _occDist - 0.35) {
+                  occluded = true;
+                }
+              }
+            }
+          }
+        }
+
+        const curFade = entry.camFade ?? 1;
+        const targetFade = occluded ? 0 : 1;
+        if (!occluded && curFade >= 0.995 && !entry.camFadedActive) return;
+
+        const nextFade = THREE.MathUtils.damp(curFade, targetFade, occluded ? 18 : 10, dt);
+        entry.camFade = nextFade;
+
+        if (nextFade <= 0.03) {
+          entry.group.visible = false;
+          entry.camHidden = true;
+          entry.camFadedActive = true;
+          return;
+        }
+
+        if (entry.camHidden) {
+          entry.group.visible = true;
+          entry.camHidden = false;
+        }
+
+        if (nextFade >= 0.995) {
+          entry.camFade = 1;
+          if (entry.camFadedActive) {
+            entry.group.traverse((child) => {
+              if (!(child instanceof THREE.Mesh) || !child.material) return;
+              const mats = Array.isArray(child.material) ? child.material : [child.material];
+              for (const mat of mats) {
+                if (mat.userData && mat.userData._camOccOrig !== undefined) {
+                  const orig = mat.userData._camOccOrig as { opacity: number; transparent: boolean; depthWrite: boolean };
+                  mat.opacity = orig.opacity;
+                  mat.transparent = orig.transparent;
+                  mat.depthWrite = orig.depthWrite;
+                  mat.needsUpdate = true;
+                }
+              }
+            });
+            entry.camFadedActive = false;
+          }
+        } else {
+          entry.camFadedActive = true;
+          entry.group.traverse((child) => {
+            if (!(child instanceof THREE.Mesh) || !child.material) return;
+            const applyFade = (mat: THREE.Material, idx: number, list: THREE.Material[] | null) => {
+              let m = mat;
+              if (!m.userData?._camOccCloned) {
+                m = m.clone();
+                m.userData = {
+                  ...m.userData,
+                  _camOccCloned: true,
+                  _camOccOrig: {
+                    opacity: m.opacity,
+                    transparent: m.transparent,
+                    depthWrite: m.depthWrite,
+                  },
+                };
+                if (list) list[idx] = m;
+                else child.material = m;
+              }
+              const orig = m.userData._camOccOrig as { opacity: number; transparent: boolean; depthWrite: boolean };
+              m.transparent = true;
+              m.depthWrite = false;
+              m.opacity = orig.opacity * nextFade;
+            };
+            if (Array.isArray(child.material)) {
+              for (let mi = 0; mi < child.material.length; mi++) {
+                applyFade(child.material[mi], mi, child.material);
+              }
+            } else {
+              applyFade(child.material, 0, null);
+            }
+          });
+        }
+      });
+
       renderer.render(scene, camera);
 
       if (isSoftwareGl) {
@@ -7592,6 +7958,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         oceanBedMesh.geometry.dispose();
         oceanBedMesh = null;
       }
+      ambientWildlifeRoot.clear();
+      butterflyWingLGeo.dispose();
+      butterflyWingRGeo.dispose();
+      birdBodyGeo.dispose();
+      birdWingLGeo.dispose();
+      birdWingRGeo.dispose();
+      butterflyMats.forEach((m) => m.dispose());
+      birdMats.forEach((m) => m.dispose());
       grassTuftGeo.dispose();
       grassMaterial.dispose();
       sandPebbleGeo.dispose();
@@ -7744,30 +8118,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     if (firstSight || a.stage === 'hit') {
       sceneSyncRef.current?.focusOnAction(a.attackerId, a.targetId);
     }
-    let text = '';
-    if (a.stage === 'done' && a.hit === false) {
-      text = a.fumble ? 'Falha crítica! Errou!' : `Errou! (${a.hitTotal} vs CA ${a.targetAc})`;
-    } else if (a.stage === 'damage' && a.hit) {
-      text = a.crit ? 'CRÍTICO!' : `Acertou! (${a.hitTotal} vs CA ${a.targetAc})`;
-    } else if (a.stage === 'done' && a.hitWhileDown) {
-      text =
-        a.deathOutcome === 'dead'
-          ? 'Morreu!'
-          : `-${a.deathFailsAdded || 1} salvaguarda (${a.deathFailures}/3)`;
-    } else if (a.stage === 'done' && typeof a.damageTotal === 'number') {
-      text = `-${a.damageTotal} PV${a.crit ? ' (crítico)' : ''}${
-        a.deathOutcome === 'dead' ? ' · Morreu!' : a.downed ? ' · Caiu!' : ''
-      }`;
-    }
-    if (text) {
-      sceneSyncRef.current?.showSpeech({
-        id: `cb-${key}`,
-        miniId: a.targetId,
-        text,
-        sceneId: roomState?.combat?.sceneId || '',
-        shout: true,
-      });
-    }
+    // Resultado de acerto/dano já é exibido no banner escuro do CombatOverlay (sem balão branco flutuante)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [combatAction?.id, combatAction?.stage]);
 

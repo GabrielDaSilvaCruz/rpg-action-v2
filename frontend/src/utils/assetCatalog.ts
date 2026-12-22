@@ -465,6 +465,8 @@ const NATURE_ITEMS: CuratedAssetItem[] = [
   makePropItem('q-nature-fern', 'Samambaia', 'nature', 'nature/fern.glb', { footprint: 1, scaleMultiplier: 0.85, collision: false }),
   makePropItem('q-nature-flowers', 'Grupo de Flores', 'nature', 'nature/flowers.glb', { footprint: 1, scaleMultiplier: 0.85, collision: false }),
   makePropItem('q-nature-rock-path', 'Caminho de Pedras', 'nature', 'nature/rock_path.glb', { footprint: 1, scaleMultiplier: 1.0, collision: false }),
+  makePropItem('ambient-butterflies', '🦋 Borboletas Voando', 'nature', 'nature/flowers.glb', { footprint: 1, scaleMultiplier: 0.55, collision: false, color: '#f0cf82' }),
+  makePropItem('ambient-birds', '🐦 Pássaros Pequenos Voando', 'nature', 'nature/bush_flowers.glb', { footprint: 1, scaleMultiplier: 0.55, collision: false, color: '#7dd3fc' }),
 ];
 
 const LOOT_ITEMS: CuratedAssetItem[] = [

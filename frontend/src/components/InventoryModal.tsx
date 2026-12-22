@@ -4,6 +4,7 @@ import {
   Backpack,
   Coins,
   FlaskConical,
+  Gift,
   Heart,
   Package,
   Shield,
@@ -22,6 +23,8 @@ import { ModelPreview3D } from './ModelPreview3D';
 
 interface InventoryModalProps {
   mini: MiniatureData;
+  allies?: MiniatureData[];
+  initialAllyId?: string | null;
   inCombat?: boolean;
   canEdit?: boolean;
   embedded?: boolean;
@@ -46,6 +49,8 @@ function resolveItemModelUrl(item: InventoryItem): string {
 
 export const InventoryModal: React.FC<InventoryModalProps> = ({
   mini,
+  allies = [],
+  initialAllyId = null,
   inCombat = false,
   canEdit = true,
   embedded = false,
@@ -56,6 +61,21 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   onNotice,
 }) => {
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
+  const [selectedAllyId, setSelectedAllyId] = useState<string>(() => {
+    if (initialAllyId && allies.some((a) => a.id === initialAllyId)) return initialAllyId;
+    return allies[0]?.id || '';
+  });
+  useEffect(() => {
+    if (initialAllyId && allies.some((a) => a.id === initialAllyId)) {
+      setSelectedAllyId(initialAllyId);
+    } else if (!allies.some((a) => a.id === selectedAllyId)) {
+      setSelectedAllyId(allies[0]?.id || '');
+    }
+  }, [initialAllyId, allies, selectedAllyId]);
+  const selectedAlly = useMemo(
+    () => allies.find((a) => a.id === selectedAllyId) || allies[0] || null,
+    [allies, selectedAllyId]
+  );
   const notify = (msg: string) => {
     onNotice?.(msg);
     setInlineNotice(msg);
@@ -228,6 +248,61 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     notify(
       `Equipou ${item.name} (${targetHand === 'right' ? 'Mão Direita' : 'Mão Esquerda'})!`
     );
+  };
+
+  const handleGiveOrUseOnAlly = (item: InventoryItem, mode: 'give' | 'use') => {
+    if (!canEdit || !selectedAlly) return;
+    const isSyntheticEquipped = item.id.startsWith('eq-');
+    const nextInv = isSyntheticEquipped
+      ? rawInventory.filter((it) => it.weaponId !== item.weaponId)
+      : rawInventory
+          .map((it) => (it.id === item.id ? { ...it, quantity: (it.quantity || 1) - 1 } : it))
+          .filter((it) => (it.quantity || 0) > 0);
+
+    const giverPatch: Partial<MiniatureData> = { inventory: nextInv };
+    const stillHas = nextInv.some((it) => item.weaponId && it.weaponId === item.weaponId);
+    if (!stillHas && item.weaponId && isModular) {
+      const nextEq = { ...currentEq };
+      if (nextEq.rightHandWeapon === item.weaponId) nextEq.rightHandWeapon = 'none';
+      if (nextEq.leftHandWeapon === item.weaponId) nextEq.leftHandWeapon = 'none';
+      giverPatch.modularEquipment = nextEq;
+    }
+    onUpdateMini(mini.id, giverPatch);
+
+    if (mode === 'use' && item.kind === 'potion_hp') {
+      const heal = item.healHp || 15;
+      const curHp = typeof selectedAlly.hp === 'number' ? selectedAlly.hp : selectedAlly.maxHp || 30;
+      const maxHp = selectedAlly.maxHp || Math.max(curHp, 30);
+      const nextHp = Math.min(maxHp, curHp + heal);
+      onUpdateMini(selectedAlly.id, { hp: nextHp });
+      notify(`🧪 Curou ${selectedAlly.name} (+${nextHp - curHp} PV)!`);
+      return;
+    }
+
+    // Transfere 1 unidade do item para a bolsa do aliado escolhido
+    const allyInv: InventoryItem[] = Array.isArray(selectedAlly.inventory)
+      ? [...selectedAlly.inventory]
+      : [];
+    const existingIdx = allyInv.findIndex(
+      (it) =>
+        it.kind === item.kind &&
+        it.name === item.name &&
+        (it.weaponId || '') === (item.weaponId || '')
+    );
+    if (existingIdx >= 0) {
+      allyInv[existingIdx] = {
+        ...allyInv[existingIdx],
+        quantity: (allyInv[existingIdx].quantity || 1) + 1,
+      };
+    } else {
+      allyInv.push({
+        ...item,
+        id: `gift-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        quantity: 1,
+      });
+    }
+    onUpdateMini(selectedAlly.id, { inventory: allyInv });
+    notify(`🎁 ${item.name} entregue para ${selectedAlly.name}!`);
   };
 
   const handleDropItem = (item: InventoryItem) => {
@@ -580,6 +655,47 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                       <Shield className="w-4 h-4" />
                       <span>[E] Vestir Armadura</span>
                     </button>
+                  )}
+
+                  {allies.length > 0 && selectedAlly && (
+                    <div className="rounded-[3px] border border-[#c4a363]/55 bg-[#1b1916] p-2 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-[0.14em] text-[#d1ad69]">
+                        <span className="flex items-center gap-1">
+                          <Gift className="w-3 h-3" /> Dar / Usar em Aliado
+                        </span>
+                      </div>
+                      <select
+                        value={selectedAlly.id}
+                        onChange={(e) => setSelectedAllyId(e.target.value)}
+                        className="rafael-input w-full px-2 py-1 text-xs"
+                      >
+                        {allies.map((a) => (
+                          <option key={a.id} value={a.id} className="bg-[#1b1916] text-[#e8ddc2]">
+                            {a.name} ({a.hp}/{a.maxHp} PV)
+                          </option>
+                        ))}
+                      </select>
+                      <div className="flex gap-1.5">
+                        {selectedItem.kind === 'potion_hp' && (
+                          <button
+                            type="button"
+                            onClick={() => handleGiveOrUseOnAlly(selectedItem, 'use')}
+                            className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded-[3px] bg-emerald-800/80 hover:bg-emerald-700 border border-emerald-400/50 text-emerald-50 cursor-pointer"
+                          >
+                            <FlaskConical className="w-3.5 h-3.5" />
+                            <span>Curar Aliado</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleGiveOrUseOnAlly(selectedItem, 'give')}
+                          className="rafael-btn-primary flex-1 flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-semibold cursor-pointer"
+                        >
+                          <Gift className="w-3.5 h-3.5" />
+                          <span>Dar Item</span>
+                        </button>
+                      </div>
+                    </div>
                   )}
 
                   {onDropItem && (

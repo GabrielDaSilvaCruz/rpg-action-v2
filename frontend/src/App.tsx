@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { findInteractTarget, shortName, type InteractTarget } from './utils/interactTargets';
 import { InteractPrompt } from './components/InteractPrompt';
+import { DiceRollToast } from './components/DiceRollToast';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { auth, testConnection } from './firebase';
 import {
@@ -5342,6 +5343,8 @@ export default function App() {
       )}
 
       {/* Indicador discreto quando o personagem está levando um copo na mão */}
+      {!inLobby && <DiceRollToast recentRolls={roomState.recentRolls} />}
+
       {!inLobby &&
         !roomState.combat?.active &&
         canInteractWithEnter &&
@@ -5355,21 +5358,22 @@ export default function App() {
             minis.find((m) => !m.isPropOnly && (m.sceneId || 'scene-default') === viewSceneId && m.ownerName === userName);
           if (!actor?.heldDrink) return null;
           return (
-            <div className="fixed left-1/2 bottom-16 z-[52] -translate-x-1/2 flex items-center gap-2 rounded-full border border-amber-400/50 bg-[#0d1017]/90 px-3.5 py-1.5 text-xs text-amber-100 shadow-lg backdrop-blur-sm">
-              <span>
-                {actor.heldDrink.kind === 'wine' ? '🍷' : '🍺'} {actor.heldDrink.name} ({actor.heldDrink.sipsLeft ?? 1} goles)
+            <div className="rafael-dialogue fixed left-4 bottom-4 z-[52] flex items-center gap-2.5 px-3.5 py-2 text-xs text-[#e8ddc2] backdrop-blur-sm">
+              <span className="tracking-[0.02em]">
+                {actor.heldDrink.kind === 'wine' ? '🍷' : '🍺'} {actor.heldDrink.name}{' '}
+                <span className="text-[#bda36c]">({actor.heldDrink.sipsLeft ?? 1} goles)</span>
               </span>
               <button
                 type="button"
                 onClick={() => handleSipHeldDrink(actor)}
-                className="px-2 py-0.5 rounded-full bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-[11px] cursor-pointer"
+                className="rafael-btn-primary px-2.5 py-1 text-[10px] font-semibold cursor-pointer"
               >
                 [G] Beber
               </button>
               <button
                 type="button"
                 onClick={() => handleUpdateMini(actor.id, { heldDrink: null })}
-                className="px-2 py-0.5 rounded-full bg-stone-800 hover:bg-stone-700 text-stone-300 text-[11px] cursor-pointer"
+                className="rafael-btn px-2 py-1 text-[10px] cursor-pointer"
               >
                 Guardar
               </button>
@@ -5491,15 +5495,29 @@ export default function App() {
         />
       )}
 
-      {!inLobby && combatBagMiniId && roomState.miniatures[combatBagMiniId] && (
-        <InventoryModal
-          mini={roomState.miniatures[combatBagMiniId]}
-          inCombat={Boolean(roomState.combat?.active)}
-          onUpdateMini={handleUpdateMini}
-          onDropItem={handleDropItemOnGround}
-          onClose={() => setCombatBagMiniId(null)}
-        />
-      )}
+      {!inLobby && combatBagMiniId && roomState.miniatures[combatBagMiniId] && (() => {
+        const bagOwner = roomState.miniatures[combatBagMiniId];
+        const bagScene = bagOwner.sceneId || viewSceneId || 'scene-default';
+        const ownerIsMonster = Boolean(bagOwner.sheet?.isMonster);
+        const sceneAllies = Object.values(roomState.miniatures).filter(
+          (m) =>
+            m.id !== bagOwner.id &&
+            !m.isPropOnly &&
+            (m.sceneId || 'scene-default') === bagScene &&
+            Boolean(m.sheet?.isMonster) === ownerIsMonster
+        );
+        return (
+          <InventoryModal
+            mini={bagOwner}
+            allies={sceneAllies}
+            initialAllyId={combatFocusTargetId}
+            inCombat={Boolean(roomState.combat?.active)}
+            onUpdateMini={handleUpdateMini}
+            onDropItem={handleDropItemOnGround}
+            onClose={() => setCombatBagMiniId(null)}
+          />
+        );
+      })()}
 
       {!inLobby && toolMode === 'attack' && (
         <div className="fixed left-1/2 top-16 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border border-rose-500/70 bg-rose-950/90 px-3.5 py-1.5 text-xs font-semibold text-rose-100 shadow-lg">

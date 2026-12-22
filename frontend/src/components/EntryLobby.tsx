@@ -75,18 +75,18 @@ export const EntryLobby: React.FC<EntryLobbyProps> = ({
 
   return (
     <div className="fixed inset-0 z-30 flex flex-col justify-between p-6 md:p-10 pointer-events-none">
-      {/* Subtle dark left vignette so title lockup has crisp contrast against live 3D board */}
+      {/* Subtle dark warm vignette matching Rafael's atmospheric castelo overlay */}
       <div
         className="absolute inset-0 pointer-events-none"
         style={{
           background:
-            'linear-gradient(90deg, rgba(11,14,19,0.88) 0%, rgba(11,14,19,0.52) 45%, rgba(11,14,19,0.12) 100%)',
+            'linear-gradient(90deg, rgba(16,23,22,0.92) 0%, rgba(18,26,27,0.62) 45%, rgba(11,18,23,0.16) 100%), radial-gradient(ellipse at 24% 48%, rgba(138,112,67,0.14), transparent 56%)',
         }}
       />
 
       {/* Top Brand Lockup */}
-      <div className="relative z-10 flex items-center gap-3.5 pointer-events-auto max-w-fit">
-        <div className="relative w-12 h-12 md:w-14 md:h-14 rounded-full p-0.5 bg-gradient-to-br from-amber-400 via-amber-600 to-amber-900 shadow-[0_0_20px_rgba(245,158,11,0.35)] shrink-0">
+      <div className="relative z-10 flex items-center gap-3.5 pointer-events-auto max-w-fit pb-3 border-b border-[#c4a363]/30">
+        <div className="rafael-seal w-12 h-12 md:w-14 md:h-14 p-1 shrink-0">
           <img
             src="/logo.png"
             alt="RPG Ação Logo"
@@ -94,73 +94,81 @@ export const EntryLobby: React.FC<EntryLobbyProps> = ({
           />
         </div>
         <div>
-          <h1 className="font-display text-2xl md:text-3xl font-bold tracking-wide text-transparent bg-clip-text bg-gradient-to-r from-amber-300 via-amber-200 to-amber-400 leading-none drop-shadow">
+          <p className="text-[10px] tracking-[0.23em] uppercase text-[#bda36c] mb-1">
+            ✧ Crônicas &amp; Tabuleiro 3D
+          </p>
+          <h1
+            className="font-display text-2xl md:text-3xl font-medium tracking-[0.06em] text-[#e8d7ad] leading-none"
+            style={{ textShadow: '0 2px 16px rgba(5,8,8,0.7)' }}
+          >
             RPG Ação
           </h1>
-          <p className="text-xs text-stone-400 mt-1">
-            Tabuleiro virtual de RPG · Mapas 3D · Dados físicos · Fichas & Nuvem
+          <p className="text-xs text-[#c1b9a6] mt-1 tracking-[0.025em]">
+            Mapas 3D · Dados físicos · Fichas &amp; Memórias na Nuvem
           </p>
         </div>
       </div>
 
-      {/* Left-aligned Solid Entry Panel leaving 60%+ of live 3D diorama visible */}
+      {/* Left-aligned Antique Gold Panel leaving 60%+ of live 3D diorama visible */}
       <form
         onSubmit={handleSubmit}
-        className="relative z-10 w-full max-w-md bg-[#12161e]/95 border border-stone-700/60 rounded-xl p-6 shadow-2xl pointer-events-auto"
+        className="rafael-panel relative z-10 w-full max-w-md p-6 md:p-7 pointer-events-auto"
       >
-        <div className="flex items-center gap-3 mb-3.5 pb-3 border-b border-stone-800">
-          <img
-            src="/logo.png"
-            alt="RPG Logo"
-            className="w-10 h-10 rounded-full object-cover border border-amber-500/60 shadow-[0_0_12px_rgba(245,158,11,0.25)]"
-          />
+        <div className="flex items-center gap-3.5 mb-4 pb-3.5 border-b border-[#aa8d55]/35">
+          <div className="rafael-seal w-11 h-11 p-0.5 shrink-0">
+            <img
+              src="/logo.png"
+              alt="RPG Logo"
+              className="w-full h-full rounded-full object-cover"
+            />
+          </div>
           <div>
-            <h2 className="font-display text-lg font-semibold text-stone-100 leading-tight">
+            <p className="text-[9px] tracking-[0.22em] uppercase text-[#bda36c] mb-0.5">
+              PORTÃO DA JORNADA
+            </p>
+            <h2 className="font-display text-xl font-medium text-[#e8d7ad] leading-tight">
               Entrar na Mesa
             </h2>
-            <span className="text-[11px] text-stone-400">
-              Escolha seu papel e acesse o tabuleiro 3D
-            </span>
           </div>
         </div>
 
         {/* Role Selector */}
-        <div className="grid grid-cols-2 gap-2.5 mb-3">
+        <div className="grid grid-cols-2 gap-2.5 mb-3.5">
           <button
             type="button"
             onClick={() => handleRoleSelect('gm')}
-            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg border text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-[3px] border text-xs uppercase tracking-[0.09em] transition-all whitespace-nowrap cursor-pointer ${
               role === 'gm'
-                ? 'bg-amber-600/20 border-amber-500 text-amber-300'
-                : 'bg-[#191f2a] border-stone-700/70 text-stone-300 hover:border-stone-500'
+                ? 'border-[#d0ad62] bg-gradient-to-b from-[#5a4829] to-[#342a1c] text-[#f0d58c] shadow-[0_0_16px_rgba(214,175,93,0.22)]'
+                : 'border-[#89734d]/60 bg-[#201d18] text-[#c5b99c] hover:border-[#d0ad62] hover:bg-[#39301f] hover:text-[#f2d990]'
             }`}
           >
-            <Crown className="w-4 h-4 shrink-0" />
+            <Crown className="w-3.5 h-3.5 shrink-0" />
             <span>Mestre (GM)</span>
           </button>
           <button
             type="button"
             onClick={() => handleRoleSelect('player')}
-            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg border text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-[3px] border text-xs uppercase tracking-[0.09em] transition-all whitespace-nowrap cursor-pointer ${
               role === 'player'
-                ? 'bg-sky-600/20 border-sky-500 text-sky-300'
-                : 'bg-[#191f2a] border-stone-700/70 text-stone-300 hover:border-stone-500'
+                ? 'border-[#d0ad62] bg-gradient-to-b from-[#5a4829] to-[#342a1c] text-[#f0d58c] shadow-[0_0_16px_rgba(214,175,93,0.22)]'
+                : 'border-[#89734d]/60 bg-[#201d18] text-[#c5b99c] hover:border-[#d0ad62] hover:bg-[#39301f] hover:text-[#f2d990]'
             }`}
           >
-            <Shield className="w-4 h-4 shrink-0" />
+            <Shield className="w-3.5 h-3.5 shrink-0" />
             <span>Jogador</span>
           </button>
         </div>
 
-        <p className="text-xs text-stone-400 mb-4 leading-relaxed">
+        <p className="text-xs text-[#c0b49a] mb-4 leading-relaxed">
           {role === 'gm'
-            ? 'Modo Mestre: construa o cenario do zero ou escolha modelos prontos, adicione monstros, personagens extras e controle a trilha sonora.'
-            : 'Modo Jogador: adicione seu personagem (1 proprio), preencha sua ficha, role dados 3D e controle personagens extras liberados pelo Mestre.'}
+            ? 'Modo Mestre: construa o cenário do zero ou escolha modelos prontos, adicione monstros, personagens extras e controle a trilha sonora.'
+            : 'Modo Jogador: adicione seu personagem, preencha sua ficha, role dados 3D e explore os reinos em tempo real.'}
         </p>
 
-        <div className="space-y-3 mb-4">
+        <div className="space-y-3 mb-5">
           <div>
-            <label className="block text-xs font-medium text-stone-300 mb-1">
+            <label className="block text-[10px] uppercase tracking-[0.18em] text-[#bda36c] mb-1.5">
               Seu Nome
             </label>
             <input
@@ -169,14 +177,14 @@ export const EntryLobby: React.FC<EntryLobbyProps> = ({
               onChange={(e) => setName(e.target.value)}
               maxLength={28}
               placeholder="Ex: Mestre Eldrin"
-              className="w-full px-3 py-2 text-sm bg-[#0c0f15] border border-stone-700/80 rounded-lg text-stone-100 focus:outline-none focus:border-amber-500"
+              className="rafael-input w-full px-3 py-2 text-sm"
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-stone-300 mb-1">
-                Codigo da Sala
+              <label className="block text-[10px] uppercase tracking-[0.18em] text-[#bda36c] mb-1.5">
+                Código da Sala
               </label>
               <input
                 type="text"
@@ -184,13 +192,13 @@ export const EntryLobby: React.FC<EntryLobbyProps> = ({
                 onChange={(e) => setRoomId(e.target.value.toUpperCase())}
                 maxLength={16}
                 placeholder="MESA-01"
-                className="w-full px-3 py-2 text-sm font-mono-tabular bg-[#0c0f15] border border-stone-700/80 rounded-lg text-stone-100 focus:outline-none focus:border-amber-500"
+                className="rafael-input w-full px-3 py-2 text-sm font-mono-tabular"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-stone-300 mb-1">
-                Cor do Marcador
+              <label className="block text-[10px] uppercase tracking-[0.18em] text-[#bda36c] mb-1.5">
+                Cor do Selo
               </label>
               <div className="flex items-center gap-2 h-[38px]">
                 {USER_COLORS.map((c) => (
@@ -200,7 +208,7 @@ export const EntryLobby: React.FC<EntryLobbyProps> = ({
                     onClick={() => setColor(c)}
                     aria-label={`Cor ${c}`}
                     className={`w-6 h-6 rounded-full border-2 transition-transform cursor-pointer ${
-                      color === c ? 'border-white scale-110' : 'border-transparent opacity-70 hover:opacity-100'
+                      color === c ? 'border-[#f0cf82] scale-110 shadow-[0_0_10px_rgba(240,207,130,0.5)]' : 'border-[#92794e]/50 opacity-75 hover:opacity-100'
                     }`}
                     style={{ backgroundColor: c }}
                   />
@@ -212,7 +220,7 @@ export const EntryLobby: React.FC<EntryLobbyProps> = ({
 
         <button
           type="submit"
-          className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-amber-600 hover:bg-amber-500 text-stone-950 font-semibold text-sm rounded-lg transition-colors cursor-pointer"
+          className="rafael-btn-primary w-full flex items-center justify-center gap-2 py-3 px-4 text-xs font-medium cursor-pointer"
         >
           <span>Entrar na Mesa</span>
           <ArrowRight className="w-4 h-4" />

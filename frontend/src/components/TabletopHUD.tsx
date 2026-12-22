@@ -92,6 +92,7 @@ import {
   tileKey,
 } from '../types/vtt';
 import { buildMapPreset, MAP_PRESET_OPTIONS } from '../utils/mapPresets';
+import { DieShapeIcon } from './DieShapeIcon';
 import {
   AnnotationBrush,
   CameraPreset,
@@ -2491,7 +2492,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 title={`Rolar d20 ${diceModifier !== 0 ? (diceModifier > 0 ? `+${diceModifier}` : `${diceModifier}`) : ''}`}
                 className="flex items-center gap-1 px-2.5 py-1 text-xs font-bold font-mono text-stone-200 hover:text-amber-300 hover:bg-[#1c2230] rounded-lg transition-colors cursor-pointer"
               >
-                <Dices className="w-3.5 h-3.5 text-amber-400" />
+                <DieShapeIcon sides={20} className="w-4 h-4 text-amber-400" strokeColor="#d1ad69" />
                 <span>d20{diceModifier !== 0 ? (diceModifier > 0 ? `+${diceModifier}` : diceModifier) : ''}</span>
               </button>
 
@@ -2582,7 +2583,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   </button>
                 </div>
 
-                {/* Dice Grid */}
+                {/* Dice Grid com ícone fiel de cada dado (d4, d6, d8, d10, d12, d20, d100) */}
                 <div className="grid grid-cols-4 gap-1.5 mb-2.5">
                   {[4, 6, 8, 10, 12, 20, 100].map((d) => (
                     <button
@@ -2592,9 +2593,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         onRollDice(d, diceModifier);
                         setDicePaletteOpen(false);
                       }}
-                      className="py-1.5 px-1.5 text-xs font-mono font-bold bg-[#161c28] hover:bg-amber-500 hover:text-stone-950 border border-stone-700/60 rounded-lg transition-all cursor-pointer text-center"
+                      className="flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 text-[11px] font-mono font-bold bg-[#161c28] hover:bg-amber-500 hover:text-stone-950 border border-stone-700/60 rounded-lg transition-all cursor-pointer text-center"
                     >
-                      d{d}
+                      <DieShapeIcon sides={d} className="w-5 h-5" />
+                      <span>d{d}</span>
                     </button>
                   ))}
                   <button
@@ -2603,9 +2605,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       onRollDice(20, diceModifier);
                       setDicePaletteOpen(false);
                     }}
-                    className="py-1.5 px-1.5 text-xs font-mono font-bold bg-amber-600/80 hover:bg-amber-500 text-stone-950 rounded-lg transition-all cursor-pointer text-center shadow-sm"
+                    className="flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 text-[11px] font-mono font-bold bg-amber-600/80 hover:bg-amber-500 text-stone-950 rounded-lg transition-all cursor-pointer text-center shadow-sm"
                   >
-                    d20★
+                    <DieShapeIcon sides={20} className="w-5 h-5" strokeColor="#1b1916" fillColor="rgba(255,255,255,0.2)" />
+                    <span>d20★</span>
                   </button>
                 </div>
 
@@ -2633,18 +2636,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
             )}
           </div>
         </div>
-
-        {toolMode === 'game' && (
-          <div className="pointer-events-none fixed bottom-5 left-1/2 z-30 -translate-x-1/2 rounded-xl border border-emerald-500/30 bg-[#10151d]/90 px-4 py-2 text-center text-[11px] text-stone-200 shadow-xl backdrop-blur">
-            <span className="font-semibold text-emerald-300">W/S</span> frente/trás
-            <span className="mx-2 text-stone-600">|</span>
-            <span className="font-semibold text-emerald-300">A/D ou mouse</span> girar
-            <span className="mx-2 text-stone-600">|</span>
-            <span className="font-semibold text-emerald-300">Shift</span> correr
-            <span className="mx-2 text-stone-600">|</span>
-            <span className="font-semibold text-emerald-300">Shift+S</span> giro 180°
-          </div>
-        )}
       </div>
 
       {/* Painel transparente de atalhos na lateral esquerda (não bloqueia cliques no mapa) */}
@@ -8097,17 +8088,30 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         />
       )}
 
-      {inventoryMiniId && roomState?.miniatures[inventoryMiniId] && (
-        <InventoryModal
-          mini={roomState.miniatures[inventoryMiniId]}
-          inCombat={Boolean(roomState?.combat?.active)}
-          onUpdateMini={onUpdateMini}
-          onDropItem={onDropItem}
-          onOpenCustomizer={() => setModularCustomizerMiniId(inventoryMiniId)}
-          onNotice={(msg) => showToast(msg)}
-          onClose={() => setInventoryMiniId(null)}
-        />
-      )}
+      {inventoryMiniId && roomState?.miniatures[inventoryMiniId] && (() => {
+        const bagOwner = roomState.miniatures[inventoryMiniId];
+        const bagScene = bagOwner.sceneId || 'scene-default';
+        const ownerIsMonster = Boolean(bagOwner.sheet?.isMonster);
+        const sceneAllies = Object.values(roomState.miniatures).filter(
+          (m) =>
+            m.id !== bagOwner.id &&
+            !m.isPropOnly &&
+            (m.sceneId || 'scene-default') === bagScene &&
+            Boolean(m.sheet?.isMonster) === ownerIsMonster
+        );
+        return (
+          <InventoryModal
+            mini={bagOwner}
+            allies={sceneAllies}
+            inCombat={Boolean(roomState?.combat?.active)}
+            onUpdateMini={onUpdateMini}
+            onDropItem={onDropItem}
+            onOpenCustomizer={() => setModularCustomizerMiniId(inventoryMiniId)}
+            onNotice={(msg) => showToast(msg)}
+            onClose={() => setInventoryMiniId(null)}
+          />
+        );
+      })()}
 
       {customCreateMode && (
         <ModularCustomizerModal

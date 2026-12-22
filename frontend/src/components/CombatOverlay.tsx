@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import type { CombatAction, MiniatureData, RoomState, Role } from '../types/vtt';
+import { getCachedMiniPortrait, getMiniPortraitKey, requestMiniPortrait } from '../utils/portraitSnapshot';
 
 type CombatEntry = NonNullable<RoomState['combat']>['entries'][number];
 import { resolveMiniSheet } from '../utils/sheetTemplates';
@@ -152,7 +153,27 @@ function PortraitAvatar({
   size?: 'sm' | 'md' | 'lg' | 'xl';
 }) {
   const color = mini?.color || (entry.isMonster ? '#be123c' : '#d97706');
-  const avatarSrc = mini?.format === 'image' ? mini?.remoteUrl : undefined;
+  const portraitKey = getMiniPortraitKey(mini);
+  const [renderedPortrait, setRenderedPortrait] = useState<string | null>(() =>
+    getCachedMiniPortrait(mini)
+  );
+
+  useEffect(() => {
+    const cached = getCachedMiniPortrait(mini);
+    if (cached) {
+      setRenderedPortrait(cached);
+      return;
+    }
+    let cancelled = false;
+    void requestMiniPortrait(mini).then((url) => {
+      if (!cancelled && url) setRenderedPortrait(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [portraitKey]);
+
+  const avatarSrc = mini?.format === 'image' ? mini?.remoteUrl : renderedPortrait || undefined;
   const dim =
     size === 'xl'
       ? 'w-16 h-16 text-lg'
@@ -164,9 +185,9 @@ function PortraitAvatar({
 
   return (
     <div
-      className={`${dim} relative overflow-hidden rounded-sm shrink-0 flex items-center justify-center font-display font-bold text-stone-100 select-none`}
+      className={`${dim} relative overflow-hidden rounded-sm shrink-0 flex items-center justify-center font-display font-bold text-stone-100 select-none border border-[#c4a363]/45`}
       style={{
-        background: `radial-gradient(circle at 30% 25%, ${color}cc, #0b0d12 85%)`,
+        background: `radial-gradient(circle at 50% 30%, ${color}99, #12100d 88%)`,
       }}
     >
       {avatarSrc ? (
@@ -256,6 +277,7 @@ export default function CombatOverlay(props: CombatOverlayProps) {
   }, [deathEvent?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [hoveredAttackIdx, setHoveredAttackIdx] = useState<number>(0);
+  const [targetPickerOpen, setTargetPickerOpen] = useState<boolean>(false);
   const [stanceByMini, setStanceByMini] = useState<Record<string, StanceKind>>({});
 
   useEffect(() => {
@@ -292,31 +314,38 @@ export default function CombatOverlay(props: CombatOverlayProps) {
     return [{ name: 'Ataque Básico', bonus: '+3', damage: '1d8+2', range: 1, needsHit: true }];
   }, [activeMini]);
 
-  // Lista de oponentes vivos para o seletor de alvo Expedition 33
+  // Lista de todos os alvos vivos (inimigos primeiro, depois aliados — permite mirar em qualquer um)
   const opponentEntries = useMemo(() => {
     if (!combat?.entries) return [];
-    return combat.entries.filter((ent) => {
+    const alive = combat.entries.filter((ent) => {
       if (ent.miniId === activeMini?.id) return false;
       const m = roomState.miniatures[ent.miniId];
-      const isMon = Boolean(ent.isMonster ?? m?.sheet?.isMonster);
-      if (isMon === activeIsMonster) return false;
       const hp = typeof m?.hp === 'number' ? m.hp : ent.hp;
       return typeof hp !== 'number' || hp > 0;
     });
+    const enemies = alive.filter((ent) => {
+      const m = roomState.miniatures[ent.miniId];
+      return Boolean(ent.isMonster ?? m?.sheet?.isMonster) !== activeIsMonster;
+    });
+    const allies = alive.filter((ent) => {
+      const m = roomState.miniatures[ent.miniId];
+      return Boolean(ent.isMonster ?? m?.sheet?.isMonster) === activeIsMonster;
+    });
+    return [...enemies, ...allies];
   }, [combat?.entries, roomState.miniatures, activeMini?.id, activeIsMonster]);
 
-  // Alvo atualmente focado (garante que sempre aponte para um inimigo válido)
-  const resolvedTargetEntry = useMemo(() => {
-    if (opponentEntries.length === 0) return null;
-    if (focusTargetId) {
-      const match = opponentEntries.find((e) => e.miniId === focusTargetId);
-      if (match) return match;
-    }
-    if (!activeMini) return opponentEntries[0];
-    // Mais próximo do combatente ativo
-    let best = opponentEntries[0];
+  // Inimigo padrão mais próximo (sempre começa travado em um inimigo)
+  const defaultEnemyEntry = useMemo(() => {
+    const enemies = opponentEntries.filter((ent) => {
+      const m = roomState.miniatures[ent.miniId];
+      return Boolean(ent.isMonster ?? m?.sheet?.isMonster) !== activeIsMonster;
+    });
+    const pool = enemies.length > 0 ? enemies : opponentEntries;
+    if (pool.length === 0) return null;
+    if (!activeMini) return pool[0];
+    let best = pool[0];
     let bestD2 = Infinity;
-    for (const ent of opponentEntries) {
+    for (const ent of pool) {
       const m = roomState.miniatures[ent.miniId];
       if (!m) continue;
       const d2 = (m.x - activeMini.x) ** 2 + (m.z - activeMini.z) ** 2;
@@ -326,7 +355,26 @@ export default function CombatOverlay(props: CombatOverlayProps) {
       }
     }
     return best;
-  }, [opponentEntries, focusTargetId, activeMini, roomState.miniatures]);
+  }, [opponentEntries, activeMini, activeIsMonster, roomState.miniatures]);
+
+  // Ao trocar de turno, garante que o alvo inicial volte a ficar travado no inimigo padrão
+  useEffect(() => {
+    setTargetPickerOpen(false);
+    if (!active || phase !== 'turns') return;
+    if (defaultEnemyEntry) {
+      onSelectFocusTarget(defaultEnemyEntry.miniId);
+    }
+  }, [active, phase, combat?.turnIndex, activeMini?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Alvo atualmente focado (pode ser inimigo ou aliado se o jogador escolheu; padrão é inimigo)
+  const resolvedTargetEntry = useMemo(() => {
+    if (opponentEntries.length === 0) return null;
+    if (focusTargetId) {
+      const match = opponentEntries.find((e) => e.miniId === focusTargetId);
+      if (match) return match;
+    }
+    return defaultEnemyEntry;
+  }, [opponentEntries, focusTargetId, defaultEnemyEntry]);
 
   const resolvedTargetMini = resolvedTargetEntry
     ? roomState.miniatures[resolvedTargetEntry.miniId]
@@ -687,7 +735,7 @@ export default function CombatOverlay(props: CombatOverlayProps) {
       {phase === 'turns' && (
         <>
           {/* 1. TIMELINE VERTICAL DE TURNOS À ESQUERDA (Turno por personagem, ampliado estilo Expedition 33) */}
-          <div className="fixed top-16 left-4 z-40 flex flex-col items-start pointer-events-auto select-none">
+          <div className="fixed top-[106px] left-4 z-40 flex flex-col items-start pointer-events-auto select-none">
             <div className="mb-2 flex items-center gap-2 px-3 py-1 rounded-sm bg-black/70 border border-[#e7c678]/50 text-[11px] font-display font-bold uppercase tracking-[0.22em] text-[#f5dfa6] shadow-lg">
               <span>Ordem de Turno</span>
               <span className="text-stone-500">·</span>
@@ -708,10 +756,7 @@ export default function CombatOverlay(props: CombatOverlayProps) {
                     : 100;
                 const down = typeof hp === 'number' && hp <= 0;
                 const isFocusedTarget = resolvedTargetEntry?.miniId === entry.miniId;
-                const isClickableTarget =
-                  !down &&
-                  entry.miniId !== activeMini?.id &&
-                  Boolean(entry.isMonster ?? mini?.sheet?.isMonster) !== activeIsMonster;
+                const isClickableTarget = !down && entry.miniId !== activeMini?.id;
                 const isMyTurn = isCurrent && canControl && !aiActing;
 
                 return (
@@ -988,8 +1033,15 @@ export default function CombatOverlay(props: CombatOverlayProps) {
                         onClick={() => onOpenBag(activeMini.id)}
                         className="e33-skill-card flex items-center justify-between gap-2 px-3.5 py-2.5 border border-[#d6b36a]/45 text-left transition-all hover:translate-x-1 cursor-pointer"
                       >
-                        <span className="font-display text-xs font-semibold uppercase tracking-[0.13em] text-amber-100 flex items-center gap-2">
-                          <Backpack className="w-4 h-4 text-[#e7c678]" /> Bolsa / Poções
+                        <span className="font-display text-xs font-semibold uppercase tracking-[0.13em] text-amber-100 flex items-center gap-2 truncate">
+                          <Backpack className="w-4 h-4 text-[#e7c678] shrink-0" />
+                          <span className="truncate">
+                            {resolvedTargetMini &&
+                            Boolean(resolvedTargetEntry?.isMonster ?? resolvedTargetMini.sheet?.isMonster) ===
+                              activeIsMonster
+                              ? `Dar Item · ${resolvedTargetMini.name}`
+                              : 'Bolsa / Poções'}
+                          </span>
                         </span>
                         <span className="px-1.5 py-0.5 rounded-full bg-black/75 border border-[#d6b36a]/55 text-[10px] font-mono text-[#f3d487]">
                           I
@@ -1009,27 +1061,107 @@ export default function CombatOverlay(props: CombatOverlayProps) {
                       <span className="inline-block w-2.5 h-2.5 rotate-45 border border-sky-300 bg-sky-500/40" />
                     </button>
 
-                    {!attacked && sheetAttacks[hoveredAttackIdx] && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const atk = sheetAttacks[hoveredAttackIdx] || sheetAttacks[0];
-                          props.onAimAttack(activeMini.id, {
-                            name: atk.name || 'Ataque',
-                            bonus: parseBonus(atk.bonus),
-                            damage: atk.damage || '',
-                            attackIndex: hoveredAttackIdx,
-                          });
-                        }}
-                        className="e33-skill-card flex items-center justify-between gap-2 px-3.5 py-2.5 border border-[#d6b36a]/45 text-left transition-all hover:translate-x-1 cursor-pointer"
-                      >
-                        <span className="font-display text-xs font-semibold uppercase tracking-[0.13em] text-stone-200 flex items-center gap-2">
-                          <Crosshair className="w-4 h-4 text-rose-300" /> Escolher Alvo
-                        </span>
-                        <span className="text-[11px] font-mono text-stone-400">
-                          {movesLeft ?? 0}c
-                        </span>
-                      </button>
+                    {!attacked && opponentEntries.length > 0 && (
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setTargetPickerOpen((prev) => !prev)}
+                          className={`e33-skill-card w-full flex items-center justify-between gap-2 px-3.5 py-2.5 border text-left transition-all hover:translate-x-1 cursor-pointer ${
+                            targetPickerOpen
+                              ? 'border-[#f0cf82] shadow-[0_0_16px_rgba(240,207,130,0.28)]'
+                              : 'border-[#d6b36a]/45'
+                          }`}
+                        >
+                          <span className="font-display text-xs font-semibold uppercase tracking-[0.13em] text-stone-200 flex items-center gap-2">
+                            <Crosshair className="w-4 h-4 text-rose-300" /> Escolher Alvo
+                          </span>
+                          <span className="text-[10px] font-mono text-[#d1ad69]">
+                            {opponentEntries.length}
+                          </span>
+                        </button>
+
+                        {targetPickerOpen && (
+                          <div
+                            className="absolute bottom-full left-0 mb-2 z-[70] w-[268px] rounded-[3px] border border-[#c4a363]/85 p-2 shadow-[0_18px_45px_rgba(0,0,0,0.92)]"
+                            style={{ backgroundColor: 'rgba(14, 13, 11, 0.97)' }}
+                          >
+                            <div className="mb-1.5 flex items-center justify-between border-b border-[#c4a363]/35 pb-1.5 px-1">
+                              <span className="font-display text-[10px] font-bold uppercase tracking-[0.18em] text-[#f0d58c]">
+                                ✧ Escolher Alvo
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setTargetPickerOpen(false)}
+                                className="text-xs text-[#b6ab93] hover:text-[#f0cf82] cursor-pointer"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                            <div className="max-h-[240px] overflow-y-auto space-y-1.5 pr-0.5">
+                              {opponentEntries.map((ent) => {
+                                const m = roomState.miniatures[ent.miniId];
+                                const isEnemy = Boolean(ent.isMonster ?? m?.sheet?.isMonster) !== activeIsMonster;
+                                const isSelected = resolvedTargetEntry?.miniId === ent.miniId;
+                                const hpVal = typeof m?.hp === 'number' ? m.hp : ent.hp;
+                                const maxHpVal = typeof m?.maxHp === 'number' ? m.maxHp : ent.maxHp;
+                                const dist =
+                                  activeMini && m
+                                    ? Math.max(
+                                        Math.abs(Math.round(m.x) - Math.round(activeMini.x)),
+                                        Math.abs(Math.round(m.z) - Math.round(activeMini.z))
+                                      )
+                                    : null;
+                                return (
+                                  <button
+                                    key={ent.miniId}
+                                    type="button"
+                                    onClick={() => {
+                                      onSelectFocusTarget(ent.miniId);
+                                      setTargetPickerOpen(false);
+                                    }}
+                                    className={`w-full flex items-center gap-2.5 rounded-[3px] border px-2 py-1.5 text-left transition-all cursor-pointer ${
+                                      isSelected
+                                        ? 'border-[#f0cf82] bg-[#342a1c] shadow-[0_0_12px_rgba(240,207,130,0.22)]'
+                                        : 'border-[#92794e]/40 bg-[#1b1916] hover:border-[#d1ad69] hover:bg-[#27221b]'
+                                    }`}
+                                  >
+                                    <PortraitAvatar mini={m} entry={ent} size="sm" />
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center justify-between gap-1">
+                                        <span className="truncate font-display text-xs font-semibold text-[#f0e3c4]">
+                                          {ent.name}
+                                        </span>
+                                        {dist !== null && (
+                                          <span className="shrink-0 font-mono text-[10px] text-[#bda36c]">
+                                            {dist}c
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="mt-0.5 flex items-center justify-between gap-1 text-[10px]">
+                                        <span
+                                          className={`font-display uppercase tracking-[0.14em] ${
+                                            isEnemy ? 'text-rose-300' : 'text-sky-300'
+                                          }`}
+                                        >
+                                          {isEnemy ? 'Inimigo' : 'Aliado'}
+                                        </span>
+                                        {typeof hpVal === 'number' && typeof maxHpVal === 'number' && (
+                                          <span className="font-mono text-[#c5b99c]">
+                                            {hpVal}/{maxHpVal} PV
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                    {isSelected && (
+                                      <Crosshair className="h-4 w-4 shrink-0 text-[#f0cf82]" />
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     )}
 
                     <button
@@ -1397,8 +1529,11 @@ export default function CombatOverlay(props: CombatOverlayProps) {
 
       {/* ================= Banner de resultado do ataque (Clair Obscur) ================= */}
       {shownAction && (
-        <div className="pointer-events-none fixed left-1/2 top-[7.2rem] z-[50] -translate-x-1/2 w-[min(92vw,520px)]">
-          <div className="rounded-sm border-y border-[#e7c678]/65 bg-gradient-to-r from-transparent via-[#0b0d14]/92 to-transparent px-6 py-2.5 shadow-2xl text-center">
+        <div className="pointer-events-none fixed left-1/2 top-[8.6rem] z-[50] -translate-x-1/2 w-[min(92vw,520px)]">
+          <div
+            className="rounded-[3px] border border-[#c4a363]/85 px-6 py-2.5 shadow-[0_14px_38px_rgba(0,0,0,0.92)] text-center"
+            style={{ backgroundColor: 'rgba(14, 13, 11, 0.96)' }}
+          >
             <div className="font-display text-xs uppercase tracking-[0.18em] text-stone-200">
               <span className="font-bold text-[#f3d487]">{shownAction.attackerName}</span>
               {' · '}

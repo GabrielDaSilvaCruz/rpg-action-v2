@@ -27,7 +27,7 @@ export default function RootLayout({
           rel="stylesheet"
         />
       </head>
-      <body className="w-full h-full m-0 p-0 overflow-hidden bg-[#0d1015] text-stone-100 antialiased select-none">
+      <body className="w-full h-full m-0 p-0 overflow-hidden bg-[#11191a] text-[#e8ddc2] antialiased select-none">
         {children}
       </body>
     </html>

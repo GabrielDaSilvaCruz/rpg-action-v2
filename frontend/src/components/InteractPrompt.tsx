@@ -30,29 +30,30 @@ export function InteractPrompt({
       style={{ textShadow: '0 1px 3px rgba(0,0,0,0.95), 0 0 10px rgba(0,0,0,0.7)' }}
     >
       {target && (
-        <div className="mb-1 max-w-[60vw] truncate text-base font-semibold tracking-wide text-stone-100">
+        <div className="mb-1.5 max-w-[60vw] truncate font-display text-base font-medium tracking-[0.06em] text-[#e8d7ad]">
+          <span className="mr-1.5 text-[#d1ad69]">✧</span>
           {target}
         </div>
       )}
-      <div className="flex flex-wrap items-center justify-center gap-4 text-sm text-stone-200">
+      <div className="flex flex-wrap items-center justify-center gap-4 text-xs text-[#e8ddc2]">
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onActivate}
             tabIndex={-1}
-            className={`${onActivate ? 'pointer-events-auto cursor-pointer' : ''} rounded border border-stone-300/80 bg-black/40 px-1.5 py-0.5 font-mono text-[11px] font-bold uppercase text-stone-100 shadow`}
+            className={`${onActivate ? 'pointer-events-auto cursor-pointer' : ''} rounded-[3px] border border-[#c4a363]/80 bg-[#171a19]/90 px-2 py-0.5 font-mono text-[11px] font-semibold uppercase text-[#f0d58c] shadow`}
           >
             Enter
           </button>
-          <span className="font-medium uppercase tracking-[0.18em]">{action}</span>
+          <span className="font-medium uppercase tracking-[0.18em] text-[#f0d58c]">{action}</span>
         </div>
         {secondaryKey && secondaryAction && (
-          <div className="flex items-center gap-2 text-amber-200">
+          <div className="flex items-center gap-2 text-[#f0cf82]">
             <button
               type="button"
               onClick={onSecondaryActivate}
               tabIndex={-1}
-              className={`${onSecondaryActivate ? 'pointer-events-auto cursor-pointer' : ''} rounded border border-amber-300/80 bg-black/50 px-1.5 py-0.5 font-mono text-[11px] font-bold uppercase text-amber-200 shadow`}
+              className={`${onSecondaryActivate ? 'pointer-events-auto cursor-pointer' : ''} rounded-[3px] border border-[#d1ad69]/85 bg-[#27221b]/90 px-2 py-0.5 font-mono text-[11px] font-semibold uppercase text-[#f0cf82] shadow`}
             >
               {secondaryKey}
             </button>

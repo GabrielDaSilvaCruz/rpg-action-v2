@@ -119,13 +119,14 @@ export function NpcTalkBox({ npcName, aiEnabled, onSay, onClose }: NpcTalkBoxPro
         e.stopPropagation();
         if (e.key === 'Escape') onClose();
       }}
-      className="absolute bottom-24 left-1/2 -translate-x-1/2 z-40 w-[min(92vw,440px)] rounded-xl border border-amber-700/60 bg-[#1b1510]/95 p-2 shadow-2xl backdrop-blur"
+      className="rafael-dialogue absolute bottom-24 left-1/2 -translate-x-1/2 z-40 w-[min(92vw,520px)] px-5 py-4 backdrop-blur"
     >
-      <div className="mb-1 flex items-center justify-between px-1 text-xs text-amber-200/80">
-        <span>
-          Falar com <strong className="text-amber-100">{npcName}</strong>
+      <div className="mb-2.5 flex items-center justify-between border-b border-[#aa8d55]/35 pb-2 text-xs text-[#c5b99c]">
+        <span className="tracking-[0.06em]">
+          <span className="mr-1.5 text-[#d1ad69]">✧</span>
+          Diálogo com <strong className="font-display text-sm font-medium text-[#f0d58c]">{npcName}</strong>
         </span>
-        <button type="button" onClick={onClose} className="px-1 text-amber-200/70 hover:text-amber-100" title="Fechar (Esc)">
+        <button type="button" onClick={onClose} className="px-1.5 text-[#b6ab93] hover:text-[#f0cf82]" title="Fechar (Esc)">
           ✕
         </button>
       </div>
@@ -141,9 +142,9 @@ export function NpcTalkBox({ npcName, aiEnabled, onSay, onClose }: NpcTalkBoxPro
               ? 'Ouvindo… fale com o personagem'
               : aiEnabled
               ? 'Diga algo... (Enter) ou use o 🎤'
-              : 'Diga algo... (entre na conta da IA para respostas criativas)'
+              : 'Diga algo... (Enter)'
           }
-          className="flex-1 rounded-lg border border-amber-900/60 bg-black/40 px-3 py-1.5 text-sm text-amber-50 placeholder:text-amber-200/40 outline-none focus:border-amber-500"
+          className="rafael-input flex-1 px-3 py-2 text-sm placeholder:text-[#92794e]"
         />
         {canUseMic && (
           <button
@@ -151,10 +152,10 @@ export function NpcTalkBox({ npcName, aiEnabled, onSay, onClose }: NpcTalkBoxPro
             onClick={toggleMic}
             title={listening ? 'Ouvindo... clique para parar' : 'Falar pelo microfone'}
             aria-label={listening ? 'Parar microfone' : 'Falar pelo microfone'}
-            className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${
+            className={`rounded-[3px] px-3 py-2 text-sm font-semibold ${
               listening
-                ? 'bg-red-600 text-white animate-pulse'
-                : 'bg-amber-900/70 text-amber-100 hover:bg-amber-800'
+                ? 'bg-red-700 text-white animate-pulse border border-red-400'
+                : 'rafael-btn'
             }`}
           >
             🎤

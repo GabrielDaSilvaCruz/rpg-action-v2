@@ -4,8 +4,17 @@
 
 @layer base {
   :root {
-    --font-display: 'Cinzel', Georgia, serif;
-    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    color-scheme: dark;
+    --gold: #d1ad69;
+    --gold-bright: #f0cf82;
+    --gold-muted: #92794e;
+    --ink: #e8ddc2;
+    --muted: #b6ab93;
+    --panel: #27231e;
+    --panel-deep: #1b1916;
+    --obsidian: #11191a;
+    --font-display: 'Cinzel', Georgia, "Times New Roman", serif;
+    --font-sans: Georgia, "Times New Roman", serif;
     --font-mono: 'JetBrains Mono', monospace;
   }
 
@@ -16,9 +25,9 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #0d1015;
+    background-color: var(--obsidian);
     font-family: var(--font-sans);
-    color: #f5f5f4;
+    color: var(--ink);
   }
 }
 
@@ -31,22 +40,207 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* ===== Estilo Rafael: Ouro Antigo, Pergaminho & Obsidiana Quente ===== */
+.rafael-panel {
+  position: relative;
+  border: 1px solid #9c814e;
+  border-radius: 3px;
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(74, 61, 42, 0.52), transparent 48%),
+    linear-gradient(135deg, rgba(51, 43, 34, 0.96) 0%, rgba(40, 35, 30, 0.96) 47%, rgba(33, 30, 26, 0.97) 100%);
+  box-shadow:
+    0 24px 65px rgba(5, 10, 10, 0.72),
+    inset 0 0 0 4px #191815,
+    inset 0 0 0 5px rgba(146, 121, 78, 0.48),
+    inset 0 0 42px rgba(9, 8, 7, 0.42);
+  color: var(--ink);
+}
+
+.rafael-panel::before,
+.rafael-panel::after {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  content: "";
+  border-color: #d4b66d;
+  border-style: solid;
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+.rafael-panel::before {
+  top: 9px;
+  left: 9px;
+  border-width: 1px 0 0 1px;
+}
+
+.rafael-panel::after {
+  right: 9px;
+  bottom: 9px;
+  border-width: 0 1px 1px 0;
+}
+
+.rafael-dialogue {
+  border: 1px solid rgba(165, 138, 84, 0.55);
+  border-top-color: #c4a363;
+  border-radius: 4px;
+  background: rgba(16, 17, 15, 0.93);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65), inset 0 0 24px rgba(196, 163, 99, 0.06);
+  color: var(--ink);
+}
+
+.rafael-seal {
+  position: relative;
+  display: grid;
+  place-items: center;
+  border: 1px solid #c2a153;
+  border-radius: 50%;
+  color: #e9c76f;
+  background: rgba(23, 26, 25, 0.85);
+  box-shadow: 0 0 0 4px rgba(197, 163, 81, 0.09), 0 0 20px rgba(216, 181, 88, 0.18), inset 0 0 14px rgba(216, 181, 88, 0.14);
+}
+
+.rafael-btn {
+  border: 1px solid rgba(196, 163, 99, 0.48);
+  border-radius: 3px;
+  background: rgba(23, 26, 25, 0.78);
+  color: #dbc690;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  transition: all 0.18s ease;
+}
+
+.rafael-btn:hover {
+  border-color: var(--gold-bright);
+  background: #27221b;
+  color: #f6dfaa;
+}
+
+.rafael-btn-primary {
+  border: 1px solid #d0ad62;
+  border-radius: 3px;
+  background: linear-gradient(#5a4829, #342a1c);
+  color: #f0d58c;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  transition: background 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.rafael-btn-primary:hover {
+  border-color: #f0cf82;
+  background: linear-gradient(#735a30, #43331f);
+  box-shadow: 0 0 18px rgba(214, 175, 93, 0.28);
+  color: #fff1c4;
+}
+
+.rafael-input {
+  border: 1px solid rgba(143, 119, 72, 0.72);
+  border-radius: 3px;
+  background: #171613;
+  color: #eee4cf;
+  box-shadow: inset 0 0 16px rgba(5, 5, 5, 0.55);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.rafael-input:focus {
+  outline: none;
+  border-color: #d1ad69;
+  box-shadow: inset 0 0 16px rgba(5, 5, 5, 0.55), 0 0 0 1px rgba(209, 173, 105, 0.35);
+}
+
+/* Harmonização global dos painéis/HUD/modais existentes para o tema Rafael (obsidiana quente + ouro antigo) */
+.bg-\[\#0d1015\],
+.bg-\[\#0d1015\]\/90,
+.bg-\[\#0d1015\]\/95,
+.bg-\[\#0c0f15\],
+.bg-\[\#0e1118\],
+.bg-\[\#0f131a\] {
+  background-color: rgba(23, 22, 19, 0.94) !important;
+}
+
+.bg-\[\#12161e\],
+.bg-\[\#12161e\]\/90,
+.bg-\[\#12161e\]\/95,
+.bg-\[\#131720\],
+.bg-\[\#141821\],
+.bg-\[\#151922\],
+.bg-\[\#151922\]\/95,
+.bg-\[\#161b26\],
+.bg-\[\#171c26\] {
+  background-color: rgba(31, 27, 22, 0.94) !important;
+  box-shadow: inset 0 1px 0 rgba(209, 173, 105, 0.16);
+}
+
+.bg-\[\#191f2a\],
+.bg-\[\#1b2230\],
+.bg-\[\#1c2230\],
+.bg-\[\#1e2433\] {
+  background-color: rgba(41, 36, 30, 0.94) !important;
+}
+
+.border-stone-700\/60,
+.border-stone-700\/70,
+.border-stone-700\/80,
+.border-stone-800,
+.border-stone-800\/80,
+.border-slate-700,
+.border-slate-800 {
+  border-color: rgba(165, 138, 84, 0.42) !important;
+}
+
+.text-stone-100 {
+  color: #e8ddc2 !important;
+}
+
+.text-stone-200 {
+  color: #dfd2b5 !important;
+}
+
+.text-stone-300 {
+  color: #cbbda0 !important;
+}
+
+.text-stone-400 {
+  color: #b0a388 !important;
+}
+
+/* Layout mais quadrado estilo Rafael (cantos retos de 2px–4px em painéis, barras e botões, preservando avatares/pontos) */
+.rounded-3xl,
+.rounded-2xl {
+  border-radius: 4px !important;
+}
+
+.rounded-xl,
+.rounded-lg {
+  border-radius: 3px !important;
+}
+
+.rounded-md {
+  border-radius: 2px !important;
+}
+
+button.rounded-full:not(.w-6):not(.w-7):not(.w-8):not(.w-9):not(.w-10):not(.w-11):not(.w-12),
+div.rounded-full:not(.rafael-seal):not(.w-2):not(.w-2\.5):not(.w-3):not(.w-4):not(.w-5):not(.w-6):not(.w-7):not(.w-8):not(.w-9):not(.w-10):not(.w-11):not(.w-12):not(.w-14):not(.h-1\.5):not(.h-2),
+span.rounded-full:not(.w-1\.5):not(.w-2):not(.w-2\.5):not(.w-3):not(.h-1\.5):not(.h-2) {
+  border-radius: 3px !important;
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(15, 18, 24, 0.6);
+  background: rgba(23, 22, 19, 0.78);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(168, 162, 158, 0.25);
+  background: rgba(146, 121, 78, 0.45);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(217, 119, 6, 0.55);
+  background: rgba(209, 173, 105, 0.78);
 }
 
 /* ===== Clair Obscur: Expedition 33 — Combat Art Deco & Painterly Styles ===== */
