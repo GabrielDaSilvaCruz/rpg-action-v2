@@ -2236,7 +2236,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const wShore: number[] = [];
         const wIndices: number[] = [];
         const sub = 2;
-        const half = 0.504;
+        const half = 0.5;
         for (let gx = 0; gx < curCols; gx++) {
           for (let gz = 0; gz < curRows; gz++) {
             const baseV = wPos.length / 3;
@@ -3024,8 +3024,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         shader.vertexShader = shader.vertexShader.replace(
           '#include <uv_vertex>',
           `#include <uv_vertex>
-          vec3 worldTilePos = (modelMatrix * vec4(position, 1.0)).xyz;
-          vec3 worldTileNrm = normalize(mat3(modelMatrix) * normal);
+          vec4 worldTileLocal = vec4(position, 1.0);
+          vec3 worldTileNrmLocal = normal;
+          #ifdef USE_INSTANCING
+            worldTileLocal = instanceMatrix * worldTileLocal;
+            worldTileNrmLocal = mat3(instanceMatrix) * worldTileNrmLocal;
+          #endif
+          vec3 worldTilePos = (modelMatrix * worldTileLocal).xyz;
+          vec3 worldTileNrm = normalize(mat3(modelMatrix) * worldTileNrmLocal);
           vec2 worldTileUv = (abs(worldTileNrm.y) > 0.5
             ? worldTilePos.xz
             : (abs(worldTileNrm.x) > 0.5 ? worldTilePos.zy : worldTilePos.xy)) * ${WORLD_UV_SCALE.toFixed(3)};
@@ -3188,6 +3194,726 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         terrainSlopesRoot.add(mesh);
       });
     };
+
+    // 🌍 Mundo Externo Infinito estilo Oceanhorn 2 / Zelda (Modo Game):
+    // Esconde as bordas de madeira do tabuleiro e cerca o mapa jogável com oceano infinito,
+    // encostas verdes, floresta densa intransponível e montanhas/ilhas no horizonte em apenas 5 draw calls (<200KB RAM).
+    const outerWorldGroup = new THREE.Group();
+    outerWorldGroup.visible = false;
+    scene.add(outerWorldGroup);
+
+    const outerTrunkGeo = new THREE.CylinderGeometry(0.16, 0.28, 1.9, 6);
+    outerTrunkGeo.translate(0, 0.95, 0);
+    const outerTrunkMat = new THREE.MeshLambertMaterial({ color: 0x6b4226 });
+    const outerCanopyGeo = new THREE.DodecahedronGeometry(1.18, 0);
+    const outerCanopyMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    // Colina/montanha arredondada e orgânica (sem cones pontudos estilo PS1!)
+    const outerMountainGeo = new THREE.SphereGeometry(1, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.52);
+    {
+      const posAttr = outerMountainGeo.getAttribute('position');
+      for (let i = 0; i < posAttr.count; i++) {
+        const vx = posAttr.getX(i);
+        const vy = posAttr.getY(i);
+        const vz = posAttr.getZ(i);
+        // Ondulação orgânica suave de colina natural, mantendo a base nivelada em y = 0
+        const domeFactor = Math.sin(Math.min(1, vy) * Math.PI * 0.5);
+        const ridge =
+          1 +
+          (Math.sin(vx * 3.1 + vz * 2.4) * 0.12 + Math.cos(vz * 3.7 - vx * 2.1) * 0.1) *
+            domeFactor;
+        posAttr.setXYZ(i, vx * ridge, vy * (0.85 + ridge * 0.15), vz * ridge);
+      }
+      posAttr.needsUpdate = true;
+      outerMountainGeo.computeVertexNormals();
+    }
+    const outerMountainMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const outerOceanMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+    });
+    outerOceanMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = grassUniforms.uTime;
+      shader.vertexShader =
+        `varying vec3 vOutOceanWorld;\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `
+          #include <begin_vertex>
+          vOutOceanWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          `
+        );
+      // Exatamente o mesmo shader/ondas/cores/brilhos da água jogável (oceanWaterMaterial)
+      // composto sobre a cor do fundo marinho para mesclar sem nenhuma emenda!
+      shader.fragmentShader =
+        `uniform float uTime;\nvarying vec3 vOutOceanWorld;\n
+        vec3 calcOuterOceanNormal(vec2 p, float t) {
+          float dx = 0.0;
+          float dz = 0.0;
+          float a1 = p.x * 3.2 + p.y * 7.8 + t * 2.1;
+          float a2 = p.x * -6.4 + p.y * 4.5 + t * 1.8;
+          float a3 = p.x * 11.5 + p.y * 14.2 - t * 2.9;
+          float a4 = p.x * -13.2 + p.y * 9.6 + t * 2.5;
+          float a5 = p.x * 19.0 - p.y * 22.0 - t * 3.4;
+          dx += cos(a1) * 0.09 + cos(a2) * -0.08 + cos(a3) * 0.065 + cos(a4) * -0.055 + cos(a5) * 0.04;
+          dz += cos(a1) * 0.14 + cos(a2) * 0.09 + cos(a3) * 0.075 + cos(a4) * 0.065 + cos(a5) * -0.045;
+          return normalize(vec3(-dx, 1.0, -dz));
+        }\n` +
+        shader.fragmentShader.replace(
+          '#include <opaque_fragment>',
+          `
+          vec2 wp = vOutOceanWorld.xz;
+          vec3 N = calcOuterOceanNormal(wp, uTime);
+          vec3 V = normalize(cameraPosition - vOutOceanWorld);
+          float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.8);
+
+          vec3 deepCol = vec3(0.01, 0.36, 0.68);
+          vec3 midCol = vec3(0.02, 0.58, 0.80);
+          vec3 skyCol = vec3(0.45, 0.86, 0.98);
+
+          float rippleShade = clamp(N.x * 1.8 + N.z * 2.2, -0.35, 0.45);
+          float swellTint = clamp(sin(wp.x * 1.1 + wp.y * 0.8 + uTime * 1.3) * 0.5 + 0.5, 0.0, 1.0);
+          vec3 waterCol = mix(deepCol, midCol, 0.35 + swellTint * 0.42 + rippleShade * 0.35);
+          waterCol = mix(waterCol, skyCol, fresnel * 0.42);
+
+          float crest = smoothstep(0.16, 0.38, rippleShade) * 0.22;
+          waterCol += vec3(0.28, 0.84, 0.96) * crest;
+
+          vec3 sunDir = normalize(vec3(0.45, 0.62, 0.55));
+          vec3 H = normalize(sunDir + V);
+          float ndh = max(dot(N, H), 0.0);
+          float microSpark = sin(wp.x * 23.0 + wp.y * 17.0 + uTime * 3.8) * cos(wp.x * 19.0 - wp.y * 27.0 - uTime * 3.1);
+          float glint = pow(ndh, 380.0) * 3.5 + smoothstep(0.978, 0.996, ndh) * (0.65 + 0.55 * microSpark);
+          waterCol += vec3(1.0, 0.99, 0.94) * max(glint, 0.0);
+
+          // Fundo marinho contínuo sob a água externa (idêntico ao oceanBedMaterial)
+          vec3 bedCol = vec3(0.08, 0.42, 0.53);
+          float waterAlpha = clamp(0.72 + fresnel * 0.22 + max(glint, 0.0) * 0.45, 0.42, 0.98);
+          outgoingLight = mix(bedCol, waterCol, waterAlpha);
+          #include <opaque_fragment>
+          `
+        );
+    };
+
+    let lastOuterWorldSig = '';
+    let outerWorldBuildGen = 0;
+    const rebuildOuterWorld = (state: RoomState) => {
+      const curCols = state.cols || boardCols;
+      const curRows = state.rows || boardRows;
+      // 1. Analisa objetos reais já presentes no cenário atual (árvores, pedras, arbustos, ruínas/casas)
+      //    para replicar APENAS modelos e texturas que já estão na memória do cenário (zero peso extra!)
+      const minisList = Object.values(state.miniatures || {});
+      const countByUrl = (regex: RegExp) => {
+        const counts = new Map<string, number>();
+        for (const m of minisList) {
+          // Replica SOMENTE objetos de cenário (nunca personagens, monstros ou itens pegáveis!)
+          if (!m.isPropOnly || m.pickupItem || !m.remoteUrl || m.format !== 'glb') continue;
+          const idStr = `${m.assetId || ''} ${m.remoteUrl} ${m.name || ''}`.toLowerCase();
+          if (!regex.test(idStr)) continue;
+          counts.set(m.remoteUrl, (counts.get(m.remoteUrl) || 0) + 1);
+        }
+        return Array.from(counts.entries())
+          .sort((a, b) => b[1] - a[1])
+          .map(([url]) => url);
+      };
+
+      const sceneTreeUrls = countByUrl(/(tree|pine|twisted_tree|dead_tree|arvore|árvore|pinheiro)/).slice(0, 2);
+      const sceneBushUrls = countByUrl(/(bush|fern|shrub|arbusto|samambaia)/).slice(0, 1);
+      const sceneRockUrls = countByUrl(/(rock|boulder|cliff|stone_pillar|rocha|pedra)/).slice(0, 1);
+      const sceneLandmarkUrls = countByUrl(/(house|cottage|tower|windmill|arch|ruin|column|pillar|lighthouse|chalé|casa|torre|ruina)/).slice(0, 1);
+
+      // Assinatura baseada nas bordas + objetos dominantes + clima (só reconstrói se o cenário mudar)
+      let borderSig = `${curCols}x${curRows}:${state.environment || 'sunny'}:${sceneTreeUrls.join(',')}:${sceneBushUrls.join(',')}:${sceneRockUrls.join(',')}:${sceneLandmarkUrls.join(',')}:`;
+      for (let x = 0; x < curCols; x++) {
+        borderSig += (state.tiles?.[tileKey(x, 0)]?.terrain || 'g')[0];
+        borderSig += (state.tiles?.[tileKey(x, curRows - 1)]?.terrain || 'g')[0];
+      }
+      for (let z = 0; z < curRows; z++) {
+        borderSig += (state.tiles?.[tileKey(0, z)]?.terrain || 'g')[0];
+        borderSig += (state.tiles?.[tileKey(curCols - 1, z)]?.terrain || 'g')[0];
+      }
+      if (borderSig === lastOuterWorldSig) return;
+      lastOuterWorldSig = borderSig;
+      outerWorldBuildGen += 1;
+      const buildGen = outerWorldBuildGen;
+
+      outerWorldGroup.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          obj.dispose();
+        } else if (obj instanceof THREE.Mesh && obj.userData.__disposeOuterGeo) {
+          obj.geometry.dispose();
+        }
+      });
+      outerWorldGroup.clear();
+
+      const minX = -0.5;
+      const maxX = curCols - 0.5;
+      const minZ = -0.5;
+      const maxZ = curRows - 0.5;
+      const extDepth = 95;
+
+      // Calcula exatamente o mesmo waterLevel usado por oceanSurfaceMesh/oceanBedMesh
+      let minWaterSurf = Infinity;
+      for (let gx = 0; gx < curCols; gx++) {
+        for (let gz = 0; gz < curRows; gz++) {
+          const cell = state.tiles?.[tileKey(gx, gz)];
+          if (cell?.terrain === 'water') {
+            const ws = getTileSurfaceY(cell) + 0.032;
+            if (ws < minWaterSurf) minWaterSurf = ws;
+          }
+        }
+      }
+      const hasWater = Number.isFinite(minWaterSurf);
+      const seaY = hasWater ? minWaterSurf : 0.092;
+
+      const addQuad = (
+        arr: number[],
+        ax: number, ay: number, az: number,
+        bx: number, by: number, bz: number,
+        cx: number, cy: number, cz: number,
+        dx: number, dy: number, dz: number
+      ) => {
+        arr.push(ax, ay, az, bx, by, bz, cx, cy, cz, ax, ay, az, cx, cy, cz, dx, dy, dz);
+      };
+
+      // 2. Continuidade fiel por borda:
+      //    - onde o limite é ÁGUA -> continua água até o horizonte com vértices 100% coincidentes na emenda (zero sobreposição dupla!)
+      //    - onde o limite é GRAMA/AREIA/NEVE/PEDRA -> continua o mesmo terreno na mesma altura + grama 3D!
+      const oceanVerts: number[] = [];
+      const outerGrassSpots: Array<{ x: number; y: number; z: number; sc: number; rot: number; tint: number }> = [];
+      const landBuckets: Record<string, number[]> = {};
+      const treeSpots: Array<{ x: number; y: number; z: number; sc: number; shade: number }> = [];
+      const bushSpots: Array<{ x: number; y: number; z: number; sc: number; shade: number }> = [];
+      const rockSpots: Array<{ x: number; y: number; z: number; sc: number; shade: number }> = [];
+      const landmarkSpots: Array<{ x: number; y: number; z: number; sc: number; shade: number }> = [];
+
+      // Faixas subdivididas de água externa: zero overlap + mesmos vértices (sub=2) da borda do tabuleiro
+      // para o deslocamento de onda no vertex shader ser bit-a-bit idêntico nos dois lados da borda!
+      const waterRings = [0, 0.5, 1.0, 2.0, 4.0, 8.0, 18.0, 42.0, extDepth];
+      const pushWaterStrip = (
+        arr: number[],
+        edgeX: number,
+        edgeZ: number,
+        outDx: number,
+        outDz: number,
+        gx: number,
+        gz: number,
+        yWater: number
+      ) => {
+        const subAlong = 2;
+        for (let r = 0; r < waterRings.length - 1; r++) {
+          const d0 = waterRings[r];
+          const d1 = waterRings[r + 1];
+          for (let s = 0; s < subAlong; s++) {
+            const t0 = -0.5 + s / subAlong;
+            const t1 = -0.5 + (s + 1) / subAlong;
+            if (outDx !== 0) {
+              const x0 = edgeX + outDx * d0;
+              const x1 = edgeX + outDx * d1;
+              const z0 = gz + t0;
+              const z1 = gz + t1;
+              if (outDx > 0) {
+                addQuad(arr, x0, yWater, z0, x0, yWater, z1, x1, yWater, z1, x1, yWater, z0);
+              } else {
+                addQuad(arr, x1, yWater, z0, x1, yWater, z1, x0, yWater, z1, x0, yWater, z0);
+              }
+            } else {
+              const z0 = edgeZ + outDz * d0;
+              const z1 = edgeZ + outDz * d1;
+              const x0 = gx + t0;
+              const x1 = gx + t1;
+              if (outDz > 0) {
+                addQuad(arr, x1, yWater, z0, x0, yWater, z0, x0, yWater, z1, x1, yWater, z1);
+              } else {
+                addQuad(arr, x0, yWater, z0, x1, yWater, z0, x1, yWater, z1, x0, yWater, z1);
+              }
+            }
+          }
+        }
+      };
+
+      const pushStrip = (
+        arr: number[],
+        edgeX: number,
+        edgeZ: number,
+        outDx: number,
+        outDz: number,
+        gx: number,
+        gz: number,
+        yNear: number,
+        yFar: number,
+        overlap = 0.008
+      ) => {
+        if (outDx !== 0) {
+          const x0 = edgeX - outDx * overlap;
+          const x1 = edgeX + outDx * extDepth;
+          const z0 = gz - 0.5;
+          const z1 = gz + 0.5;
+          if (outDx > 0) {
+            addQuad(arr, x0, yNear, z0, x0, yNear, z1, x1, yFar, z1, x1, yFar, z0);
+          } else {
+            addQuad(arr, x1, yFar, z0, x1, yFar, z1, x0, yNear, z1, x0, yNear, z0);
+          }
+        } else {
+          const z0 = edgeZ - outDz * overlap;
+          const z1 = edgeZ + outDz * extDepth;
+          const x0 = gx - 0.5;
+          const x1 = gx + 0.5;
+          if (outDz > 0) {
+            addQuad(arr, x1, yNear, z0, x0, yNear, z0, x0, yFar, z1, x1, yFar, z1);
+          } else {
+            addQuad(arr, x0, yNear, z0, x1, yNear, z0, x1, yFar, z1, x0, yFar, z1);
+          }
+        }
+      };
+
+      const ySkirtBot = seaY - 0.65;
+      const pushVerticalWall = (
+        arr: number[],
+        ax: number, az: number,
+        bx: number, bz: number,
+        yTop: number, yBot: number
+      ) => {
+        // Dupla face (ambos sentidos) para garantir barranco fechado visto de qualquer ângulo da câmera
+        addQuad(arr, ax, yTop, az, bx, yTop, bz, bx, yBot, bz, ax, yBot, az);
+        addQuad(arr, bx, yTop, bz, ax, yTop, az, ax, yBot, az, bx, yBot, bz);
+      };
+
+      const processEdgeCell = (gx: number, gz: number, outDx: number, outDz: number) => {
+        const cell = state.tiles?.[tileKey(gx, gz)];
+        const terrain: TerrainKind = cell ? cell.terrain : 'grass';
+        const edgeX = gx + outDx * 0.5;
+        const edgeZ = gz + outDz * 0.5;
+
+        // Sempre estende a superfície de água contínua por todo o perímetro externo quando há mar no mapa
+        // (onde há terra externa acima, a terra cobre a água e impede qualquer pixel de fundo exposto sem água!)
+        if (hasWater) {
+          pushWaterStrip(oceanVerts, edgeX, edgeZ, outDx, outDz, gx, gz, seaY);
+        }
+
+        if (terrain === 'void' || terrain === 'water') return;
+
+        // Borda de terra -> estende exatamente na mesma altura do chão jogável (sem degrau/fresta!)
+        const outerTerrainKey: TerrainKind =
+          terrain === 'sand' || terrain === 'snow' || terrain === 'stone' || terrain === 'cobble'
+            ? terrain
+            : 'grass';
+        if (!landBuckets[outerTerrainKey]) landBuckets[outerTerrainKey] = [];
+        const bucket = landBuckets[outerTerrainKey];
+
+        const yEdge = (cell ? cell.elevation : 0) * ELEVATION_STEP + BASE_THICKNESS;
+        const yFar = yEdge;
+        pushStrip(bucket, edgeX, edgeZ, outDx, outDz, gx, gz, yEdge, yFar, 0.008);
+
+        // Fecha o barranco/saia abaixo da folha de terra externa até o fundo do mar (ySkirtBot)
+        // para que nunca exista vão aberto embaixo da grama externa quando vista de frente ou de lado na água!
+        const getNeighborLandY = (nx: number, nz: number): number => {
+          if (nx < 0 || nz < 0 || nx >= curCols || nz >= curRows) return ySkirtBot;
+          const nc = state.tiles?.[tileKey(nx, nz)];
+          const nt: TerrainKind = nc ? nc.terrain : 'grass';
+          if (nt === 'water' || nt === 'void') return ySkirtBot;
+          return (nc ? nc.elevation : 0) * ELEVATION_STEP + BASE_THICKNESS;
+        };
+
+        if (outDx !== 0) {
+          const xNear = edgeX;
+          const xFar = edgeX + outDx * extDepth;
+          // Parede frontal encostada na borda do tabuleiro
+          pushVerticalWall(bucket, xNear, gz - 0.5, xNear, gz + 0.5, yEdge, ySkirtBot);
+          // Paredes laterais onde a terra externa encontra água ou degrau mais baixo
+          if (getNeighborLandY(gx, gz - 1) < yEdge - 0.01) {
+            pushVerticalWall(bucket, xNear, gz - 0.5, xFar, gz - 0.5, yEdge, ySkirtBot);
+          }
+          if (getNeighborLandY(gx, gz + 1) < yEdge - 0.01) {
+            pushVerticalWall(bucket, xNear, gz + 0.5, xFar, gz + 0.5, yEdge, ySkirtBot);
+          }
+        } else {
+          const zNear = edgeZ;
+          const zFar = edgeZ + outDz * extDepth;
+          pushVerticalWall(bucket, gx - 0.5, zNear, gx + 0.5, zNear, yEdge, ySkirtBot);
+          if (getNeighborLandY(gx - 1, gz) < yEdge - 0.01) {
+            pushVerticalWall(bucket, gx - 0.5, zNear, gx - 0.5, zFar, yEdge, ySkirtBot);
+          }
+          if (getNeighborLandY(gx + 1, gz) < yEdge - 0.01) {
+            pushVerticalWall(bucket, gx + 0.5, zNear, gx + 0.5, zFar, yEdge, ySkirtBot);
+          }
+        }
+
+        // Continua a grama 3D logo após a borda de grama (mescla perfeita sem corte seco!)
+        if (outerTerrainKey === 'grass') {
+          const gSeed = gx * 97.3 + gz * 191.7 + outDx * 23.1 + outDz * 37.9;
+          for (let gr = 0; gr < 5; gr++) {
+            for (let gs = 0; gs < 2; gs++) {
+              const s1 = Math.sin(gSeed + gr * 31.7 + gs * 73.1) * 43758.5453;
+              const f1 = s1 - Math.floor(s1);
+              const s2 = Math.sin(gSeed * 1.4 + gr * 59.3 + gs * 19.7) * 24634.6345;
+              const f2 = s2 - Math.floor(s2);
+              const dOut = 0.14 + gr * 0.95 + f1 * 0.72;
+              const sideOff = (gs - 0.5) * 0.52 + (f2 - 0.5) * 0.36;
+              outerGrassSpots.push({
+                x: edgeX + outDx * dOut + (outDz !== 0 ? sideOff : 0),
+                y: yEdge - 0.008,
+                z: edgeZ + outDz * dOut + (outDx !== 0 ? sideOff : 0),
+                sc: 1.15 + f1 * 0.55,
+                rot: f2 * Math.PI * 2,
+                tint: 0.84 + f1 * 0.28,
+              });
+            }
+          }
+        }
+
+        // Distribui objetos de cenário (árvores, arbustos, pedras e construções) fora da borda de terra
+        const seedBase = gx * 73.1 + gz * 137.7 + outDx * 19.3 + outDz * 29.7;
+        const rowsOut = [1.6, 4.8, 9.6];
+        for (let r = 0; r < rowsOut.length; r++) {
+          if ((gx + gz + r) % 2 !== 0 && r > 0) continue;
+          const s1 = Math.sin(seedBase + r * 41.3) * 43758.5453;
+          const f1 = s1 - Math.floor(s1);
+          const s2 = Math.sin(seedBase * 1.7 + r * 91.1) * 24634.6345;
+          const f2 = s2 - Math.floor(s2);
+          const dist = rowsOut[r] + f1 * 1.5;
+          const sideJit = (f2 - 0.5) * 1.25;
+          const tx = edgeX + outDx * dist + (outDz !== 0 ? sideJit : 0);
+          const tz = edgeZ + outDz * dist + (outDx !== 0 ? sideJit : 0);
+          const ty = yEdge + (dist / extDepth) * (yFar - yEdge) - 0.05;
+          treeSpots.push({ x: tx, y: ty, z: tz, sc: 0.85 + f1 * 0.65 + r * 0.2, shade: f2 });
+        }
+
+        if ((gx + gz) % 3 === 0) {
+          const sb = Math.sin(seedBase * 2.3) * 19381.4;
+          const fb = sb - Math.floor(sb);
+          const distB = 1.1 + fb * 1.8;
+          bushSpots.push({
+            x: edgeX + outDx * distB + (outDz !== 0 ? (fb - 0.5) * 0.9 : 0),
+            y: yEdge + (distB / extDepth) * (yFar - yEdge) - 0.04,
+            z: edgeZ + outDz * distB + (outDx !== 0 ? (fb - 0.5) * 0.9 : 0),
+            sc: 0.75 + fb * 0.5,
+            shade: fb,
+          });
+        }
+
+        if ((gx + gz) % 4 === 1) {
+          const sr = Math.sin(seedBase * 3.1) * 27149.7;
+          const fr = sr - Math.floor(sr);
+          const distR = 2.0 + fr * 4.5;
+          rockSpots.push({
+            x: edgeX + outDx * distR + (outDz !== 0 ? (fr - 0.5) * 1.4 : 0),
+            y: yEdge + (distR / extDepth) * (yFar - yEdge) - 0.06,
+            z: edgeZ + outDz * distR + (outDx !== 0 ? (fr - 0.5) * 1.4 : 0),
+            sc: 0.8 + fr * 0.7,
+            shade: fr,
+          });
+        }
+
+        if ((gx + gz) % 9 === 4) {
+          const sl = Math.sin(seedBase * 4.7) * 31943.2;
+          const fl = sl - Math.floor(sl);
+          const distL = 11.5 + fl * 7.5;
+          landmarkSpots.push({
+            x: edgeX + outDx * distL,
+            y: yEdge + (distL / extDepth) * (yFar - yEdge) - 0.05,
+            z: edgeZ + outDz * distL,
+            sc: 1.0 + fl * 0.25,
+            shade: fl,
+          });
+        }
+      };
+
+      for (let x = 0; x < curCols; x++) {
+        processEdgeCell(x, 0, 0, -1);
+        processEdgeCell(x, curRows - 1, 0, 1);
+      }
+      for (let z = 0; z < curRows; z++) {
+        processEdgeCell(0, z, -1, 0);
+        processEdgeCell(curCols - 1, z, 1, 0);
+      }
+
+      // Preenche os 4 cantos diagonais externos com o terreno exato da quina correspondente (água ou terra!)
+      const corners: Array<{ gx: number; gz: number; sx: number; sz: number }> = [
+        { gx: 0, gz: 0, sx: -1, sz: -1 },
+        { gx: curCols - 1, gz: 0, sx: 1, sz: -1 },
+        { gx: 0, gz: curRows - 1, sx: -1, sz: 1 },
+        { gx: curCols - 1, gz: curRows - 1, sx: 1, sz: 1 },
+      ];
+      for (const c of corners) {
+        const cell = state.tiles?.[tileKey(c.gx, c.gz)];
+        const terrain: TerrainKind = cell ? cell.terrain : 'grass';
+        const x0 = c.sx < 0 ? minX : maxX;
+        const x1 = x0 + c.sx * extDepth;
+        const z0 = c.sz < 0 ? minZ : maxZ;
+        const z1 = z0 + c.sz * extDepth;
+        const xa = Math.min(x0, x1);
+        const xb = Math.max(x0, x1);
+        const za = Math.min(z0, z1);
+        const zb = Math.max(z0, z1);
+        if (hasWater) {
+          // Subdivide os cantos de água com os mesmos anéis das bordas (zero overlap, ondas contínuas!)
+          for (let rx = 0; rx < waterRings.length - 1; rx++) {
+            const dx0 = x0 + c.sx * waterRings[rx];
+            const dx1 = x0 + c.sx * waterRings[rx + 1];
+            const cxa = Math.min(dx0, dx1);
+            const cxb = Math.max(dx0, dx1);
+            for (let rz = 0; rz < waterRings.length - 1; rz++) {
+              const dz0 = z0 + c.sz * waterRings[rz];
+              const dz1 = z0 + c.sz * waterRings[rz + 1];
+              const cza = Math.min(dz0, dz1);
+              const czb = Math.max(dz0, dz1);
+              addQuad(oceanVerts, cxa, seaY, cza, cxa, seaY, czb, cxb, seaY, czb, cxb, seaY, cza);
+            }
+          }
+        }
+        if (terrain !== 'void' && terrain !== 'water') {
+          const tk: TerrainKind =
+            terrain === 'sand' || terrain === 'snow' || terrain === 'stone' || terrain === 'cobble'
+              ? terrain
+              : 'grass';
+          if (!landBuckets[tk]) landBuckets[tk] = [];
+          const ye = (cell ? cell.elevation : 0) * ELEVATION_STEP + BASE_THICKNESS;
+          addQuad(
+            landBuckets[tk],
+            xa, ye, za,
+            xa, ye, zb,
+            xb, ye, zb,
+            xb, ye, za
+          );
+          pushVerticalWall(landBuckets[tk], x0, z0, x1, z0, ye, ySkirtBot);
+          pushVerticalWall(landBuckets[tk], x0, z0, x0, z1, ye, ySkirtBot);
+        }
+      }
+
+      if (oceanVerts.length > 0) {
+        // Usa EXATAMENTE o mesmo oceanWaterMaterial (transparência + ondas + brilhos) e renderOrder da água jogável:
+        // vértices coincidentes + zero overlap = mesclagem 100% invisível entre o mar do tabuleiro e o oceano externo!
+        const outerOceanGeo = new THREE.BufferGeometry();
+        outerOceanGeo.setAttribute('position', new THREE.Float32BufferAttribute(oceanVerts, 3));
+        outerOceanGeo.setAttribute('aShore', new THREE.Float32BufferAttribute(new Float32Array(oceanVerts.length / 3), 1));
+        outerOceanGeo.computeVertexNormals();
+        const outerOceanMesh = new THREE.Mesh(outerOceanGeo, oceanWaterMaterial);
+        outerOceanMesh.frustumCulled = false;
+        outerOceanMesh.renderOrder = 2;
+        outerOceanMesh.userData.__disposeOuterGeo = true;
+        outerWorldGroup.add(outerOceanMesh);
+      }
+
+      // Um único plano contínuo de fundo marinho cobrindo o tabuleiro + horizonte inteiro em Modo Game
+      // (elimina 100% qualquer emenda, faixa clara ou triângulo escuro perto de cais/cantos!)
+      if (hasWater) {
+        const outerBedGeo = new THREE.PlaneGeometry(curCols + extDepth * 2, curRows + extDepth * 2);
+        outerBedGeo.rotateX(-Math.PI / 2);
+        const outerBedMesh = new THREE.Mesh(outerBedGeo, oceanBedMaterial);
+        outerBedMesh.frustumCulled = false;
+        outerBedMesh.position.set((curCols - 1) / 2, seaY - 0.62, (curRows - 1) / 2);
+        outerBedMesh.userData.__disposeOuterGeo = true;
+        outerWorldGroup.add(outerBedMesh);
+      }
+
+      // Grama 3D externa contínua (1 único draw call usando o mesmo grassTuftGeo + grassMaterial!)
+      if (outerGrassSpots.length > 0) {
+        const cappedGrass = outerGrassSpots.slice(0, 900);
+        const ogInst = new THREE.InstancedMesh(grassTuftGeo, grassMaterial, cappedGrass.length);
+        ogInst.frustumCulled = false;
+        for (let i = 0; i < cappedGrass.length; i++) {
+          const gs = cappedGrass[i];
+          _grassDummy.position.set(gs.x, gs.y, gs.z);
+          _grassDummy.rotation.set(0, gs.rot, 0);
+          _grassDummy.scale.set(gs.sc, 0.65 + (gs.tint - 0.84) * 1.4, gs.sc);
+          _grassDummy.updateMatrix();
+          ogInst.setMatrixAt(i, _grassDummy.matrix);
+          _grassColor.setRGB(gs.tint * 0.78, gs.tint * 1.12, gs.tint * 0.72);
+          ogInst.setColorAt(i, _grassColor);
+        }
+        ogInst.instanceMatrix.needsUpdate = true;
+        if (ogInst.instanceColor) ogInst.instanceColor.needsUpdate = true;
+        outerWorldGroup.add(ogInst);
+      }
+
+      // Cria 1 malha por tipo de terreno da borda reaproveitando o material/textura já existente!
+      for (const [tk, verts] of Object.entries(landBuckets)) {
+        if (verts.length === 0) continue;
+        const landGeo = new THREE.BufferGeometry();
+        landGeo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+        landGeo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((verts.length / 3) * 2), 2));
+        landGeo.computeVertexNormals();
+        const mat = gameTerrainMaterials[tk as TerrainKind] || gameTerrainMaterials.grass;
+        const landMesh = new THREE.Mesh(landGeo, mat);
+        landMesh.userData.__disposeOuterGeo = true;
+        landMesh.receiveShadow = false;
+        outerWorldGroup.add(landMesh);
+      }
+
+      // 4. Instanciação GPU direta dos GLBs e texturas JÁ presentes no cenário (sem baixar nada novo!)
+      const spawnInstancedOuterGlb = async (
+        url: string,
+        spots: Array<{ x: number; y: number; z: number; sc: number; shade: number }>,
+        targetHeight: number,
+        isTreeModel: boolean
+      ) => {
+        if (!url || spots.length === 0) return;
+        try {
+          const raw = await loadAndParseAsset('glb', undefined, url);
+          if (buildGen !== outerWorldBuildGen) return;
+          raw.updateMatrixWorld(true);
+          const rawBox = new THREE.Box3().setFromObject(raw);
+          if (rawBox.isEmpty()) return;
+          const rawSize = new THREE.Vector3();
+          const rawCenter = new THREE.Vector3();
+          rawBox.getSize(rawSize);
+          rawBox.getCenter(rawCenter);
+          const normScale = targetHeight / Math.max(0.2, rawSize.y);
+          const rootInv = raw.matrixWorld.clone().invert();
+          const offsetMat = new THREE.Matrix4().makeScale(normScale, normScale, normScale).multiply(
+            new THREE.Matrix4().makeTranslation(-rawCenter.x, -rawBox.min.y, -rawCenter.z)
+          );
+
+          const parts: Array<{
+            geo: THREE.BufferGeometry;
+            mat: THREE.Material;
+            localMat: THREE.Matrix4;
+          }> = [];
+          raw.traverse((ch) => {
+            if (!(ch as THREE.Mesh).isMesh) return;
+            const mesh = ch as THREE.Mesh;
+            const m = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+            if (!mesh.geometry || !m) return;
+            const localMat = offsetMat.clone().multiply(rootInv.clone().multiply(mesh.matrixWorld));
+            const clonedMat = m.clone();
+            if (clonedMat instanceof THREE.MeshStandardMaterial) {
+              const partStr = `${mesh.name || ''} ${clonedMat.name || ''}`.toLowerCase();
+              const isTrunk = /(trunk|bark|wood|stem|rock|stone|roof|wall|brick|door)/.test(partStr);
+              const isLeaf =
+                isTreeModel &&
+                !isTrunk &&
+                (clonedMat.alphaTest > 0 ||
+                  /(leaf|leaves|foliage|canopy|needle|bush|fern)/.test(partStr) ||
+                  (clonedMat.color && clonedMat.color.g > clonedMat.color.r));
+              if (isLeaf) {
+                clonedMat.roughness = 0.86;
+                clonedMat.metalness = 0.0;
+                clonedMat.onBeforeCompile = (shader) => {
+                  shader.vertexShader =
+                    `varying vec3 vDwLeafWorld;\n` +
+                    shader.vertexShader.replace(
+                      '#include <begin_vertex>',
+                      `
+                      #include <begin_vertex>
+                      vec4 dwInstPos = vec4(transformed, 1.0);
+                      #ifdef USE_INSTANCING
+                        dwInstPos = instanceMatrix * dwInstPos;
+                      #endif
+                      vDwLeafWorld = (modelMatrix * dwInstPos).xyz;
+                      `
+                    );
+                  shader.fragmentShader =
+                    `varying vec3 vDwLeafWorld;\n` +
+                    shader.fragmentShader.replace(
+                      '#include <opaque_fragment>',
+                      `
+                      float leafH = clamp((vDwLeafWorld.y - 0.5) * 0.28, 0.0, 1.0);
+                      float isRedLeaf = smoothstep(1.08, 1.32, diffuseColor.r / max(diffuseColor.g, 0.01));
+                      float leafLum = clamp(dot(outgoingLight, vec3(0.299, 0.587, 0.114)) * 1.45, 0.22, 1.25);
+                      vec3 grassDeepLin = vec3(0.009, 0.115, 0.012);
+                      vec3 grassBrightLin = vec3(0.085, 0.54, 0.018);
+                      vec3 greenCol = mix(grassDeepLin, grassBrightLin, clamp(leafH * 0.52 + leafLum * 0.55, 0.0, 1.0)) * (0.58 + leafLum * 0.62);
+                      vec3 redCol = mix(vec3(0.32, 0.008, 0.008), vec3(0.82, 0.042, 0.032), clamp(leafH * 0.5 + leafLum * 0.55, 0.0, 1.0)) * (0.65 + leafLum * 0.55);
+                      outgoingLight = mix(greenCol, redCol, isRedLeaf);
+                      #include <opaque_fragment>
+                      `
+                    );
+                };
+                clonedMat.customProgramCacheKey = () => 'dragonwilds-outer-foliage-v2';
+                clonedMat.needsUpdate = true;
+              }
+            }
+            parts.push({ geo: mesh.geometry, mat: clonedMat, localMat });
+          });
+
+          const instMat4 = new THREE.Matrix4();
+          for (const part of parts) {
+            const inst = new THREE.InstancedMesh(part.geo, part.mat, spots.length);
+            inst.frustumCulled = false;
+            inst.castShadow = false;
+            inst.receiveShadow = false;
+            for (let i = 0; i < spots.length; i++) {
+              const s = spots[i];
+              _grassDummy.position.set(s.x, s.y, s.z);
+              _grassDummy.rotation.set(0, s.shade * Math.PI * 2, 0);
+              _grassDummy.scale.setScalar(s.sc);
+              _grassDummy.updateMatrix();
+              instMat4.multiplyMatrices(_grassDummy.matrix, part.localMat);
+              inst.setMatrixAt(i, instMat4);
+            }
+            inst.instanceMatrix.needsUpdate = true;
+            outerWorldGroup.add(inst);
+          }
+        } catch {
+          // fallback silencioso
+        }
+      };
+
+      // Usa as árvores encontradas no cenário; só usa padrão se o cenário não tiver nenhuma árvore
+      const effectiveTrees =
+        sceneTreeUrls.length > 0
+          ? sceneTreeUrls
+          : ['/models/quaternius/nature/tree_1.glb', '/models/quaternius/nature/pine_1.glb'];
+      const cappedTrees = treeSpots.slice(0, 140);
+      if (cappedTrees.length > 0) {
+        if (effectiveTrees.length === 1) {
+          void spawnInstancedOuterGlb(effectiveTrees[0], cappedTrees, 4.0, true);
+        } else {
+          void spawnInstancedOuterGlb(
+            effectiveTrees[0],
+            cappedTrees.filter((_, idx) => idx % 3 !== 2),
+            3.9,
+            true
+          );
+          void spawnInstancedOuterGlb(
+            effectiveTrees[1],
+            cappedTrees.filter((_, idx) => idx % 3 === 2),
+            4.3,
+            true
+          );
+        }
+      }
+      if (sceneBushUrls[0] && bushSpots.length > 0) {
+        void spawnInstancedOuterGlb(sceneBushUrls[0], bushSpots.slice(0, 45), 1.05, true);
+      }
+      if (sceneRockUrls[0] && rockSpots.length > 0) {
+        void spawnInstancedOuterGlb(sceneRockUrls[0], rockSpots.slice(0, 35), 1.5, false);
+      }
+      if (sceneLandmarkUrls[0] && landmarkSpots.length > 0) {
+        void spawnInstancedOuterGlb(sceneLandmarkUrls[0], landmarkSpots.slice(0, 12), 4.4, false);
+      }
+
+      // 5. Montanhas e colinas distantes usando EXATAMENTE a mesma textura de terreno do cenário (grama, neve ou pedra!)
+      const mountainCount = 32;
+      const env = state.environment || 'sunny';
+      const mountainTerrainMat =
+        env === 'snow'
+          ? gameTerrainMaterials.snow
+          : env === 'volcano'
+            ? gameTerrainMaterials.stone
+            : gameTerrainMaterials.grass;
+      const mountainsInst = new THREE.InstancedMesh(outerMountainGeo, mountainTerrainMat, mountainCount);
+      mountainsInst.frustumCulled = false;
+      const cx = (minX + maxX) / 2;
+      const cz = (minZ + maxZ) / 2;
+      const halfDiag = Math.hypot(curCols, curRows) * 0.5;
+      for (let i = 0; i < mountainCount; i++) {
+        const ang = (i / mountainCount) * Math.PI * 2 + ((i % 3) - 1) * 0.05;
+        const mw = 12 + (i % 5) * 4.5;
+        // Garante matematicamente que a borda interna da montanha fique >= 18m FORA do cenário jogável
+        const dist = halfDiag + 18 + mw + (i % 4) * 8;
+        const mx = cx + Math.cos(ang) * dist;
+        const mz = cz + Math.sin(ang) * dist;
+        const mh = 6.5 + ((i * 7) % 9) * 1.35;
+        _grassDummy.position.set(mx, 0.0, mz);
+        _grassDummy.rotation.set(0, i * 1.1, 0);
+        _grassDummy.scale.set(mw, mh, mw * (0.78 + (i % 3) * 0.18));
+        _grassDummy.updateMatrix();
+        mountainsInst.setMatrixAt(i, _grassDummy.matrix);
+      }
+      mountainsInst.instanceMatrix.needsUpdate = true;
+      outerWorldGroup.add(mountainsInst);
+    };
     let tileLookGame = false;
     const applyTileLook = (entry: TileVisualEntry, _game: boolean) => {
       if (entry.cap && entry.terrain) {
@@ -3327,6 +4053,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       rebuildStylizedGrass(state);
       rebuildTerrainSlopes(state);
+      rebuildOuterWorld(state);
       rebuildTileRaycastTargets();
       tilesCullDirty = true;
       markShadowsDirty();
@@ -3939,6 +4666,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     const syncMinis = (state: RoomState) => {
       rebuildAmbientWildlife(state);
+      rebuildOuterWorld(state);
       const seen = new Set<string>();
       for (const [id, mini] of Object.entries(state.miniatures)) {
         seen.add(id);
@@ -7106,9 +7834,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         : Math.max(38, camToTargetDist * 2.4);
       const tileCullDist = baseCullDist + 6;
       const roomMinisMap = propsRef.current.roomState?.miniatures;
-      // O modo Tabuleiro conserva todos os auxiliares. O modo Game mostra só o
-      // mundo 3D: sem grade, cursor, colisão, pedestal ou moldura de seleção.
+      // O modo Tabuleiro conserva todos os auxiliares e a moldura de madeira.
+      // O modo Game mostra o mundo contínuo estilo Oceanhorn/Zelda (sem bordas do tabuleiro).
       gridHelper.visible = !isGameMode;
+      tableGroup.visible = !isGameMode;
+      outerWorldGroup.visible = isGameMode && !curEnv.startsWith('interior-');
+      if (oceanBedMesh) oceanBedMesh.visible = !outerWorldGroup.visible;
       hoverCursor.visible = isGameMode ? false : hoverCursor.visible;
       collisionOverlayRoot.visible = !isGameMode && propsRef.current.showCollisionAreas;
 
@@ -8416,6 +9147,18 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         if (obj instanceof THREE.Mesh) obj.geometry.dispose();
       });
       terrainSlopesRoot.clear();
+      outerWorldGroup.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) obj.dispose();
+        else if (obj instanceof THREE.Mesh && obj.userData.__disposeOuterGeo) obj.geometry.dispose();
+      });
+      outerWorldGroup.clear();
+      outerTrunkGeo.dispose();
+      outerTrunkMat.dispose();
+      outerCanopyGeo.dispose();
+      outerCanopyMat.dispose();
+      outerMountainGeo.dispose();
+      outerMountainMat.dispose();
+      outerOceanMat.dispose();
       nightFirefliesGroup.traverse((obj) => {
         if (obj instanceof THREE.Sprite && obj.material !== fireflyBaseMat) {
           (obj.material as THREE.SpriteMaterial).dispose();

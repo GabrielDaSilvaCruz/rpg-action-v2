@@ -277,7 +277,10 @@ export function clearUnusedModelCache(placedMiniatures?: Record<string, { assetI
     k.includes('/models/quaternius/hair/') ||
     k.includes('/models/quaternius/weapons/') ||
     k.includes('/models/quaternius/textures/') ||
-    k.includes('/models/quaternius/animations/');
+    k.includes('/models/quaternius/animations/') ||
+    k.includes('/models/quaternius/nature/tree_1.glb') ||
+    k.includes('/models/quaternius/nature/pine_1.glb') ||
+    k.includes('/models/quaternius/nature/rock_1.glb');
 
   let clearedModels = 0;
   for (const [key, obj] of parsedModelCache.entries()) {
