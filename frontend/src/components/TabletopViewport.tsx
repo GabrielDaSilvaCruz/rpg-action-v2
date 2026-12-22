@@ -685,6 +685,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
+    // Compensa a dessaturação natural do ACESFilmic deixando todos os cenários com cores bem mais vivas
+    renderer.domElement.style.filter = 'saturate(1.24) contrast(1.06)';
     // Keep the CSS resolution intact while allowing the GPU workload to adapt.
     // This is considerably cheaper than dropping animation/simulation frames.
     const maxPixelRatio = isSoftwareGl ? 0.85 : Math.min(window.devicePixelRatio || 1, 1.25);
@@ -1583,20 +1585,20 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       };
 
       if (env === 'sunny') {
-        // Céu azul-turquesa luminoso e luz solar dourada inspirados em Oceanhorn 2
-        scene.background = new THREE.Color(0x58c2f8);
-        scene.fog = new THREE.FogExp2(0x9be2fc, 0.0062);
-        hemiLight.color.setHex(0xe0f2fe);
-        hemiLight.groundColor.setHex(0x6c7c48);
-        hemiLight.intensity = 1.25;
-        keyLight.color.setHex(0xfff7dc);
-        keyLight.intensity = 2.6;
-        keyLight.position.set(cx + 20, 30, cz + 14);
-        rimLight.color.setHex(0x7dd3fc);
-        rimLight.intensity = 0.85;
+        // Céu cerúleo luminoso + luz solar dourada estilo RuneScape: Dragonwilds
+        scene.background = new THREE.Color(0x63b3e6);
+        scene.fog = new THREE.FogExp2(0x9bcce8, 0.0078);
+        hemiLight.color.setHex(0xcfe8ff);
+        hemiLight.groundColor.setHex(0x526b36);
+        hemiLight.intensity = 1.08;
+        keyLight.color.setHex(0xffe4b0);
+        keyLight.intensity = 2.45;
+        keyLight.position.set(cx + 22, 24, cz + 14);
+        rimLight.color.setHex(0x8cc9f0);
+        rimLight.intensity = 0.78;
         starsPoints.visible = false;
         weatherPoints.visible = false;
-        showCelestial(cx + 34, 34, cz - 46, 0xfff8d6, 0xffdf78, 0.86, 28, 1.12, sunBodyTex);
+        showCelestial(cx + 34, 32, cz - 46, 0xfff3c4, 0xffd56b, 0.88, 28, 1.14, sunBodyTex);
       } else if (env === 'sunset') {
         scene.background = new THREE.Color(0x3b1d36);
         scene.fog = new THREE.FogExp2(0x5c2738, 0.012);
@@ -1837,8 +1839,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const colors: number[] = [];
       const tips: number[] = [];
       const indices: number[] = [];
-      const cBase = new THREE.Color(0x145a1b);
-      const cTip = new THREE.Color(0x4bc824);
+      const cBase = new THREE.Color(0x175c1d);
+      const cTip = new THREE.Color(0x5cc828);
       // 6 lâminas largas de 1 triângulo cada (6 tris/tufo vs 24 antes -> 4× mais leve, visual bem cheio)
       const bladeCount = 6;
       for (let b = 0; b < bladeCount; b++) {
@@ -2411,7 +2413,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const idStr = `${m.assetId || ''} ${m.remoteUrl || ''} ${m.name || ''}`.toLowerCase();
         if (m.assetId === 'ambient-butterflies' || /borboleta|butterfl/.test(idStr)) {
           const sy = getSurfaceYForCoord(state, m.x, m.z);
-          treeAnchors.push({ x: m.x, y: sy + 0.9, z: m.z, count: 4 });
+          treeAnchors.push({ x: m.x, y: sy + 0.9, z: m.z, count: 2 });
           sigParts.push(`bf:${m.id}:${Math.round(m.x)},${Math.round(m.z)}`);
         } else if (m.assetId === 'ambient-birds' || /pássaro|passaro|bird/.test(idStr)) {
           const sy = getSurfaceYForCoord(state, m.x, m.z);
@@ -2419,7 +2421,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           sigParts.push(`bd:${m.id}:${Math.round(m.x)},${Math.round(m.z)}`);
         } else if (/(tree|pine|bush_flowers|flowers|arvore|árvore|flor)/.test(idStr)) {
           const sy = getSurfaceYForCoord(state, m.x, m.z);
-          treeAnchors.push({ x: m.x, y: sy + 1.35, z: m.z, count: 2 });
+          treeAnchors.push({ x: m.x, y: sy + 1.35, z: m.z, count: 1 });
           sigParts.push(`tr:${m.id}:${Math.round(m.x)},${Math.round(m.z)}`);
         }
       }
@@ -2451,9 +2453,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       let bSeed = 1;
-      for (const anchor of treeAnchors) {
-        if (ambientButterflies.length >= 34) break;
-        for (let k = 0; k < anchor.count && ambientButterflies.length < 34; k++) {
+      const bfStep = treeAnchors.length > 8 ? Math.ceil(treeAnchors.length / 8) : 1;
+      for (let aIdx = 0; aIdx < treeAnchors.length; aIdx += bfStep) {
+        const anchor = treeAnchors[aIdx];
+        if (ambientButterflies.length >= 8) break;
+        for (let k = 0; k < anchor.count && ambientButterflies.length < 8; k++) {
           bSeed += 1;
           const r1 = (Math.sin(bSeed * 127.1 + anchor.x * 31.7) * 43758.5453) % 1;
           const f1 = r1 < 0 ? r1 + 1 : r1;
@@ -2481,10 +2485,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
       }
 
-      // Pássaros pequenos planando acima das árvores e do mar (estilo Oceanhorn 2)
-      const totalBirds = Math.min(18, 9 + birdAnchors.length * 3);
+      // Pássaros pequenos planando acima das árvores e do mar (quantidade leve e natural)
+      const totalBirds = Math.min(6, 4 + birdAnchors.length);
       for (let i = 0; i < totalBirds; i++) {
-        const customAnchor = birdAnchors.length > 0 && i >= 9 ? birdAnchors[(i - 9) % birdAnchors.length] : null;
+        const customAnchor = birdAnchors.length > 0 && i >= 4 ? birdAnchors[(i - 4) % birdAnchors.length] : null;
         const mat = birdMats[i % birdMats.length];
         const group = new THREE.Group();
         const body = new THREE.Mesh(birdBodyGeo, mat);
@@ -2512,9 +2516,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       // ✨ Vagalumes noturnos brilhando suavemente perto das árvores, flores e gramados
       let fSeed = 1;
       for (const anchor of treeAnchors) {
-        if (ambientFireflies.length >= 44) break;
-        const perAnchor = Math.max(2, anchor.count + 1);
-        for (let k = 0; k < perAnchor && ambientFireflies.length < 44; k++) {
+        if (ambientFireflies.length >= 18) break;
+        const perAnchor = 1;
+        for (let k = 0; k < perAnchor && ambientFireflies.length < 18; k++) {
           fSeed += 1;
           const r1 = (Math.sin(fSeed * 91.7 + anchor.x * 43.3) * 29183.51) % 1;
           const f1 = r1 < 0 ? r1 + 1 : r1;
@@ -2938,32 +2942,35 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const terrainMaterials: Record<TerrainKind, THREE.MeshStandardMaterial> = {
       void: new THREE.MeshStandardMaterial({ visible: false }),
       stone: new THREE.MeshStandardMaterial({
+        color: new THREE.Color(0xe6dfd0),
         map: textures.stoneMap,
         bumpMap: textures.stoneBump,
-        bumpScale: 0.042,
-        roughness: 0.86,
-        metalness: 0.05,
+        bumpScale: 0.052,
+        roughness: 0.88,
+        metalness: 0.04,
       }),
       cobble: new THREE.MeshStandardMaterial({
+        color: new THREE.Color(0xe8decb),
         map: textures.cobbleMap,
         bumpMap: textures.cobbleBump,
-        bumpScale: 0.038,
-        roughness: 0.85,
-        metalness: 0.06,
+        bumpScale: 0.048,
+        roughness: 0.88,
+        metalness: 0.04,
       }),
       wood: new THREE.MeshStandardMaterial({
+        color: new THREE.Color(0xe8be82),
         map: textures.woodMap,
         bumpMap: textures.woodBump,
-        bumpScale: 0.028,
-        roughness: 0.72,
-        metalness: 0.05,
+        bumpScale: 0.038,
+        roughness: 0.78,
+        metalness: 0.04,
       }),
       grass: new THREE.MeshStandardMaterial({
-        color: new THREE.Color(0x6ad148),
+        color: new THREE.Color(0x4ed130),
         map: textures.grassMap,
         bumpMap: textures.grassBump,
-        bumpScale: 0.035,
-        roughness: 0.88,
+        bumpScale: 0.046,
+        roughness: 0.90,
         metalness: 0.02,
       }),
       water: new THREE.MeshPhysicalMaterial({
@@ -2998,10 +3005,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         metalness: 0.04,
       }),
       sand: new THREE.MeshStandardMaterial({
+        color: new THREE.Color(0xf0ca78),
         map: textures.sandMap,
         bumpMap: textures.sandBump,
-        bumpScale: 0.032,
-        roughness: 0.88,
+        bumpScale: 0.045,
+        roughness: 0.92,
         metalness: 0.02,
       }),
     };
@@ -3031,8 +3039,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             vEmissiveMapUv = (emissiveMapTransform * vec3(worldTileUv, 1.0)).xy;
           #endif`
         );
+        // Sombras quentes pintadas à mão no chão (harmoniza terreno com personagens e objetos)
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <opaque_fragment>',
+          `
+          outgoingLight += diffuseColor.rgb * vec3(0.055, 0.042, 0.025);
+          #include <opaque_fragment>
+          `
+        );
       };
-      m.customProgramCacheKey = () => 'world-uv-tile-triplanar';
+      m.customProgramCacheKey = () => 'world-uv-tile-triplanar-dw';
       return m;
     };
     const gameTerrainMaterials = Object.fromEntries(
@@ -3534,6 +3550,167 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         stoneMap: textures.chessStoneMap,
         stoneBump: textures.chessStoneBump,
       });
+
+      // Harmonização visual estilo RuneScape: Dragonwilds em casas, árvores, plantas, pedras, móveis e itens:
+      // - Folhagens (árvores, arbustos, samambaias): verde vivo igual à grama com gradiente copa/sombra (sem rim bege!)
+      // - Construções/rochas/madeira: micro-relevo tátil + variação pictórica + rim solar suave
+      const propBumpTex = textures.stoneBump;
+      const miniAssetStr = `${mini.assetId || ''} ${mini.remoteUrl || ''} ${mini.name || ''}`.toLowerCase();
+      const isPlantProp = /(tree|pine|bush|fern|flower|plant|arvore|árvore|arbusto|samambaia|flor)/.test(miniAssetStr);
+      normalizedRoot.traverse((ch) => {
+        if (!(ch as THREE.Mesh).isMesh) return;
+        const mesh = ch as THREE.Mesh;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        const nextMats = mats.map((m) => {
+          if (!m || !(m instanceof THREE.MeshStandardMaterial)) return m;
+          if (m.userData?.__dragonwildsRim || m.userData?.__dragonwildsProp) return m;
+          const c = m.clone();
+          c.userData = { ...c.userData, __dragonwildsProp: true };
+          if (c.map) {
+            c.map.anisotropy = 8;
+          }
+          const partStr = `${mesh.name || ''} ${c.name || ''}`.toLowerCase();
+          const isTrunkOrFlower = /(trunk|bark|wood|stem|petal|flower|bloom|blossom|pot|dirt|rock|stone)/.test(partStr);
+          const isFoliageMat =
+            !isTrunkOrFlower &&
+            (c.alphaTest > 0 ||
+              /(leaf|leaves|foliage|canopy|needle|frond|bush|fern|grass)/.test(partStr) ||
+              (isPlantProp && c.color && c.color.g > c.color.r * 1.05 && c.color.g > c.color.b * 1.05));
+
+          if (isFoliageMat) {
+            // Folhagens vivas preservando a cor real da planta:
+            // - folhas verdes -> verde-esmeralda vivo combinando com a grama
+            // - arbustos/flores vermelhas -> vermelho carmesim vibrante (sem misturar verde e virar marrom!)
+            c.roughness = 0.86;
+            c.metalness = 0.0;
+            c.onBeforeCompile = (shader) => {
+              shader.vertexShader =
+                `varying vec3 vDwLeafWorld;\n` +
+                shader.vertexShader.replace(
+                  '#include <begin_vertex>',
+                  `
+                  #include <begin_vertex>
+                  vDwLeafWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
+                  `
+                );
+              shader.fragmentShader =
+                `varying vec3 vDwLeafWorld;\n` +
+                shader.fragmentShader.replace(
+                  '#include <opaque_fragment>',
+                  `
+                  float leafH = clamp((vDwLeafWorld.y - 0.5) * 0.28, 0.0, 1.0);
+                  float isRedLeaf = smoothstep(1.08, 1.32, diffuseColor.r / max(diffuseColor.g, 0.01));
+                  // Valores em espaço LINEAR (corrigindo gama sRGB->Linear) idênticos à grama (#175c1d -> #5cc828)
+                  float leafLum = clamp(dot(outgoingLight, vec3(0.299, 0.587, 0.114)) * 1.45, 0.22, 1.25);
+                  vec3 grassDeepLin = vec3(0.009, 0.115, 0.012);
+                  vec3 grassBrightLin = vec3(0.085, 0.54, 0.018);
+                  vec3 greenCol = mix(grassDeepLin, grassBrightLin, clamp(leafH * 0.52 + leafLum * 0.55, 0.0, 1.0)) * (0.58 + leafLum * 0.62);
+                  // Vermelho carmesim vivo em espaço LINEAR para arbustos/flores vermelhas
+                  vec3 redDeepLin = vec3(0.32, 0.008, 0.008);
+                  vec3 redBrightLin = vec3(0.82, 0.042, 0.032);
+                  vec3 redCol = mix(redDeepLin, redBrightLin, clamp(leafH * 0.5 + leafLum * 0.55, 0.0, 1.0)) * (0.65 + leafLum * 0.55);
+                  outgoingLight = mix(greenCol, redCol, isRedLeaf);
+                  #include <opaque_fragment>
+                  `
+                );
+            };
+            c.customProgramCacheKey = () => 'dragonwilds-foliage-v4';
+            c.needsUpdate = true;
+            return c;
+          }
+
+          // Cores mais vivas e profundas em casas, telhados, bandeiras, pedras e madeira
+          if (c.color) {
+            const hsl = { h: 0, s: 0, l: 0 };
+            c.color.getHSL(hsl);
+            c.color.setHSL(hsl.h, Math.min(1, hsl.s * 1.25 + 0.05), Math.max(0.12, hsl.l * 0.95));
+          }
+          const isMetal = (c.metalness || 0) >= 0.45;
+          if (!isMetal) {
+            c.roughness = Math.max(0.76, c.roughness || 0.82);
+            c.metalness = Math.min(0.08, c.metalness || 0.02);
+            if (!c.bumpMap && !c.normalMap && propBumpTex) {
+              c.bumpMap = propBumpTex;
+              c.bumpScale = 0.024;
+            }
+          }
+          c.onBeforeCompile = (shader) => {
+            shader.vertexShader =
+              `varying vec3 vDwPropWorld;\n` +
+              shader.vertexShader.replace(
+                '#include <begin_vertex>',
+                `
+                #include <begin_vertex>
+                vDwPropWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
+                `
+              );
+            shader.fragmentShader =
+              `varying vec3 vDwPropWorld;\n` +
+              shader.fragmentShader.replace(
+                '#include <opaque_fragment>',
+                `
+                vec3 dwPN = normalize(normal);
+                vec3 dwPV = normalize(vViewPosition);
+                float dwBrush1 = sin(vDwPropWorld.x * 5.2 + vDwPropWorld.y * 4.1 + vDwPropWorld.z * 3.7);
+                float dwBrush2 = cos(vDwPropWorld.z * 7.8 - vDwPropWorld.x * 6.3 + vDwPropWorld.y * 5.4);
+                float dwGrain = (dwBrush1 * 0.6 + dwBrush2 * 0.4) * 0.065;
+                float dwAO = clamp(0.86 + vDwPropWorld.y * 0.075, 0.84, 1.06);
+                float dwPRim = pow(1.0 - clamp(dot(dwPN, dwPV), 0.0, 1.0), 3.4);
+                outgoingLight = outgoingLight * (dwAO + dwGrain);
+                outgoingLight = pow(max(outgoingLight, vec3(0.0)), vec3(1.05));
+                outgoingLight += vec3(1.0, 0.88, 0.64) * dwPRim * 0.16;
+                outgoingLight += diffuseColor.rgb * vec3(0.05, 0.038, 0.024);
+                #include <opaque_fragment>
+                `
+              );
+          };
+          c.customProgramCacheKey = () => 'dragonwilds-prop-rim-v3';
+          c.needsUpdate = true;
+          return c;
+        });
+        mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
+      });
+
+      // ✨ Itens pegáveis no chão (poções, moedas, armas, escudos, tesouros):
+      // brilho vivo colorido + aura luminosa pulsando na base (estilo loot vivo de RPG)
+      if (mini.pickupItem) {
+        const lootColorHex =
+          mini.pickupItem.kind === 'potion_hp'
+            ? 0xff3b3b
+            : mini.pickupItem.kind === 'potion_mp'
+              ? 0x38bdf8
+              : mini.pickupItem.kind === 'coins'
+                ? 0xfacc15
+                : 0xf0cf82;
+        const lootEmissive = new THREE.Color(lootColorHex);
+        normalizedRoot.traverse((ch) => {
+          if (!(ch as THREE.Mesh).isMesh) return;
+          const mesh = ch as THREE.Mesh;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          mats.forEach((m) => {
+            if (m instanceof THREE.MeshStandardMaterial) {
+              m.emissive = lootEmissive.clone();
+              m.emissiveIntensity = 0.28;
+              m.needsUpdate = true;
+            }
+          });
+        });
+        const auraGeo = new THREE.RingGeometry(0.18, 0.30, 24);
+        auraGeo.rotateX(-Math.PI / 2);
+        const auraMat = new THREE.MeshBasicMaterial({
+          color: lootColorHex,
+          transparent: true,
+          opacity: 0.55,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        const auraMesh = new THREE.Mesh(auraGeo, auraMat);
+        auraMesh.position.y = 0.03;
+        auraMesh.userData.__isLootAura = true;
+        normalizedRoot.add(auraMesh);
+      }
+
       return { normalizedRoot, loadedLevel };
     };
 
@@ -7181,12 +7358,19 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             entry.hopProgress = Math.min(1, entry.hopProgress + dt * 3.4);
           }
           const arc = Math.sin(entry.hopProgress * Math.PI) * 0.34 * Math.min(1, dist + 0.3);
+          const isPickupLoot = Boolean(roomMinisMap?.[miniId]?.pickupItem);
+          const lootHover = isPickupLoot
+            ? 0.14 + Math.sin(elapsed * 2.6 + entry.targetX * 1.7 + entry.targetZ) * 0.065
+            : 0;
           entry.group.position.y = THREE.MathUtils.damp(
             entry.group.position.y,
-            entry.targetY + arc,
+            entry.targetY + arc + lootHover,
             14,
             dt
           );
+          if (isPickupLoot && isVisible) {
+            entry.group.rotation.y += dt * 1.15;
+          }
         } else {
           let pieceArc = 0;
           if (movesLikePiece) {

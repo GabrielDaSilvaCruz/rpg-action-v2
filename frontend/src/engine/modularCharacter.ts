@@ -373,10 +373,147 @@ export function getDefaultModularConfig(race: QuaterniusRaceId = 'human_male'): 
   };
 }
 
-// ---------- Cached Texture & Animation Loader ----------
+// ---------- Cached Texture & Animation Loader (Estilo Painterly PBR RuneScape: Dragonwilds) ----------
 
 const textureLoader = new THREE.TextureLoader();
 const modularTextureCache = new Map<string, Promise<THREE.Texture>>();
+
+let cachedClothBumpTex: THREE.CanvasTexture | null = null;
+let cachedMetalBumpTex: THREE.CanvasTexture | null = null;
+
+/** Micro-relevo procedural de linho/couro pintado à mão (estilo RuneScape: Dragonwilds) */
+function getDragonwildsClothBump(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  if (cachedClothBumpTex) return cachedClothBumpTex;
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, size, size);
+  const img = ctx.getImageData(0, 0, size, size);
+  const d = img.data;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      // Trama sutil de tecido + pincelada orgânica
+      const weave = Math.sin(x * 1.15) * 7 + Math.cos(y * 1.15) * 7;
+      const brush = Math.sin(x * 0.18 + Math.sin(y * 0.14) * 2.2) * 11;
+      const grain = (Math.sin(x * 12.9898 + y * 78.233) * 43758.5453) % 1;
+      const v = Math.max(0, Math.min(255, Math.round(128 + weave + brush + (grain - 0.5) * 18)));
+      const idx = (y * size + x) * 4;
+      d[idx] = v;
+      d[idx + 1] = v;
+      d[idx + 2] = v;
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 3);
+  tex.needsUpdate = true;
+  cachedClothBumpTex = tex;
+  return tex;
+}
+
+/** Micro-relevo de aço escovado para armaduras metálicas */
+function getDragonwildsMetalBump(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  if (cachedMetalBumpTex) return cachedMetalBumpTex;
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  for (let y = 0; y < size; y++) {
+    const streak = Math.sin(y * 0.9) * 12 + Math.cos(y * 2.3) * 7;
+    for (let x = 0; x < size; x++) {
+      const fine = Math.sin(x * 0.22 + y * 0.08) * 8;
+      const v = Math.max(0, Math.min(255, Math.round(128 + streak + fine)));
+      const idx = (y * size + x) * 4;
+      d[idx] = v;
+      d[idx + 1] = v;
+      d[idx + 2] = v;
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 2);
+  tex.needsUpdate = true;
+  cachedMetalBumpTex = tex;
+  return tex;
+}
+
+/**
+ * Realça contraste, saturação quente e micro-grão pintado à mão nas texturas de roupa/pele
+ * (dá nitidez e profundidade estilo RuneScape: Dragonwilds sem pesar no FPS).
+ */
+function enhanceDragonwildsTexture(srcTex: THREE.Texture): THREE.Texture {
+  if (typeof document === 'undefined') return srcTex;
+  const image = srcTex.image as HTMLImageElement | HTMLCanvasElement | undefined;
+  if (!image || !image.width || !image.height) return srcTex;
+  try {
+    const w = Math.min(1024, image.width);
+    const h = Math.min(1024, image.height);
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return srcTex;
+    ctx.filter = 'contrast(1.13) saturate(1.16) brightness(1.03)';
+    ctx.drawImage(image, 0, 0, w, h);
+    ctx.filter = 'none';
+    // Micro-textura sutil de pincelada/linho para tirar aparência lisa de plástico
+    ctx.globalAlpha = 0.065;
+    for (let y = 0; y < h; y += 3) {
+      ctx.fillStyle = y % 6 === 0 ? '#fff6e0' : '#1c150e';
+      ctx.fillRect(0, y, w, 1);
+    }
+    ctx.globalAlpha = 1;
+    const out = new THREE.CanvasTexture(canvas);
+    out.colorSpace = THREE.SRGBColorSpace;
+    out.flipY = false;
+    out.anisotropy = 8;
+    out.needsUpdate = true;
+    srcTex.dispose();
+    return out;
+  } catch {
+    return srcTex;
+  }
+}
+
+/**
+ * Aplica rim-light solar quente (Fresnel) + preenchimento quente nas sombras
+ * típico dos personagens de RuneScape: Dragonwilds.
+ */
+function applyDragonwildsRimShader(mat: THREE.MeshStandardMaterial, rimStrength = 0.28): void {
+  if (mat.userData.__dragonwildsRim) return;
+  mat.userData.__dragonwildsRim = true;
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      `
+      vec3 dwN = normalize(normal);
+      vec3 dwV = normalize(vViewPosition);
+      float dwRim = pow(1.0 - clamp(dot(dwN, dwV), 0.0, 1.0), 3.0);
+      // Brilho quente solar recortando a silhueta + sombras quentes pintadas à mão
+      outgoingLight += vec3(1.0, 0.89, 0.66) * dwRim * ${rimStrength.toFixed(2)};
+      outgoingLight += diffuseColor.rgb * vec3(0.075, 0.055, 0.04);
+      #include <opaque_fragment>
+      `
+    );
+  };
+  mat.customProgramCacheKey = () => `dragonwilds-rim-${rimStrength.toFixed(2)}`;
+}
 
 function loadModularTexture(url: string): Promise<THREE.Texture> {
   const existing = modularTextureCache.get(url);
@@ -387,8 +524,9 @@ function loadModularTexture(url: string): Promise<THREE.Texture> {
       (tex) => {
         tex.colorSpace = THREE.SRGBColorSpace;
         tex.flipY = false;
+        tex.anisotropy = 8;
         tex.needsUpdate = true;
-        resolve(tex);
+        resolve(enhanceDragonwildsTexture(tex));
       },
       undefined,
       (err) => {
@@ -603,6 +741,8 @@ function applyMaterialVariant(
   metallicArmor?: boolean
 ) {
   const tintColor = tintHex ? new THREE.Color(tintHex) : null;
+  const clothBump = getDragonwildsClothBump();
+  const metalBump = getDragonwildsMetalBump();
   root.traverse((child) => {
     if (!(child as THREE.Mesh).isMesh) return;
     const mesh = child as THREE.Mesh;
@@ -617,11 +757,24 @@ function applyMaterialVariant(
         c.color = tintColor.clone();
       }
       if (metallicArmor && 'metalness' in c) {
-        c.metalness = 0.72;
-        c.roughness = 0.34;
-        // Remove roughness/metalness map override that forces cloth roughness=1.0
+        c.metalness = 0.78;
+        c.roughness = 0.30;
         if ('roughnessMap' in c) c.roughnessMap = null;
         if ('metalnessMap' in c) c.metalnessMap = null;
+        if (metalBump) {
+          c.bumpMap = metalBump;
+          c.bumpScale = 0.014;
+        }
+        applyDragonwildsRimShader(c, 0.34);
+      } else {
+        // Tecido / couro aveludado estilo RuneScape: Dragonwilds (sem brilho plástico)
+        c.metalness = 0.04;
+        c.roughness = 0.80;
+        if (clothBump) {
+          c.bumpMap = clothBump;
+          c.bumpScale = 0.017;
+        }
+        applyDragonwildsRimShader(c, 0.28);
       }
       c.needsUpdate = true;
       return c;
@@ -787,6 +940,9 @@ export async function assembleQuaterniusCharacter(
           if (!m) return m;
           const c = m.clone() as THREE.MeshStandardMaterial;
           c.map = skinTex;
+          c.roughness = 0.68;
+          c.metalness = 0.02;
+          applyDragonwildsRimShader(c, 0.24);
           c.needsUpdate = true;
           return c;
         });
@@ -1044,6 +1200,25 @@ export async function assembleQuaterniusCharacter(
       charRoot.userData.animations = retargeted;
     }
   }
+
+  // Acabamento final estilo RuneScape: Dragonwilds em cabelos, barbas e peles (elfo/orc)
+  charRoot.traverse((ch) => {
+    if (!(ch as THREE.Mesh).isMesh || ch.userData?.__modularWeapon) return;
+    const mesh = ch as THREE.Mesh;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const nextMats = mats.map((m) => {
+      if (!m || !(m instanceof THREE.MeshStandardMaterial)) return m;
+      if (m.userData?.__dragonwildsRim) return m;
+      const c = m.clone();
+      c.roughness = Math.max(0.62, c.roughness || 0.72);
+      c.metalness = Math.min(0.12, c.metalness || 0.04);
+      if (c.map) c.map.anisotropy = 8;
+      applyDragonwildsRimShader(c, 0.25);
+      c.needsUpdate = true;
+      return c;
+    });
+    mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
+  });
 
   return charRoot;
 }

@@ -178,6 +178,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
       renderer.domElement.parentElement.removeChild(renderer.domElement);
     }
     host.innerHTML = '';
+    renderer.domElement.style.filter = 'saturate(1.24) contrast(1.06)';
     host.appendChild(renderer.domElement);
 
     // Studio lighting tailored for carved gray chess-stone detail
