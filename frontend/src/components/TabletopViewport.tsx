@@ -773,6 +773,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     let gameLastFollowPos: { x: number; z: number; sceneId: string } | null = null;
     let gameCameraYaw = 0;
     let gameCameraPitch = -0.12;
+    let gameFreeLookYaw = 0;
+    let gameFreeLookPitch = 0;
     let gameCameraFollowId: string | null = null;
     let isGameLooking = false;
     let gameLookLastX: number | null = null;
@@ -2126,7 +2128,25 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
               const localX = -0.5 + (sx + 0.12 + r1 * 0.76) * cellStep;
               const localZ = -0.5 + (sz + 0.12 + r2 * 0.76) * cellStep;
-              _grassDummy.position.set(gc.x + localX, gc.surfY - 0.008, gc.z + localZ);
+              // Se o tufo cair sobre a rampa suave de um terreno natural vizinho +1 nível acima, acompanha a inclinação
+              const selfCell = state.tiles?.[tileKey(gc.x, gc.z)];
+              const selfElev = selfCell ? selfCell.elevation : 0;
+              const rampRun = 0.78;
+              let rampLift = 0;
+              const checkNeighborRamp = (nx: number, nz: number, distFromEdge: number) => {
+                if (distFromEdge >= rampRun) return;
+                const nc = state.tiles?.[tileKey(nx, nz)];
+                if (!nc || (nc.terrain !== 'grass' && nc.terrain !== 'sand' && nc.terrain !== 'snow')) return;
+                if (nc.elevation === selfElev + 1) {
+                  const tRamp = 1 - distFromEdge / rampRun;
+                  rampLift = Math.max(rampLift, tRamp * ELEVATION_STEP);
+                }
+              };
+              checkNeighborRamp(gc.x - 1, gc.z, localX + 0.5);
+              checkNeighborRamp(gc.x + 1, gc.z, 0.5 - localX);
+              checkNeighborRamp(gc.x, gc.z - 1, localZ + 0.5);
+              checkNeighborRamp(gc.x, gc.z + 1, 0.5 - localZ);
+              _grassDummy.position.set(gc.x + localX, gc.surfY + rampLift - 0.008, gc.z + localZ);
               _grassDummy.rotation.set(0, r3 * Math.PI * 2, 0);
               const scXZ = 1.15 + r1 * 0.55;
               const scY = 0.65 + r2 * 0.42;
@@ -2267,9 +2287,37 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       rebuildAmbientWildlife(state);
     };
 
-    // 🦋🐦 Vida ambiente 3D: borboletas coloridas perto das árvores/flores + pássaros pequenos planando no céu
+    // 🦋🐦✨ Vida ambiente 3D: borboletas + pássaros de manhã/dia, vagalumes brilhando à noite
     const ambientWildlifeRoot = new THREE.Group();
+    const dayWildlifeGroup = new THREE.Group();
+    const nightFirefliesGroup = new THREE.Group();
+    ambientWildlifeRoot.add(dayWildlifeGroup, nightFirefliesGroup);
     tilesRoot.add(ambientWildlifeRoot);
+
+    // Textura radial brilhante para os vagalumes noturnos
+    const fireflyCanvas = document.createElement('canvas');
+    fireflyCanvas.width = 64;
+    fireflyCanvas.height = 64;
+    const fCtx = fireflyCanvas.getContext('2d');
+    if (fCtx) {
+      const grad = fCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+      grad.addColorStop(0, 'rgba(255, 255, 220, 1)');
+      grad.addColorStop(0.28, 'rgba(225, 255, 115, 0.92)');
+      grad.addColorStop(0.6, 'rgba(180, 240, 70, 0.32)');
+      grad.addColorStop(1, 'rgba(120, 210, 40, 0)');
+      fCtx.fillStyle = grad;
+      fCtx.fillRect(0, 0, 64, 64);
+    }
+    const fireflyTex = new THREE.CanvasTexture(fireflyCanvas);
+    fireflyTex.colorSpace = THREE.SRGBColorSpace;
+    const fireflyBaseMat = new THREE.SpriteMaterial({
+      map: fireflyTex,
+      color: 0xeaff80,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
 
     const createWingGeo = (sign: number, w: number, h: number): THREE.BufferGeometry => {
       const geo = new THREE.BufferGeometry();
@@ -2335,8 +2383,22 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       phase: number;
       dir: number;
     }
+    interface AmbientFirefly {
+      sprite: THREE.Sprite;
+      mat: THREE.SpriteMaterial;
+      cx: number;
+      cy: number;
+      cz: number;
+      rx: number;
+      rz: number;
+      speed: number;
+      phase: number;
+      blinkSpeed: number;
+      baseScale: number;
+    }
     const ambientButterflies: AmbientButterfly[] = [];
     const ambientBirds: AmbientBird[] = [];
+    const ambientFireflies: AmbientFirefly[] = [];
     let lastWildlifeSig = '';
 
     const rebuildAmbientWildlife = (state: RoomState) => {
@@ -2366,9 +2428,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (nextSig === lastWildlifeSig) return;
       lastWildlifeSig = nextSig;
 
-      ambientWildlifeRoot.clear();
+      dayWildlifeGroup.clear();
+      nightFirefliesGroup.traverse((obj) => {
+        if (obj instanceof THREE.Sprite && obj.material !== fireflyBaseMat) {
+          (obj.material as THREE.SpriteMaterial).dispose();
+        }
+      });
+      nightFirefliesGroup.clear();
       ambientButterflies.length = 0;
       ambientBirds.length = 0;
+      ambientFireflies.length = 0;
 
       const curCols = state.cols || boardCols;
       const curRows = state.rows || boardRows;
@@ -2395,7 +2464,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           group.add(wingL, wingR);
           const sc = 0.85 + f1 * 0.45;
           group.scale.setScalar(sc);
-          ambientWildlifeRoot.add(group);
+          dayWildlifeGroup.add(group);
           ambientButterflies.push({
             group,
             wingL,
@@ -2424,7 +2493,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         group.add(body, wingL, wingR);
         const sc = 0.75 + ((i * 0.29) % 0.55);
         group.scale.setScalar(sc);
-        ambientWildlifeRoot.add(group);
+        dayWildlifeGroup.add(group);
         ambientBirds.push({
           group,
           wingL,
@@ -2438,6 +2507,39 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           phase: i * 1.43,
           dir: i % 2 === 0 ? 1 : -1,
         });
+      }
+
+      // ✨ Vagalumes noturnos brilhando suavemente perto das árvores, flores e gramados
+      let fSeed = 1;
+      for (const anchor of treeAnchors) {
+        if (ambientFireflies.length >= 44) break;
+        const perAnchor = Math.max(2, anchor.count + 1);
+        for (let k = 0; k < perAnchor && ambientFireflies.length < 44; k++) {
+          fSeed += 1;
+          const r1 = (Math.sin(fSeed * 91.7 + anchor.x * 43.3) * 29183.51) % 1;
+          const f1 = r1 < 0 ? r1 + 1 : r1;
+          const r2 = (Math.sin(fSeed * 173.1 + anchor.z * 61.9) * 18421.37) % 1;
+          const f2 = r2 < 0 ? r2 + 1 : r2;
+          const mat = fireflyBaseMat.clone();
+          mat.color.setHex(fSeed % 3 === 0 ? 0xffe47a : 0xd8ff6e);
+          const sprite = new THREE.Sprite(mat);
+          const baseScale = 0.16 + f1 * 0.16;
+          sprite.scale.setScalar(baseScale);
+          nightFirefliesGroup.add(sprite);
+          ambientFireflies.push({
+            sprite,
+            mat,
+            cx: anchor.x + (f1 - 0.5) * 2.4,
+            cy: anchor.y - 0.25 + f2 * 1.15,
+            cz: anchor.z + (f2 - 0.5) * 2.4,
+            rx: 0.55 + f1 * 1.1,
+            rz: 0.55 + f2 * 1.1,
+            speed: 0.35 + f1 * 0.4,
+            phase: fSeed * 1.7,
+            blinkSpeed: 1.6 + f2 * 1.9,
+            baseScale,
+          });
+        }
       }
     };
     const collisionOverlayRoot = new THREE.Group();
@@ -2936,6 +3038,140 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const gameTerrainMaterials = Object.fromEntries(
       Object.entries(terrainMaterials).map(([k, m]) => [k, makeWorldUvMaterial(m)])
     ) as Record<TerrainKind, THREE.MeshStandardMaterial>;
+
+    // ⛰️ Rampas suaves em degraus de terreno natural (grama, areia, neve) para evitar visual quadrado estilo Minecraft
+    const terrainSlopesRoot = new THREE.Group();
+    tilesRoot.add(terrainSlopesRoot);
+    const rebuildTerrainSlopes = (state: RoomState) => {
+      terrainSlopesRoot.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) obj.geometry.dispose();
+      });
+      terrainSlopesRoot.clear();
+
+      const buckets: Record<'grass' | 'sand' | 'snow', number[]> = {
+        grass: [],
+        sand: [],
+        snow: [],
+      };
+      const pushTri = (
+        arr: number[],
+        ax: number, ay: number, az: number,
+        bx: number, by: number, bz: number,
+        cx: number, cy: number, cz: number
+      ) => {
+        arr.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+      };
+      const pushQuad = (
+        arr: number[],
+        ax: number, ay: number, az: number,
+        bx: number, by: number, bz: number,
+        cx: number, cy: number, cz: number,
+        dx: number, dy: number, dz: number
+      ) => {
+        pushTri(arr, ax, ay, az, bx, by, bz, cx, cy, cz);
+        pushTri(arr, ax, ay, az, cx, cy, cz, dx, dy, dz);
+      };
+
+      const h = 0.501;
+      const landRun = 0.78;
+      const waterRun = 0.88;
+      for (const cell of Object.values(state.tiles || {})) {
+        if (cell.terrain !== 'grass' && cell.terrain !== 'sand' && cell.terrain !== 'snow') continue;
+        const arr = buckets[cell.terrain];
+        const yTop = cell.elevation * ELEVATION_STEP + BASE_THICKNESS;
+        const getLowerSlope = (nx: number, nz: number): { y: number; run: number } | null => {
+          const nc = state.tiles?.[tileKey(nx, nz)];
+          if (!nc || nc.terrain === 'void') return null;
+          // Praia / margem inclinada suave descendo da areia/grama para dentro da água (mesmo na elevação 0!)
+          if (nc.terrain === 'water' && nc.elevation <= cell.elevation && cell.elevation - nc.elevation <= 1) {
+            return { y: nc.elevation * ELEVATION_STEP - 0.56, run: waterRun };
+          }
+          // Colina suave em degraus de 1 nível de elevação entre terrenos
+          if (cell.elevation > 0 && nc.elevation === cell.elevation - 1) {
+            return { y: nc.elevation * ELEVATION_STEP + BASE_THICKNESS, run: landRun };
+          }
+          return null;
+        };
+
+        const sE = getLowerSlope(cell.x + 1, cell.z);
+        const sW = getLowerSlope(cell.x - 1, cell.z);
+        const sS = getLowerSlope(cell.x, cell.z + 1);
+        const sN = getLowerSlope(cell.x, cell.z - 1);
+
+        // Lado Leste (+X)
+        if (sE) {
+          pushQuad(
+            arr,
+            cell.x + h, yTop, cell.z - h,
+            cell.x + h, yTop, cell.z + h,
+            cell.x + h + sE.run, sE.y, cell.z + h,
+            cell.x + h + sE.run, sE.y, cell.z - h
+          );
+        }
+        // Lado Oeste (-X)
+        if (sW) {
+          pushQuad(
+            arr,
+            cell.x - h, yTop, cell.z + h,
+            cell.x - h, yTop, cell.z - h,
+            cell.x - h - sW.run, sW.y, cell.z - h,
+            cell.x - h - sW.run, sW.y, cell.z + h
+          );
+        }
+        // Lado Sul (+Z)
+        if (sS) {
+          pushQuad(
+            arr,
+            cell.x + h, yTop, cell.z + h,
+            cell.x - h, yTop, cell.z + h,
+            cell.x - h, sS.y, cell.z + h + sS.run,
+            cell.x + h, sS.y, cell.z + h + sS.run
+          );
+        }
+        // Lado Norte (-Z)
+        if (sN) {
+          pushQuad(
+            arr,
+            cell.x - h, yTop, cell.z - h,
+            cell.x + h, yTop, cell.z - h,
+            cell.x + h, sN.y, cell.z - h - sN.run,
+            cell.x - h, sN.y, cell.z - h - sN.run
+          );
+        }
+
+        // Cantos externos arredondados (liga as 2 rampas adjacentes formando colina/praia suave)
+        if (sE && sS) {
+          const yc = Math.min(sE.y, sS.y);
+          pushTri(arr, cell.x + h, yTop, cell.z + h, cell.x + h, yc, cell.z + h + sS.run, cell.x + h + sE.run, yc, cell.z + h);
+        }
+        if (sS && sW) {
+          const yc = Math.min(sS.y, sW.y);
+          pushTri(arr, cell.x - h, yTop, cell.z + h, cell.x - h - sW.run, yc, cell.z + h, cell.x - h, yc, cell.z + h + sS.run);
+        }
+        if (sW && sN) {
+          const yc = Math.min(sW.y, sN.y);
+          pushTri(arr, cell.x - h, yTop, cell.z - h, cell.x - h, yc, cell.z - h - sN.run, cell.x - h - sW.run, yc, cell.z - h);
+        }
+        if (sN && sE) {
+          const yc = Math.min(sN.y, sE.y);
+          pushTri(arr, cell.x + h, yTop, cell.z - h, cell.x + h + sE.run, yc, cell.z - h, cell.x + h, yc, cell.z - h - sN.run);
+        }
+      }
+
+      (['grass', 'sand', 'snow'] as const).forEach((tk) => {
+        const verts = buckets[tk];
+        if (verts.length === 0) return;
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+        // UV dummy (shader world-uv-tile-triplanar calcula UV real pela posição 3D no mundo)
+        geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((verts.length / 3) * 2), 2));
+        geo.computeVertexNormals();
+        const mesh = new THREE.Mesh(geo, gameTerrainMaterials[tk]);
+        mesh.receiveShadow = true;
+        mesh.castShadow = false;
+        terrainSlopesRoot.add(mesh);
+      });
+    };
     let tileLookGame = false;
     const applyTileLook = (entry: TileVisualEntry, _game: boolean) => {
       if (entry.cap && entry.terrain) {
@@ -3074,6 +3310,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       rebuildStylizedGrass(state);
+      rebuildTerrainSlopes(state);
       rebuildTileRaycastTargets();
       tilesCullDirty = true;
       markShadowsDirty();
@@ -4168,58 +4405,34 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       group.add(orb);
       disposables.push(orbGeo, orbMat);
 
-      // Flash de impacto dourado no alvo
-      const fbGeo = new THREE.SphereGeometry(0.3, 16, 16);
+      // Sem explosão, bola de fogo, anel de choque nem faíscas espalhadas — golpe físico limpo
+      const fbGeo = new THREE.SphereGeometry(0.01, 6, 6);
       const fireballMat = new THREE.MeshBasicMaterial({
         color: 0xf5c869,
         transparent: true,
         opacity: 0,
       });
       const fireball = new THREE.Mesh(fbGeo, fireballMat);
-      fireball.position.copy(end);
-      fireball.scale.setScalar(0.1);
+      fireball.visible = false;
       group.add(fireball);
       disposables.push(fbGeo, fireballMat);
 
-      // Onda de choque (anel)
-      const ringGeo = new THREE.RingGeometry(0.22, 0.38, 24);
+      const ringGeo = new THREE.RingGeometry(0.01, 0.02, 6);
       const ringMat = new THREE.MeshBasicMaterial({
         color: 0xfef08a,
         transparent: true,
         opacity: 0,
-        side: THREE.DoubleSide,
       });
       const ring = new THREE.Mesh(ringGeo, ringMat);
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.set(end.x, toY - 0.55, end.z);
-      ring.scale.setScalar(0.2);
+      ring.visible = false;
       group.add(ring);
       disposables.push(ringGeo, ringMat);
 
-      // Flash de luz no impacto
-      const light = new THREE.PointLight(0xff7b00, 0, 8);
-      light.position.copy(end);
+      const light = new THREE.PointLight(0xff7b00, 0, 1);
+      light.visible = false;
       group.add(light);
 
-      // Faíscas da explosão
-      const sparkGeo = new THREE.SphereGeometry(0.065, 6, 6);
-      disposables.push(sparkGeo);
       const sparks: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; mat: THREE.MeshBasicMaterial }> = [];
-      for (let i = 0; i < 10; i += 1) {
-        const mat = new THREE.MeshBasicMaterial({
-          color: i % 2 === 0 ? 0xfef08a : 0xef4444,
-          transparent: true,
-          opacity: 0,
-        });
-        disposables.push(mat);
-        const mesh = new THREE.Mesh(sparkGeo, mat);
-        mesh.position.copy(end);
-        const angle = (i / 10) * Math.PI * 2 + Math.random() * 0.4;
-        const speed = 2.2 + Math.random() * 2.4;
-        const vel = new THREE.Vector3(Math.cos(angle) * speed, 1.8 + Math.random() * 2.5, Math.sin(angle) * speed);
-        group.add(mesh);
-        sparks.push({ mesh, vel, mat });
-      }
 
       attackEffectsRoot.add(group);
       activeAttacks.push({
@@ -4522,9 +4735,23 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     const handlePointerMove = (e: PointerEvent) => {
       if (propsRef.current.isLobby) return;
-      // Modo Game: o mouse NÃO gira mais a câmera nem o personagem (só A/D).
-      // Para olhar em volta livremente, usa-se o modo de visualização.
-      if (propsRef.current.toolMode === 'game' && !propsRef.current.playerPhotoMode) return;
+      // Modo Game: segurar botão direito permite olhar livremente ao redor do personagem;
+      // ao voltar a andar (W/A/S/D), a câmera retorna suavemente para trás do personagem.
+      if (propsRef.current.toolMode === 'game' && !propsRef.current.playerPhotoMode) {
+        if (isGameLooking) {
+          const deltaX = e.clientX - (gameLookLastX ?? e.clientX);
+          const deltaY = e.clientY - (gameLookLastY ?? e.clientY);
+          gameLookLastX = e.clientX;
+          gameLookLastY = e.clientY;
+          gameFreeLookYaw -= deltaX * 0.0065;
+          gameFreeLookPitch = THREE.MathUtils.clamp(
+            gameFreeLookPitch + deltaY * 0.004,
+            -0.42,
+            0.58
+          );
+        }
+        return;
+      }
       if (isFpLooking && propsRef.current.followCameraMode === 'first-person') {
         const deltaX = e.clientX - fpLookLastX;
         const deltaY = e.clientY - fpLookLastY;
@@ -4655,7 +4882,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (e.button === 2) {
         rightDownPos = { x: e.clientX, y: e.clientY };
         if (propsRef.current.toolMode === 'game') {
-          // Sem mouse-look no modo Game: clique direito não prende o cursor.
+          isGameLooking = true;
+          gameLookLastX = e.clientX;
+          gameLookLastY = e.clientY;
+          renderer.domElement.style.cursor = 'grabbing';
           if (document.pointerLockElement === renderer.domElement) {
             document.exitPointerLock?.();
           }
@@ -5886,39 +6116,64 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const dt = Math.min(rawDt, 0.05);
       const elapsed = clock.elapsedTime;
       grassUniforms.uTime.value = elapsed;
-      // Anima borboletas (voo em 8 perto das árvores) e pássaros pequenos (bater de asas + planar)
-      for (let i = 0; i < ambientButterflies.length; i++) {
-        const bf = ambientButterflies[i];
-        const t = elapsed * bf.speed + bf.phase;
-        const nx = bf.cx + Math.sin(t) * bf.radiusX;
-        const nz = bf.cz + Math.sin(t * 2) * bf.radiusZ * 0.65;
-        const ny = bf.cy + Math.sin(t * 2.7 + bf.phase) * 0.32;
-        const vx = Math.cos(t) * bf.radiusX * bf.speed;
-        const vz = Math.cos(t * 2) * 2 * bf.radiusZ * 0.65 * bf.speed;
-        bf.group.position.set(nx, ny, nz);
-        bf.group.rotation.y = Math.atan2(vx, vz);
-        const flap = Math.sin(elapsed * bf.flapSpeed + bf.phase) * 0.95 + 0.15;
-        bf.wingL.rotation.z = -flap;
-        bf.wingR.rotation.z = flap;
+      const curEnv = propsRef.current.roomState?.environment || 'sunny';
+      const isNightEnv = curEnv === 'starry' || curEnv === 'sinister';
+      const isDayOutdoor =
+        curEnv === 'sunny' || curEnv === 'sunset' || curEnv === 'fog' || curEnv === 'snow';
+      dayWildlifeGroup.visible = isDayOutdoor;
+      nightFirefliesGroup.visible = isNightEnv;
+
+      // De manhã/dia: borboletas perto das árvores + pássaros pequenos planando
+      if (isDayOutdoor) {
+        for (let i = 0; i < ambientButterflies.length; i++) {
+          const bf = ambientButterflies[i];
+          const t = elapsed * bf.speed + bf.phase;
+          const nx = bf.cx + Math.sin(t) * bf.radiusX;
+          const nz = bf.cz + Math.sin(t * 2) * bf.radiusZ * 0.65;
+          const ny = bf.cy + Math.sin(t * 2.7 + bf.phase) * 0.32;
+          const vx = Math.cos(t) * bf.radiusX * bf.speed;
+          const vz = Math.cos(t * 2) * 2 * bf.radiusZ * 0.65 * bf.speed;
+          bf.group.position.set(nx, ny, nz);
+          bf.group.rotation.y = Math.atan2(vx, vz);
+          const flap = Math.sin(elapsed * bf.flapSpeed + bf.phase) * 0.95 + 0.15;
+          bf.wingL.rotation.z = -flap;
+          bf.wingR.rotation.z = flap;
+        }
+        for (let i = 0; i < ambientBirds.length; i++) {
+          const bd = ambientBirds[i];
+          const t = (elapsed * bd.speed + bd.phase) * bd.dir;
+          const nx = bd.cx + Math.cos(t) * bd.radiusX;
+          const nz = bd.cz + Math.sin(t) * bd.radiusZ;
+          const ny = bd.cy + Math.sin(elapsed * 0.85 + bd.phase) * 0.45;
+          const vx = -Math.sin(t) * bd.radiusX * bd.dir;
+          const vz = Math.cos(t) * bd.radiusZ * bd.dir;
+          bd.group.position.set(nx, ny, nz);
+          bd.group.rotation.y = Math.atan2(vx, vz);
+          bd.group.rotation.z = -0.22 * bd.dir;
+          // Ciclo natural: bate asas por ~2s e plana suave por ~2.5s
+          const glideCycle = Math.sin(elapsed * 1.1 + bd.phase);
+          const wingAngle = glideCycle > 0.1
+            ? Math.sin(elapsed * 9.5 + bd.phase) * 0.58
+            : 0.12;
+          bd.wingL.rotation.z = -wingAngle;
+          bd.wingR.rotation.z = wingAngle;
+        }
       }
-      for (let i = 0; i < ambientBirds.length; i++) {
-        const bd = ambientBirds[i];
-        const t = (elapsed * bd.speed + bd.phase) * bd.dir;
-        const nx = bd.cx + Math.cos(t) * bd.radiusX;
-        const nz = bd.cz + Math.sin(t) * bd.radiusZ;
-        const ny = bd.cy + Math.sin(elapsed * 0.85 + bd.phase) * 0.45;
-        const vx = -Math.sin(t) * bd.radiusX * bd.dir;
-        const vz = Math.cos(t) * bd.radiusZ * bd.dir;
-        bd.group.position.set(nx, ny, nz);
-        bd.group.rotation.y = Math.atan2(vx, vz);
-        bd.group.rotation.z = -0.22 * bd.dir;
-        // Ciclo natural: bate asas por ~2s e plana suave por ~2.5s
-        const glideCycle = Math.sin(elapsed * 1.1 + bd.phase);
-        const wingAngle = glideCycle > 0.1
-          ? Math.sin(elapsed * 9.5 + bd.phase) * 0.58
-          : 0.12;
-        bd.wingL.rotation.z = -wingAngle;
-        bd.wingR.rotation.z = wingAngle;
+
+      // À noite: vagalumes flutuando e piscando suavemente perto das árvores e flores
+      if (isNightEnv) {
+        for (let i = 0; i < ambientFireflies.length; i++) {
+          const ff = ambientFireflies[i];
+          const t = elapsed * ff.speed + ff.phase;
+          ff.sprite.position.set(
+            ff.cx + Math.sin(t) * ff.rx,
+            ff.cy + Math.sin(t * 1.6 + ff.phase) * 0.42,
+            ff.cz + Math.cos(t * 0.85) * ff.rz
+          );
+          const pulse = Math.pow(0.5 + 0.5 * Math.sin(elapsed * ff.blinkSpeed + ff.phase), 2.4);
+          ff.mat.opacity = 0.12 + pulse * 0.88;
+          ff.sprite.scale.setScalar(ff.baseScale * (0.65 + pulse * 0.65));
+        }
       }
       const treeAnchors = Object.values(propsRef.current.roomState?.miniatures || {}).filter((mini) =>
         mini.isPropOnly && /q-nature-(tree|pine)/i.test(`${mini.assetId || ''} ${mini.assetName || ''} ${mini.name || ''}`)
@@ -6048,6 +6303,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         } else if (turn !== 0) {
           // Correndo gira um pouco mais aberto, como no RE5.
           gameCameraYaw += turn * (sprinting && moveForward > 0 ? 2.1 : 2.6) * dt;
+        }
+
+        // Ao tentar andar ou girar (W/A/S/D), retorna suavemente a câmera livre para trás do personagem
+        if ((moveForward !== 0 || turn !== 0) && !isGameLooking) {
+          while (gameFreeLookYaw > Math.PI) gameFreeLookYaw -= Math.PI * 2;
+          while (gameFreeLookYaw < -Math.PI) gameFreeLookYaw += Math.PI * 2;
+          gameFreeLookYaw = THREE.MathUtils.damp(gameFreeLookYaw, 0, 10, dt);
+          gameFreeLookPitch = THREE.MathUtils.damp(gameFreeLookPitch, 0, 10, dt);
+          if (Math.abs(gameFreeLookYaw) < 0.002) gameFreeLookYaw = 0;
+          if (Math.abs(gameFreeLookPitch) < 0.002) gameFreeLookPitch = 0;
         }
         if (actor && actor.pose !== 'lying' && actor.pose !== 'sitting') {
           // O corpo gira junto com a tecla a cada quadro; o pacote para a sala
@@ -6395,8 +6660,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             Math.sin(followEntry.walkPhase * 2) * 0.045 * followEntry.walkBlend;
 
           const pos = followEntry.group.position;
-          const activePitch = isGameCamera ? gameCameraPitch : fpPitch;
-          const yaw = isGameCamera ? gameCameraYaw : followEntry.group.rotation.y + fpYawOffset;
+          const activePitch = isGameCamera
+            ? THREE.MathUtils.clamp(gameCameraPitch - gameFreeLookPitch, -0.75, 0.75)
+            : fpPitch;
+          const yaw = isGameCamera
+            ? gameCameraYaw + gameFreeLookYaw
+            : followEntry.group.rotation.y + fpYawOffset;
           const cosPitch = Math.cos(activePitch);
           const dirX = Math.sin(yaw) * cosPitch;
           const dirY = Math.sin(activePitch);
@@ -6423,7 +6692,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           cameraTargetPos = null;
           cameraTargetLook = null;
           const pos = followEntry.group.position;
-          const yaw = isGameCamera ? gameCameraYaw : followEntry.group.rotation.y;
+          const yaw = isGameCamera ? gameCameraYaw + gameFreeLookYaw : followEntry.group.rotation.y;
           const sinY = Math.sin(yaw);
           const cosY = Math.cos(yaw);
           controls.enabled = !isGameCamera;
@@ -6431,10 +6700,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           // Spring Arm (Colisão de Câmera em 3ª Pessoa igual jogos AAA):
           // otimizado para máquinas mais fracas: roda a ~20Hz e testa apenas objetos num raio de 7 casas
           _shoulderPivot.set(pos.x, pos.y + 1.35, pos.z);
-          // Modo Game: câmera colada sobre o ombro direito (RE5).
-          const armBack = isGameCamera ? 2.6 : 3.1;
+          // Modo Game: câmera colada sobre o ombro direito (RE5), orbitando suavemente no botão direito.
+          const pitchRad = isGameCamera ? gameFreeLookPitch : 0;
+          const armBack = (isGameCamera ? 2.6 : 3.1) * Math.cos(pitchRad * 0.65);
           const armSide = isGameCamera ? 0.8 : 0.65;
-          const armUp = isGameCamera ? 2.0 : 2.35;
+          const armUp = (isGameCamera ? 2.0 : 2.35) + pitchRad * 2.1;
           _shoulderDesired.set(
             pos.x - sinY * armBack - cosY * armSide,
             pos.y + armUp,
@@ -7958,7 +8228,18 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         oceanBedMesh.geometry.dispose();
         oceanBedMesh = null;
       }
+      terrainSlopesRoot.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) obj.geometry.dispose();
+      });
+      terrainSlopesRoot.clear();
+      nightFirefliesGroup.traverse((obj) => {
+        if (obj instanceof THREE.Sprite && obj.material !== fireflyBaseMat) {
+          (obj.material as THREE.SpriteMaterial).dispose();
+        }
+      });
       ambientWildlifeRoot.clear();
+      fireflyTex.dispose();
+      fireflyBaseMat.dispose();
       butterflyWingLGeo.dispose();
       butterflyWingRGeo.dispose();
       birdBodyGeo.dispose();

@@ -5,10 +5,36 @@ import type { SceneEnvironment } from '../types/vtt';
 export interface DoorTransitionState {
   targetName: string;
   phase: 'entering' | 'loading' | 'opening' | 'exiting';
+  variant?: 'door' | 'carousel';
   environment?: SceneEnvironment;
   loadedAssets?: number;
   totalAssets?: number;
 }
+
+const CAROUSEL_SLIDES = [
+  {
+    src: '/loading/citadel.jpg',
+    caption: 'Cidade Branca de Arcádia — Terraços de pedra e a baía turquesa',
+    keywords: /cidade|arcádia|arcadia|citadel|subméria|submeria/i,
+  },
+  {
+    src: '/loading/village.jpg',
+    caption: 'Vila de Arne — Chalés costeiros, taverna e o cais dourado',
+    keywords: /arne|vila|taverna|costa|praia/i,
+  },
+  {
+    src: '/loading/forest.jpg',
+    caption: 'Grande Floresta de Pirta — Clareiras antigas e ruínas cobertas de musgo',
+    keywords: /pirta|floresta|bosque|clareira|ruína|ruina/i,
+  },
+];
+
+const LOADING_TIPS = [
+  'Dica: segure o botão direito no Modo Game para olhar ao redor; ao andar, a câmera retorna.',
+  'Dica: clique em Escolher Alvo no combate para mirar em inimigos ou ajudar aliados com itens.',
+  'Dica: à noite os vagalumes iluminam as árvores; de manhã borboletas e pássaros tomam o céu.',
+  'Dica: aperte I para abrir sua Bolsa 3D e equipar armas, beber poções ou entregar itens.',
+];
 
 const ENV_LIGHT_THEMES: Record<
   SceneEnvironment,
@@ -84,6 +110,7 @@ const ENV_LIGHT_THEMES: Record<
 
 interface DoorTransitionOverlayProps {
   transition: DoorTransitionState | null;
+  onSkipCarousel?: () => void;
 }
 
 function createProceduralWoodDoorTextures(): {
@@ -159,7 +186,10 @@ function buildArchedDoorShape(width: number, height: number): THREE.Shape {
   return s;
 }
 
-export const DoorTransitionOverlay: React.FC<DoorTransitionOverlayProps> = ({ transition }) => {
+export const DoorTransitionOverlay: React.FC<DoorTransitionOverlayProps> = ({
+  transition,
+  onSkipCarousel,
+}) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const phaseRef = useRef<DoorTransitionState['phase']>('entering');
   phaseRef.current = transition?.phase || 'entering';
@@ -176,13 +206,42 @@ export const DoorTransitionOverlay: React.FC<DoorTransitionOverlayProps> = ({ tr
   }, []);
 
   const isVisible = Boolean(transition);
+  const isCarousel = transition?.variant === 'carousel';
   const envKey: SceneEnvironment = transition?.environment || 'sunny';
   const envTheme = ENV_LIGHT_THEMES[envKey] || ENV_LIGHT_THEMES.sunny;
   const envThemeRef = useRef(envTheme);
   envThemeRef.current = envTheme;
 
+  const [slideIdx, setSlideIdx] = useState(0);
+  const [tipIdx, setTipIdx] = useState(0);
+  const [carouselElapsedMs, setCarouselElapsedMs] = useState(0);
+
   useEffect(() => {
-    if (!isVisible) return;
+    if (!isVisible || !isCarousel) return;
+    const targetName = transition?.targetName || '';
+    const matched = CAROUSEL_SLIDES.findIndex((s) => s.keywords.test(targetName));
+    setSlideIdx(matched >= 0 ? matched : 0);
+    setTipIdx(Math.floor(Math.random() * LOADING_TIPS.length));
+    setCarouselElapsedMs(0);
+    const startedAt = Date.now();
+    const slideInterval = window.setInterval(() => {
+      setSlideIdx((prev) => (prev + 1) % CAROUSEL_SLIDES.length);
+    }, 4500);
+    const tipInterval = window.setInterval(() => {
+      setTipIdx((prev) => (prev + 1) % LOADING_TIPS.length);
+    }, 6000);
+    const progInterval = window.setInterval(() => {
+      setCarouselElapsedMs(Date.now() - startedAt);
+    }, 200);
+    return () => {
+      window.clearInterval(slideInterval);
+      window.clearInterval(tipInterval);
+      window.clearInterval(progInterval);
+    };
+  }, [isVisible, isCarousel, transition?.targetName]);
+
+  useEffect(() => {
+    if (!isVisible || isCarousel) return;
     const container = mountRef.current;
     if (!container) return;
 
@@ -435,6 +494,107 @@ export const DoorTransitionOverlay: React.FC<DoorTransitionOverlayProps> = ({ tr
       : isOpening
       ? 100
       : 35;
+
+  if (isCarousel) {
+    const activeSlide = CAROUSEL_SLIDES[slideIdx % CAROUSEL_SLIDES.length];
+    const timePct = Math.min(100, Math.round((carouselElapsedMs / 30000) * 100));
+    const carouselPct = isOpening ? 100 : Math.min(progressPct, timePct);
+    const assetsReady = totalCount === 0 || loadedCount >= totalCount;
+    return (
+      <div
+        className={`fixed inset-0 z-[200] flex flex-col items-center justify-end overflow-hidden bg-[#0e1213] transition-opacity duration-500 ${
+          isExiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
+        }`}
+        aria-live="polite"
+      >
+        {/* Carrossel de imagens panorâmicas em crossfade suave */}
+        {CAROUSEL_SLIDES.map((slide, idx) => {
+          const active = idx === slideIdx % CAROUSEL_SLIDES.length;
+          return (
+            <img
+              key={slide.src}
+              src={slide.src}
+              alt={slide.caption}
+              className={`absolute inset-0 h-full w-full object-cover transition-all duration-1000 ease-out ${
+                active ? 'opacity-100 scale-105' : 'opacity-0 scale-100'
+              }`}
+            />
+          );
+        })}
+
+        {/* Vinheta cinematográfica escura estilo Rafael */}
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            background:
+              'linear-gradient(180deg, rgba(10,14,15,0.52) 0%, rgba(10,14,15,0.22) 42%, rgba(12,11,9,0.88) 84%, rgba(10,10,9,0.97) 100%)',
+          }}
+        />
+
+        {/* Moldura dourada sutil nas bordas da tela */}
+        <div className="pointer-events-none absolute inset-4 border border-[#c4a363]/45" />
+
+        {/* Legenda discreta da paisagem no topo */}
+        <div className="relative z-10 mb-auto mt-8 px-5 py-1.5 rounded-[3px] border border-[#c4a363]/55 bg-[#10110f]/80 text-center">
+          <p className="font-display text-[11px] uppercase tracking-[0.22em] text-[#e8d7ad]">
+            ✧ {activeSlide.caption}
+          </p>
+        </div>
+
+        {/* Painel inferior de carregamento estilo Rafael */}
+        <div
+          className="relative z-10 mb-8 w-[min(92vw,540px)] rounded-[3px] border border-[#c4a363]/80 px-6 py-4 text-center shadow-[0_20px_55px_rgba(0,0,0,0.85)]"
+          style={{ backgroundColor: 'rgba(16, 15, 13, 0.94)' }}
+        >
+          <p className="font-display text-[10px] uppercase tracking-[0.26em] text-[#d1ad69]">
+            {isLoading ? 'Viajando para' : 'Chegando em'}
+          </p>
+          <h2 className="mt-1 font-display text-xl sm:text-2xl font-medium tracking-[0.06em] text-[#f0dca9] truncate">
+            {transition.targetName}
+          </h2>
+
+          <div className="mt-3 h-1.5 w-full overflow-hidden rounded-[2px] border border-[#92794e]/60 bg-[#1b1916]">
+            <div
+              className="h-full bg-gradient-to-r from-[#92794e] via-[#d1ad69] to-[#f0cf82] transition-all duration-300"
+              style={{ width: `${carouselPct}%` }}
+            />
+          </div>
+
+          <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-[#c5b99c]">
+            <span className="truncate">{LOADING_TIPS[tipIdx]}</span>
+            <span className="shrink-0 font-mono text-[10px] text-[#d1ad69]">
+              {carouselPct}%
+            </span>
+          </div>
+
+          {/* Indicadores do carrossel + botão opcional para pular quando já carregou */}
+          <div className="mt-3 flex items-center justify-center gap-3">
+            <div className="flex items-center gap-2">
+              {CAROUSEL_SLIDES.map((s, idx) => (
+                <span
+                  key={s.src}
+                  className={`h-1.5 transition-all duration-300 ${
+                    idx === slideIdx % CAROUSEL_SLIDES.length
+                      ? 'w-6 bg-[#f0cf82]'
+                      : 'w-2 bg-[#92794e]/55'
+                  }`}
+                />
+              ))}
+            </div>
+            {assetsReady && onSkipCarousel && carouselElapsedMs >= 2000 && (
+              <button
+                type="button"
+                onClick={onSkipCarousel}
+                className="rafael-btn px-2.5 py-0.5 text-[10px] cursor-pointer"
+              >
+                Continuar →
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

@@ -3337,12 +3337,45 @@ export default function App() {
     clearUnusedModelCache(activeSceneMinis);
   }, [effectiveScenes]);
 
+  const isDoorPortalTransition = useCallback(
+    (portal: MapAnnotation | null, sourceSceneId: string, targetSceneId: string): boolean => {
+      const scenes = roomStateRef.current.scenes || effectiveScenes;
+      const srcEnv = scenes[sourceSceneId]?.environment || roomStateRef.current.environment;
+      const dstEnv = scenes[targetSceneId]?.environment;
+      // Entrando ou saindo de interior (taverna, casa, mansão, castelo) -> sempre porta!
+      if (srcEnv?.startsWith('interior-') || dstEnv?.startsWith('interior-')) return true;
+      if (!portal) return false;
+      const labelStr = `${portal.label || ''} ${portal.targetMapName || ''}`.toLowerCase();
+      if (/(porta|entrar|taverna|casa|interior|masmorra|catacumba|templo)/.test(labelStr)) {
+        return true;
+      }
+      // Verifica se existe um objeto/modelo de porta ou arco próximo ao portal no cenário de origem
+      const allMinis = Object.values(roomStateRef.current.miniatures || {});
+      const firstSceneId = Object.keys(scenes)[0] || 'scene-default';
+      return allMinis.some((m) => {
+        if (!m.isPropOnly) return false;
+        const mScene = m.sceneId || firstSceneId;
+        if (mScene !== sourceSceneId) return false;
+        const idStr = `${m.assetId || ''} ${m.remoteUrl || ''} ${m.name || ''}`.toLowerCase();
+        if (!/(door|porta|gate|portao|portão)/.test(idStr)) return false;
+        return Math.hypot(m.x - portal.x, m.z - portal.z) <= 2.4;
+      });
+    },
+    [effectiveScenes]
+  );
+
   const runDoorTransition = useCallback(
-    (targetName: string, targetSceneId: string, performSwap: () => void, keepMiniId?: string) => {
+    (
+      targetName: string,
+      targetSceneId: string,
+      performSwap: () => void,
+      keepMiniId?: string,
+      variant: 'door' | 'carousel' = 'door'
+    ) => {
       doorTimersRef.current.forEach((t) => window.clearTimeout(t));
       doorTimersRef.current = [];
       const safeName = targetName || 'Novo Cenário';
-      audioSynth.preloadDoorSounds();
+      if (variant === 'door') audioSynth.preloadDoorSounds();
       const targetEnv =
         roomStateRef.current.scenes?.[targetSceneId]?.environment ||
         roomStateRef.current.environment ||
@@ -3350,6 +3383,7 @@ export default function App() {
       setDoorTransition({
         targetName: safeName,
         phase: 'entering',
+        variant,
         environment: targetEnv,
         loadedAssets: 0,
         totalAssets: 0,
@@ -3392,13 +3426,14 @@ export default function App() {
         setDoorTransition({
           targetName: safeName,
           phase: 'loading',
+          variant,
           environment: targetEnv,
           loadedAssets: 0,
           totalAssets,
         });
 
         const minWait = new Promise<void>((resolve) => {
-          const id = window.setTimeout(resolve, 350);
+          const id = window.setTimeout(resolve, variant === 'carousel' ? 30000 : 350);
           doorTimersRef.current.push(id);
         });
 
@@ -3433,12 +3468,12 @@ export default function App() {
 
         await Promise.all([minWait, Promise.race([preloadAll, safetyTimeout])]);
 
-        // 3. Cenário carregado: abre a porta em 3D com o som de porta para
-        // quem esta passando por ela (Mestre ou jogador).
-        audioSynth.playDoorOpen();
+        // 3. Cenário carregado: abre a porta em 3D (quando há porta) ou finaliza carrossel suave
+        if (variant === 'door') audioSynth.playDoorOpen();
         setDoorTransition({
           targetName: safeName,
           phase: 'opening',
+          variant,
           environment: targetEnv,
           loadedAssets: totalAssets,
           totalAssets,
@@ -3446,11 +3481,11 @@ export default function App() {
 
         const t2 = window.setTimeout(() => {
           setDoorTransition((curr) => (curr ? { ...curr, phase: 'exiting' } : null));
-        }, 950);
+        }, variant === 'carousel' ? 320 : 950);
 
         const t3 = window.setTimeout(() => {
           setDoorTransition(null);
-        }, 1280);
+        }, variant === 'carousel' ? 780 : 1280);
 
         doorTimersRef.current.push(t2, t3);
       }, 240);
@@ -4072,6 +4107,7 @@ export default function App() {
           // Sai um passo à frente da porta (de costas para ela), não em cima dela.
           const exitX = lastOrigin.x + Math.round(Math.sin(arrivalRot));
           const exitZ = lastOrigin.z + Math.round(Math.cos(arrivalRot));
+          const useDoor = isDoorPortalTransition(portal, viewSceneIdRef.current, lastOrigin.sceneId);
           runDoorTransition(
             lastOrigin.sceneName || scenes[lastOrigin.sceneId].name,
             lastOrigin.sceneId,
@@ -4079,7 +4115,8 @@ export default function App() {
               handleMoveMiniToScene(miniId, lastOrigin.sceneId, exitX, exitZ, arrivalRot);
               if (role === 'gm') setViewSceneId(lastOrigin.sceneId);
             },
-            miniId
+            miniId,
+            useDoor ? 'door' : 'carousel'
           );
           return;
         }
@@ -4089,6 +4126,7 @@ export default function App() {
           const fx = typeof portal.targetX === 'number' ? portal.targetX : Math.floor((fallbackScene.cols || 16) / 2);
           const fz = typeof portal.targetZ === 'number' ? portal.targetZ : Math.floor((fallbackScene.rows || 16) / 2);
           const arrivalRot = computePortalArrivalRotation(fallbackScene, fx, fz, miniId);
+          const useDoor = isDoorPortalTransition(portal, viewSceneIdRef.current, fallbackScene.id);
           runDoorTransition(
             fallbackScene.name,
             fallbackScene.id,
@@ -4096,7 +4134,8 @@ export default function App() {
               handleMoveMiniToScene(miniId, fallbackScene.id, fx, fz, arrivalRot);
               if (role === 'gm') setViewSceneId(fallbackScene.id);
             },
-            miniId
+            miniId,
+            useDoor ? 'door' : 'carousel'
           );
         } else {
           showError('Este personagem ainda não entrou por nenhuma porta para voltar.');
@@ -4138,6 +4177,7 @@ export default function App() {
           targetZ,
           miniId
         );
+        const useDoor = isDoorPortalTransition(portal, currentSceneId, destScene.id);
         runDoorTransition(
           destScene.name,
           destScene.id,
@@ -4145,7 +4185,8 @@ export default function App() {
             handleMoveMiniToScene(miniId, destScene.id, targetX, targetZ, arrivalRot);
             if (role === 'gm') setViewSceneId(destScene.id);
           },
-          miniId
+          miniId,
+          useDoor ? 'door' : 'carousel'
         );
         return;
       }
@@ -4193,6 +4234,9 @@ export default function App() {
       };
 
       const arrivalRot = computePortalArrivalRotation(newScene, targetX, targetZ, miniId);
+      const useDoor =
+        targetEnvironment.startsWith('interior-') ||
+        isDoorPortalTransition(portal, currentSceneId, newSceneId);
       runDoorTransition(
         sceneTitle,
         newSceneId,
@@ -4207,10 +4251,11 @@ export default function App() {
           });
           handleMoveMiniToScene(miniId, newSceneId, targetX, targetZ, arrivalRot);
         },
-        miniId
+        miniId,
+        useDoor ? 'door' : 'carousel'
       );
     },
-    [computePortalArrivalRotation, effectiveScenes, handleCreateScene, handleMoveMiniToScene, role, runDoorTransition, showError]
+    [computePortalArrivalRotation, effectiveScenes, handleCreateScene, handleMoveMiniToScene, isDoorPortalTransition, role, runDoorTransition, showError]
   );
 
   const handleStartPickPortalDestination = useCallback(
@@ -5762,8 +5807,15 @@ export default function App() {
           }}
         />
       )}
-      {/* 🚪 Animação de Porta estilo Resident Evil durante transição de cenário + limpeza de VRAM */}
-      <DoorTransitionOverlay transition={doorTransition} />
+      {/* 🚪 Animação de Porta 3D ou Loading com Carrossel durante transição de cenário */}
+      <DoorTransitionOverlay
+        transition={doorTransition}
+        onSkipCarousel={() => {
+          doorTimersRef.current.forEach((t) => window.clearTimeout(t));
+          doorTimersRef.current = [];
+          setDoorTransition(null);
+        }}
+      />
     </main>
   );
 }

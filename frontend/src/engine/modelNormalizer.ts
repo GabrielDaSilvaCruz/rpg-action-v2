@@ -271,9 +271,17 @@ export function clearUnusedModelCache(placedMiniatures?: Record<string, { assetI
     }
   }
 
+  const isProtectedModularKey = (k: string) =>
+    k.includes('/models/quaternius/characters/') ||
+    k.includes('/models/quaternius/outfits/') ||
+    k.includes('/models/quaternius/hair/') ||
+    k.includes('/models/quaternius/weapons/') ||
+    k.includes('/models/quaternius/textures/') ||
+    k.includes('/models/quaternius/animations/');
+
   let clearedModels = 0;
   for (const [key, obj] of parsedModelCache.entries()) {
-    if (!activeKeys.has(key)) {
+    if (!activeKeys.has(key) && !isProtectedModularKey(key)) {
       obj.traverse((child) => {
         if ((child as THREE.Mesh).isMesh) {
           const mesh = child as THREE.Mesh;
@@ -292,14 +300,20 @@ export function clearUnusedModelCache(placedMiniatures?: Record<string, { assetI
 
   let clearedBuffers = 0;
   for (const key of Array.from(rawAssetCache.keys())) {
-    if (!activeKeys.has(key)) {
+    if (!activeKeys.has(key) && !isProtectedModularKey(key)) {
       rawAssetCache.delete(key);
       clearedBuffers++;
     }
   }
 
   for (const [key, entry] of sharedTextureCache) {
-    if (activeCanonicalKeys.has(entry.canonicalAssetKey)) continue;
+    if (
+      activeCanonicalKeys.has(entry.canonicalAssetKey) ||
+      isProtectedModularKey(key) ||
+      isProtectedModularKey(entry.canonicalAssetKey)
+    ) {
+      continue;
+    }
     closeTextureImage(entry.texture);
     entry.texture.dispose();
     sharedTextureCache.delete(key);
