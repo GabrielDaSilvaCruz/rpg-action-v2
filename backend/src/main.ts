@@ -8,11 +8,12 @@ import * as fs from 'fs';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
+  const bodyLimitMb = Number(process.env.BODY_LIMIT_MB) || 500;
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
     new FastifyAdapter({
       logger: true,
-      bodyLimit: 500 * 1024 * 1024, // 500MB para modelos 3D grandes (.OBJ/.STL/.GLB) e mapas
+      bodyLimit: bodyLimitMb * 1024 * 1024, // Padrão 500MB para modelos 3D grandes (.OBJ/.STL/.GLB) e mapas
     })
   );
 
@@ -26,13 +27,22 @@ async function bootstrap() {
     })
   );
 
+  const rawAllowedOrigins = (process.env.ALLOWED_ORIGINS || '*').trim();
+  const corsOrigin: string | string[] =
+    !rawAllowedOrigins || rawAllowedOrigins === '*'
+      ? '*'
+      : rawAllowedOrigins
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean);
+
   app.enableCors({
-    origin: '*',
+    origin: corsOrigin,
     credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   });
 
-  const uploadDir = path.resolve(process.cwd(), 'uploads');
+  const uploadDir = path.resolve(process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads'));
   if (!fs.existsSync(uploadDir)) {
     fs.mkdirSync(uploadDir, { recursive: true });
   }
@@ -46,9 +56,10 @@ async function bootstrap() {
 
   app.useWebSocketAdapter(new WsAdapter(app));
 
-  const port = process.env.PORT || 3001;
-  await app.listen(port, '0.0.0.0');
-  console.log(`🚀 RPG Action NestJS Backend running on http://0.0.0.0:${port}`);
+  const host = process.env.HOST || '0.0.0.0';
+  const port = Number(process.env.PORT) || 3001;
+  await app.listen(port, host);
+  console.log(`🚀 RPG Action NestJS Backend running on http://${host}:${port}`);
 }
 
 bootstrap();

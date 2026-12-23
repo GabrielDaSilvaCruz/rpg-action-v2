@@ -1,6 +1,10 @@
 /**
  * Resolves HTTP API and WebSocket URLs between Frontend (Next.js) and Backend (NestJS).
  */
+function isLocalHostname(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+}
+
 function getConfiguredBackendOrigin(): string {
   const nextUrl = typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_BACKEND_URL : undefined;
   const windowUrl =
@@ -8,22 +12,17 @@ function getConfiguredBackendOrigin(): string {
       ? (window as Window & { __BACKEND_URL__?: string }).__BACKEND_URL__
       : undefined;
   const configuredOrigin = (windowUrl || nextUrl || '').trim();
+  const gatewayPort =
+    (typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_GATEWAY_PORT : undefined) || '8080';
 
   if (typeof window !== 'undefined') {
     const externalHost =
-      (window.location.hostname !== 'localhost' &&
-        window.location.hostname !== '127.0.0.1' &&
-        window.location.hostname !== '[::1]') ||
-      window.location.port === '8080';
+      !isLocalHostname(window.location.hostname) || window.location.port === gatewayPort;
     if (externalHost) {
       if (configuredOrigin) {
         try {
           const configuredHostname = new URL(configuredOrigin).hostname;
-          if (
-            configuredHostname !== 'localhost' &&
-            configuredHostname !== '127.0.0.1' &&
-            configuredHostname !== '[::1]'
-          ) {
+          if (!isLocalHostname(configuredHostname)) {
             return configuredOrigin.replace(/\/+$/, '');
           }
         } catch {
@@ -45,6 +44,30 @@ export function apiUrl(path: string): string {
 
 export function wsUrl(pathWithQuery: string): string {
   const cleanPath = pathWithQuery.startsWith('/') ? pathWithQuery : `/${pathWithQuery}`;
+  const explicitWsUrl =
+    typeof process !== 'undefined' ? (process.env?.NEXT_PUBLIC_WS_URL || '').trim() : '';
+  if (explicitWsUrl) {
+    if (typeof window !== 'undefined') {
+      const gatewayPort =
+        (typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_GATEWAY_PORT : undefined) || '8080';
+      const externalHost =
+        !isLocalHostname(window.location.hostname) || window.location.port === gatewayPort;
+      if (externalHost) {
+        try {
+          const wsHostname = new URL(explicitWsUrl).hostname;
+          if (!isLocalHostname(wsHostname)) {
+            return `${explicitWsUrl.replace(/\/+$/, '')}${cleanPath}`;
+          }
+        } catch {
+          return `${explicitWsUrl.replace(/\/+$/, '')}${cleanPath}`;
+        }
+      } else {
+        return `${explicitWsUrl.replace(/\/+$/, '')}${cleanPath}`;
+      }
+    } else {
+      return `${explicitWsUrl.replace(/\/+$/, '')}${cleanPath}`;
+    }
+  }
   const origin = getConfiguredBackendOrigin();
   if (origin) {
     const wsOrigin = origin.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://');

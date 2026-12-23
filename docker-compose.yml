@@ -54,32 +54,20 @@ services:
       dockerfile: Dockerfile
     container_name: rpg_v2_backend
     restart: unless-stopped
-    # Carrega a chave Gemini mantida em backend/.env. As variaveis abaixo
-    # continuam tendo precedencia para banco/rede dentro do Docker.
+    # Carrega variaveis da aplicacao e segredos de backend/.env.
+    # As variaveis abaixo sobrescrevem apenas os enderecos internos da rede Docker.
     env_file:
       - ./backend/.env
     ports:
-      - "3001:3001"
+      - "${BACKEND_PORT:-3001}:${BACKEND_INTERNAL_PORT:-3001}"
     environment:
-      PORT: 3001
-      NODE_ENV: development
-      DATABASE_URL: "postgresql://${POSTGRES_USER:-rpg_user}:${POSTGRES_PASSWORD:-rpg_secret}@postgres:5432/${POSTGRES_DB:-rpg_action_db}?schema=public"
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      ALLOWED_ORIGINS: "http://localhost:3000"
-      JWT_EXPIRES_IN: "7d"
-      STORAGE_DRIVER: local
-      # Modo de IA dos NPCs: hybrid (NLP local 0% GPU + LLM leve na CPU so ao conversar) | nlp (100% NLP, zero LLM) | llm (completo)
-      NPC_AI_MODE: "${NPC_AI_MODE:-hybrid}"
-      OLLAMA_ENABLED: "${OLLAMA_ENABLED:-true}"
-      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://host.docker.internal:11435/v1}"
-      # Llama 3.2 local de 3B: segue ficha/formato muito melhor que o Qwen 1.5B.
-      OLLAMA_MODEL: "${OLLAMA_MODEL:-assistente-ia:latest}"
-      # MX350 2 GB: 12/29 camadas na GPU deixam espaço para contexto e WebGL.
-      OLLAMA_NUM_GPU: "${OLLAMA_NUM_GPU:-12}"
-      OLLAMA_NUM_CTX: "${OLLAMA_NUM_CTX:-4096}"
-      OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-15m}"
-      # Voz dos NPCs: respostas diretas usam Gemini; ambiente cai no Edge.
+      PORT: ${BACKEND_INTERNAL_PORT:-3001}
+      NODE_ENV: ${NODE_ENV:-development}
+      DATABASE_URL: "${DOCKER_DATABASE_URL:-postgresql://${POSTGRES_USER:-rpg_user}:${POSTGRES_PASSWORD:-rpg_secret}@postgres:5432/${POSTGRES_DB:-rpg_action_db}?schema=public}"
+      REDIS_HOST: ${DOCKER_REDIS_HOST:-redis}
+      REDIS_PORT: ${DOCKER_REDIS_PORT:-6379}
+      OLLAMA_BASE_URL: "${DOCKER_OLLAMA_BASE_URL:-http://host.docker.internal:11435/v1}"
+      TTS_URL: "${DOCKER_TTS_URL:-http://tts:5050}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -102,11 +90,12 @@ services:
       dockerfile: Dockerfile
     container_name: rpg_v2_frontend
     restart: unless-stopped
+    env_file:
+      - ./frontend/.env
     ports:
-      - "3000:3000"
+      - "${FRONTEND_PORT:-3000}:3000"
     environment:
-      NEXT_PUBLIC_BACKEND_URL: "http://localhost:3001"
-      NODE_ENV: development
+      NODE_ENV: ${NODE_ENV:-development}
     volumes:
       - ./frontend:/app
       - /app/node_modules
@@ -125,7 +114,7 @@ services:
     container_name: rpg_v2_gateway
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "${GATEWAY_PORT:-8080}:8080"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:
@@ -154,6 +143,13 @@ services:
       context: ./tts
     container_name: rpg_v2_tts
     restart: unless-stopped
+    ports:
+      - "${TTS_PORT:-5050}:5050"
+    environment:
+      TTS_HOST: 0.0.0.0
+      TTS_PORT: 5050
+      TTS_CACHE_MAX: ${TTS_CACHE_MAX:-300}
+      TTS_DEFAULT_VOICE: ${TTS_DEFAULT_VOICE:-pt-BR-AntonioNeural}
     networks:
       - rpg_v2_network
 
@@ -165,7 +161,7 @@ services:
       - "tunnel"
       - "--no-autoupdate"
       - "--url"
-      - "http://gateway:8080"
+      - "${TUNNEL_TARGET_URL:-http://gateway:8080}"
     depends_on:
       - gateway
     networks:
@@ -181,4 +177,4 @@ networks:
     # Subnet fixa: evita que o Docker escolha 172.x, que colide com a rede interna via VPN (ex.: 172.21.0.117)
     ipam:
       config:
-        - subnet: 10.200.0.0/24
+        - subnet: ${DOCKER_SUBNET:-10.200.0.0/24}

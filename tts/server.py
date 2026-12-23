@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import os
 import re
 from collections import OrderedDict
 
@@ -12,9 +13,10 @@ VOICE_RE = re.compile(r"^[a-z]{2}-[A-Z]{2}-[A-Za-z]+Neural$")
 RATE_RE = re.compile(r"^[+-]\d{1,2}%$")
 PITCH_RE = re.compile(r"^[+-]\d{1,2}Hz$")
 
+DEFAULT_VOICE = os.getenv("TTS_DEFAULT_VOICE", "pt-BR-AntonioNeural")
 CACHE: "OrderedDict[str, bytes]" = OrderedDict()
-CACHE_MAX = 300
-LIMIT = asyncio.Semaphore(4)
+CACHE_MAX = int(os.getenv("TTS_CACHE_MAX", "300"))
+LIMIT = asyncio.Semaphore(int(os.getenv("TTS_MAX_CONCURRENCY", "4")))
 
 
 async def synth(text: str, voice: str, rate: str, pitch: str) -> bytes:
@@ -28,7 +30,7 @@ async def synth(text: str, voice: str, rate: str, pitch: str) -> bytes:
 
 async def tts(request: web.Request) -> web.Response:
     text = (request.query.get("text") or "").strip()[:400]
-    voice = request.query.get("voice") or "pt-BR-AntonioNeural"
+    voice = request.query.get("voice") or DEFAULT_VOICE
     rate = request.query.get("rate") or "+0%"
     pitch = request.query.get("pitch") or "+0Hz"
     if not text:
@@ -71,4 +73,6 @@ app.router.add_get("/tts", tts)
 app.router.add_get("/health", health)
 
 if __name__ == "__main__":
-    web.run_app(app, host="0.0.0.0", port=5050)
+    host = os.getenv("TTS_HOST", "0.0.0.0")
+    port = int(os.getenv("TTS_PORT", "5050"))
+    web.run_app(app, host=host, port=port)

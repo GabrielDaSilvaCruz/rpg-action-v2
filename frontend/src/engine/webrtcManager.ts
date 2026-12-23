@@ -1,12 +1,38 @@
 import { ClientMessage, RoomUser } from '../types/vtt';
 
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
+function buildRtcConfig(): RTCConfiguration {
+  const defaultIceServers: RTCIceServer[] = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun2.l.google.com:19302' },
-  ],
-};
+  ];
+
+  const customIceRaw = process.env.NEXT_PUBLIC_WEBRTC_ICE_SERVERS?.trim();
+  if (customIceRaw) {
+    try {
+      const parsed = JSON.parse(customIceRaw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return { iceServers: parsed as RTCIceServer[] };
+      }
+    } catch {
+      // Mantém os servidores STUN padrão caso o JSON seja inválido
+    }
+  }
+
+  const turnUrl = process.env.NEXT_PUBLIC_WEBRTC_TURN_URL?.trim();
+  if (turnUrl) {
+    const turnServer: RTCIceServer = { urls: turnUrl };
+    const username = process.env.NEXT_PUBLIC_WEBRTC_TURN_USERNAME?.trim();
+    const credential = process.env.NEXT_PUBLIC_WEBRTC_TURN_CREDENTIAL?.trim();
+    if (username) turnServer.username = username;
+    if (credential) turnServer.credential = credential;
+    return { iceServers: [...defaultIceServers, turnServer] };
+  }
+
+  return { iceServers: defaultIceServers };
+}
+
+const RTC_CONFIG: RTCConfiguration = buildRtcConfig();
 
 export interface WebRTCStatus {
   micMuted: boolean;

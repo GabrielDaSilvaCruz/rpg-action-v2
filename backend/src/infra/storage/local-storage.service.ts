@@ -5,7 +5,9 @@ import { IStorageService, UploadResult } from '../../core/contracts/storage.serv
 
 @Injectable()
 export class LocalStorageService implements IStorageService {
-  private readonly uploadDir = path.resolve(process.cwd(), 'uploads');
+  private readonly uploadDir = path.resolve(
+    process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads')
+  );
 
   constructor() {
     if (!fs.existsSync(this.uploadDir)) {
