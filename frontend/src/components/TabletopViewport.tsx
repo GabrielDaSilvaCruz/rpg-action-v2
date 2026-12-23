@@ -2942,36 +2942,40 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const terrainMaterials: Record<TerrainKind, THREE.MeshStandardMaterial> = {
       void: new THREE.MeshStandardMaterial({ visible: false }),
       stone: new THREE.MeshStandardMaterial({
-        color: new THREE.Color(0xe6dfd0),
+        color: new THREE.Color(0xffffff),
         map: textures.stoneMap,
-        bumpMap: textures.stoneBump,
-        bumpScale: 0.052,
+        normalMap: textures.stoneNormal,
+        normalScale: new THREE.Vector2(1.15, 1.15),
         roughness: 0.88,
         metalness: 0.04,
+        envMapIntensity: 0.3,
       }),
       cobble: new THREE.MeshStandardMaterial({
-        color: new THREE.Color(0xe8decb),
+        color: new THREE.Color(0xffffff),
         map: textures.cobbleMap,
-        bumpMap: textures.cobbleBump,
-        bumpScale: 0.048,
+        normalMap: textures.cobbleNormal,
+        normalScale: new THREE.Vector2(1.2, 1.2),
         roughness: 0.88,
         metalness: 0.04,
+        envMapIntensity: 0.3,
       }),
       wood: new THREE.MeshStandardMaterial({
-        color: new THREE.Color(0xe8be82),
+        color: new THREE.Color(0xffffff),
         map: textures.woodMap,
-        bumpMap: textures.woodBump,
-        bumpScale: 0.038,
+        normalMap: textures.woodNormal,
+        normalScale: new THREE.Vector2(1.0, 1.0),
         roughness: 0.78,
         metalness: 0.04,
+        envMapIntensity: 0.32,
       }),
       grass: new THREE.MeshStandardMaterial({
-        color: new THREE.Color(0x4ed130),
+        color: new THREE.Color(0xeef8e2),
         map: textures.grassMap,
-        bumpMap: textures.grassBump,
-        bumpScale: 0.046,
-        roughness: 0.90,
+        normalMap: textures.grassNormal,
+        normalScale: new THREE.Vector2(0.95, 0.95),
+        roughness: 0.92,
         metalness: 0.02,
+        envMapIntensity: 0.24,
       }),
       water: new THREE.MeshPhysicalMaterial({
         color: new THREE.Color(0x52e0f5),
@@ -2989,72 +2993,85 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }),
       lava: new THREE.MeshStandardMaterial({
         map: textures.lavaMap,
-        bumpMap: textures.lavaBump,
-        bumpScale: 0.048,
+        normalMap: textures.lavaNormal,
+        normalScale: new THREE.Vector2(1.15, 1.15),
         emissive: new THREE.Color(0xffffff),
         emissiveMap: textures.lavaEmissiveMap,
         emissiveIntensity: 1.65,
         roughness: 0.78,
         metalness: 0.06,
+        envMapIntensity: 0.25,
       }),
       snow: new THREE.MeshStandardMaterial({
+        color: new THREE.Color(0xf4f8ff),
         map: textures.snowMap,
-        bumpMap: textures.snowBump,
-        bumpScale: 0.025,
-        roughness: 0.72,
+        normalMap: textures.snowNormal,
+        normalScale: new THREE.Vector2(0.9, 0.9),
+        roughness: 0.76,
         metalness: 0.04,
+        envMapIntensity: 0.32,
       }),
       sand: new THREE.MeshStandardMaterial({
-        color: new THREE.Color(0xf0ca78),
+        color: new THREE.Color(0xfff4e0),
         map: textures.sandMap,
-        bumpMap: textures.sandBump,
-        bumpScale: 0.045,
+        normalMap: textures.sandNormal,
+        normalScale: new THREE.Vector2(1.05, 1.05),
         roughness: 0.92,
         metalness: 0.02,
+        envMapIntensity: 0.26,
       }),
     };
     // Modo Game: chão contínuo, sem as linhas do tabuleiro. Placas inteiras
     // (sem chanfro nem vão) e textura pela posição no mundo, então o desenho
     // continua de uma casa para a outra em vez de recomeçar em cada uma.
     const flatCapGeo = new THREE.BoxGeometry(1.002, BASE_THICKNESS, 1.002);
-    const WORLD_UV_SCALE = 0.5; // uma textura cobre 2x2 casas
+    const WORLD_UV_SCALE = 0.78; // escala nítida de textura mantendo continuidade entre casas
     const makeWorldUvMaterial = <M extends THREE.MeshStandardMaterial>(base: M): M => {
       const m = base.clone() as M;
       m.onBeforeCompile = (shader) => {
-        shader.vertexShader = shader.vertexShader.replace(
-          '#include <uv_vertex>',
-          `#include <uv_vertex>
-          vec4 worldTileLocal = vec4(position, 1.0);
-          vec3 worldTileNrmLocal = normal;
-          #ifdef USE_INSTANCING
-            worldTileLocal = instanceMatrix * worldTileLocal;
-            worldTileNrmLocal = mat3(instanceMatrix) * worldTileNrmLocal;
-          #endif
-          vec3 worldTilePos = (modelMatrix * worldTileLocal).xyz;
-          vec3 worldTileNrm = normalize(mat3(modelMatrix) * worldTileNrmLocal);
-          vec2 worldTileUv = (abs(worldTileNrm.y) > 0.5
-            ? worldTilePos.xz
-            : (abs(worldTileNrm.x) > 0.5 ? worldTilePos.zy : worldTilePos.xy)) * ${WORLD_UV_SCALE.toFixed(3)};
-          #ifdef USE_MAP
-            vMapUv = (mapTransform * vec3(worldTileUv, 1.0)).xy;
-          #endif
-          #ifdef USE_BUMPMAP
-            vBumpMapUv = (bumpMapTransform * vec3(worldTileUv, 1.0)).xy;
-          #endif
-          #ifdef USE_EMISSIVEMAP
-            vEmissiveMapUv = (emissiveMapTransform * vec3(worldTileUv, 1.0)).xy;
-          #endif`
-        );
-        // Sombras quentes pintadas à mão no chão (harmoniza terreno com personagens e objetos)
-        shader.fragmentShader = shader.fragmentShader.replace(
-          '#include <opaque_fragment>',
-          `
-          outgoingLight += diffuseColor.rgb * vec3(0.055, 0.042, 0.025);
-          #include <opaque_fragment>
-          `
-        );
+        shader.vertexShader =
+          `varying vec3 vTileWorldPos;\n` +
+          shader.vertexShader.replace(
+            '#include <uv_vertex>',
+            `#include <uv_vertex>
+            vec4 worldTileLocal = vec4(position, 1.0);
+            vec3 worldTileNrmLocal = normal;
+            #ifdef USE_INSTANCING
+              worldTileLocal = instanceMatrix * worldTileLocal;
+              worldTileNrmLocal = mat3(instanceMatrix) * worldTileNrmLocal;
+            #endif
+            vec3 worldTilePos = (modelMatrix * worldTileLocal).xyz;
+            vec3 worldTileNrm = normalize(mat3(modelMatrix) * worldTileNrmLocal);
+            vTileWorldPos = worldTilePos;
+            vec2 worldTileUv = (abs(worldTileNrm.y) > 0.35
+              ? worldTilePos.xz
+              : (abs(worldTileNrm.x) > 0.5 ? worldTilePos.zy : worldTilePos.xy)) * ${WORLD_UV_SCALE.toFixed(3)};
+            #ifdef USE_MAP
+              vMapUv = (mapTransform * vec3(worldTileUv, 1.0)).xy;
+            #endif
+            #ifdef USE_BUMPMAP
+              vBumpMapUv = (bumpMapTransform * vec3(worldTileUv, 1.0)).xy;
+            #endif
+            #ifdef USE_NORMALMAP
+              vNormalMapUv = (normalMapTransform * vec3(worldTileUv, 1.0)).xy;
+            #endif
+            #ifdef USE_EMISSIVEMAP
+              vEmissiveMapUv = (emissiveMapTransform * vec3(worldTileUv, 1.0)).xy;
+            #endif`
+          );
+        // Variação orgânica suave em escala macro no espaço do mundo (sem lavar sombras ou detalhes da textura)
+        shader.fragmentShader =
+          `varying vec3 vTileWorldPos;\n` +
+          shader.fragmentShader.replace(
+            '#include <map_fragment>',
+            `#include <map_fragment>
+            float macroWaveA = sin(vTileWorldPos.x * 0.42 + vTileWorldPos.z * 0.31) * cos(vTileWorldPos.z * 0.37 - vTileWorldPos.x * 0.23);
+            float macroWaveB = sin(vTileWorldPos.x * 1.15 - vTileWorldPos.z * 0.92);
+            float macroShade = 1.0 + macroWaveA * 0.09 + macroWaveB * 0.04;
+            diffuseColor.rgb *= macroShade;`
+          );
       };
-      m.customProgramCacheKey = () => 'world-uv-tile-triplanar-dw';
+      m.customProgramCacheKey = () => 'world-uv-tile-triplanar-v2';
       return m;
     };
     const gameTerrainMaterials = Object.fromEntries(
@@ -3937,10 +3954,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
     const cliffSideMat = new THREE.MeshStandardMaterial({
       map: textures.cliffMap,
-      bumpMap: textures.cliffBump,
-      bumpScale: 0.035,
+      normalMap: textures.cliffNormal,
+      normalScale: new THREE.Vector2(1.1, 1.1),
       roughness: 0.88,
       metalness: 0.06,
+      envMapIntensity: 0.3,
     });
 
     const tileEntries = new Map<string, TileVisualEntry>();
@@ -8593,7 +8611,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
       }
 
-      terrainMaterials.lava.emissiveIntensity = 1.35 + Math.sin(elapsed * 2.2) * 0.25;
+      const lavaPulse = 1.35 + Math.sin(elapsed * 2.2) * 0.25;
+      terrainMaterials.lava.emissiveIntensity = lavaPulse;
+      gameTerrainMaterials.lava.emissiveIntensity = lavaPulse;
       textures.waterMap.offset.x = (elapsed * 0.022) % 1;
       textures.waterMap.offset.y = (elapsed * 0.014) % 1;
       textures.waterBump.offset.x = (elapsed * 0.022) % 1;

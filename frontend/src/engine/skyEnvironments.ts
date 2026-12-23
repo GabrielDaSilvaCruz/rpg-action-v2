@@ -1313,6 +1313,67 @@ function createInteriorCeilingTexture(kind: InteriorKind): THREE.CanvasTexture {
   return tex;
 }
 
+function createInteriorFloorTexture(kind: InteriorKind): THREE.CanvasTexture {
+  const S = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d')!;
+
+  if (kind === 'interior-castle') {
+    ctx.fillStyle = '#151820';
+    ctx.fillRect(0, 0, S, S);
+    const rows = 8;
+    const rowH = S / rows;
+    for (let r = 0; r < rows; r++) {
+      const y = r * rowH;
+      const offset = r % 2 === 0 ? 0 : 48;
+      for (let c = -1; c < 6; c++) {
+        const x = c * 96 + offset;
+        const tone = 34 + Math.floor(hash2(c + 10, r + 20, 7919, 311) * 18);
+        ctx.fillStyle = `rgb(${tone}, ${tone + 3}, ${tone + 9})`;
+        ctx.fillRect(x + 2, y + 2, 92, rowH - 4);
+      }
+    }
+  } else {
+    const isMansion = kind === 'interior-mansion';
+    ctx.fillStyle = isMansion ? '#160e0a' : '#1e120b';
+    ctx.fillRect(0, 0, S, S);
+    const planks = 8;
+    const pH = S / planks;
+    for (let p = 0; p < planks; p++) {
+      const y = p * pH;
+      const tone = (isMansion ? 38 : 52) + Math.floor(hash2(p, 7, 7919, 419) * 16);
+      ctx.fillStyle = `rgb(${tone + 14}, ${Math.round(tone * 0.72)}, ${Math.round(tone * 0.44)})`;
+      ctx.fillRect(0, y + 2, S, pH - 4);
+      for (let g = 0; g < 10; g++) {
+        const gy = y + 4 + (g / 10) * (pH - 8);
+        ctx.fillStyle = g % 2 === 0 ? 'rgba(12,6,3,0.22)' : 'rgba(220,170,115,0.06)';
+        ctx.fillRect(0, gy, S, 1.5);
+      }
+      const jointX = Math.floor(hash2(p, 19, 7919, 523) * 420) + 46;
+      ctx.fillStyle = '#120905';
+      ctx.fillRect(jointX, y + 2, 3, pH - 4);
+    }
+  }
+
+  for (let i = 0; i < 3200; i++) {
+    const x = hash2(i, 101, 6151, 809) * S;
+    const y = hash2(i, 151, 6151, 907) * S;
+    const tone = hash2(i, 199, 6151, 1009);
+    ctx.fillStyle = tone > 0.5 ? 'rgba(255,235,210,0.025)' : 'rgba(4,4,4,0.045)';
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 3);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function getInteriorRoomMaterials(kind: InteriorKind): THREE.MeshBasicMaterial[] {
   const cached = interiorMaterialsCache.get(kind);
   if (cached) return cached;
@@ -1322,20 +1383,14 @@ export function getInteriorRoomMaterials(kind: InteriorKind): THREE.MeshBasicMat
   const wallA = makeWall(0);
   const wallB = makeWall(1);
   const ceilingTex = createInteriorCeilingTexture(kind);
-
-  const floorColor =
-    kind === 'interior-castle'
-      ? 0x16181f
-      : kind === 'interior-mansion'
-      ? 0x18100c
-      : 0x22150e;
+  const floorTex = createInteriorFloorTexture(kind);
 
   // BoxGeometry material order: +x, -x, +y (ceiling), -y (floor), +z, -z
   const mats: THREE.MeshBasicMaterial[] = [
     new THREE.MeshBasicMaterial({ map: wallA, side: THREE.BackSide, fog: false }),
     new THREE.MeshBasicMaterial({ map: wallA, side: THREE.BackSide, fog: false }),
     new THREE.MeshBasicMaterial({ map: ceilingTex, side: THREE.BackSide, fog: false }),
-    new THREE.MeshBasicMaterial({ color: floorColor, side: THREE.BackSide, fog: false }),
+    new THREE.MeshBasicMaterial({ map: floorTex, side: THREE.BackSide, fog: false }),
     new THREE.MeshBasicMaterial({ map: wallB, side: THREE.BackSide, fog: false }),
     new THREE.MeshBasicMaterial({ map: wallB, side: THREE.BackSide, fog: false }),
   ];
