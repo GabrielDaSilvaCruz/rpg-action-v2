@@ -57,6 +57,8 @@ import {
 } from '../engine/modularCharacter';
 import { createTazoTokenGroup } from '../engine/tazoTokenBuilder';
 import { isTrainingDummy } from '../utils/interactTargets';
+import { readGamepadSnapshot } from '../utils/gamepad';
+import { hasBlockingGamepadUi } from '../utils/gamepadUiNav';
 import {
   getHurricaneVortexWallTexture,
   getInteriorRoomMaterials,
@@ -240,6 +242,10 @@ interface MiniVisualEntry {
   idleGestureStyle: number;
   idleBreathOffset: number;
   pose: 'standing' | 'sitting' | 'lying' | 'crouching';
+  restingOnId?: string | null;
+  wasLyingOnBed?: boolean;
+  jumpOffsetY?: number;
+  jumpVelY?: number;
   lastActionSeq?: number;
   conversationPartnerId?: string;
   /** Velocidade visual suavizada (casas/s) para escolher andar x correr. */
@@ -802,6 +808,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const _camPanForward = new THREE.Vector3();
     const _camPanRight = new THREE.Vector3();
     const _camPanDelta = new THREE.Vector3();
+    const _gpCamOffset = new THREE.Vector3();
+    const _gpCamSpherical = new THREE.Spherical();
+    let gpWasAnalogMoving = false;
+    let gpSprintLatched = false;
+    let gpPrevL3 = false;
+    let gpStopSprintAccum = 0;
+    let gpBoardStepCooldown = 0;
     let gameMoveAccum = 0;
     let gameFootstepAccum = 0;
     // Controle estilo Resident Evil 5: o personagem sempre olha para onde a
@@ -5775,7 +5788,27 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           existing.lastRigSig = rigSig;
           existing.lastModularRef = mini.modularEquipment;
           existing.lastModularSig = modularSig;
+          const nextPose: MiniVisualEntry['pose'] =
+            mini.pose === 'lying' || mini.pose === 'sitting' || mini.pose === 'crouching'
+              ? mini.pose
+              : 'standing';
+          const nextRestingOnId = mini.restingOnId ?? null;
+          const poseOrSupportChanged =
+            nextPose !== existing.pose || nextRestingOnId !== (existing.restingOnId ?? null);
+          if (poseOrSupportChanged) {
+            // Entrar ou sair de cadeira/cama sempre vence o movimento imperativo recente
+            existing.imperativeUntil = 0;
+            existing.drivenUntil = 0;
+            existing.drivenRotUntil = 0;
+            existing.drivenSpeed = undefined;
+            existing.moveSpeed = undefined;
+            if (nextPose === 'sitting' || nextPose === 'lying') {
+              existing.walkHoldTimer = 0;
+              existing.walkBlend = 0;
+            }
+          }
           const staleImperative =
+            !poseOrSupportChanged &&
             (existing.imperativeUntil ?? 0) > performance.now() &&
             Math.hypot(targetX - existing.targetX, targetZ - existing.targetZ) <= 2.2;
           const moved =
@@ -5798,21 +5831,23 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               existing.conversationPartnerId = undefined;
               existing.ambientFacingY = undefined;
             }
-            if (moved && isCharacter) {
+            if (moved && isCharacter && nextPose !== 'sitting' && nextPose !== 'lying') {
               const nowT = performance.now();
               const stepDist = Math.hypot(targetX - existing.targetX, targetZ - existing.targetZ);
               const gap = nowT - (existing.lastTargetAt ?? 0);
               existing.lastTargetAt = nowT;
-              if (existing.drivenSpeed && (existing.drivenUntil ?? 0) > nowT && stepDist <= 1.6) {
+              if (existing.drivenSpeed && (existing.drivenUntil ?? 0) > nowT && stepDist <= 3.2) {
                 // Personagem pilotado aqui: usa a velocidade exata, não a medida
                 // pelo intervalo entre pacotes (que oscila e dava trancos).
                 existing.moveSpeed = existing.drivenSpeed;
-              } else if (stepDist <= 1.6 && gap >= 40 && gap <= 1200) {
+              } else if (stepDist <= 2.4 && gap >= 40 && gap <= 1200) {
                 const measured = Math.min(9, Math.max(1.5, (stepDist / gap) * 1000));
                 existing.moveSpeed = existing.moveSpeed
                   ? existing.moveSpeed * 0.4 + measured * 0.6
                   : measured;
-              } else if (stepDist > 2.2) {
+              } else if (stepDist <= 2.4 && !existing.moveSpeed) {
+                existing.moveSpeed = 2.1;
+              } else if (stepDist > 3.2) {
                 existing.moveSpeed = undefined; // teleporte / portal
               }
             }
@@ -5825,20 +5860,27 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             existing.targetRotY = mini.rotationY;
           }
           existing.isCharacter = isCharacter;
-          existing.pose =
-            mini.pose === 'lying' || mini.pose === 'sitting' || mini.pose === 'crouching'
-              ? mini.pose
-              : 'standing';
+          existing.pose = nextPose;
+          existing.restingOnId = nextRestingOnId;
           if (mini.actionAnim && mini.actionAnim.seq && mini.actionAnim.seq !== existing.lastActionSeq) {
             existing.lastActionSeq = mini.actionAnim.seq;
             const kind = mini.actionAnim.kind;
             if (kind === 'pickup') existing.animControl?.playPickup?.();
             else if (kind === 'consume') existing.animControl?.playConsume?.();
+            else if (kind === 'sheath') existing.animControl?.playSheath?.();
+            else if (kind === 'jump') {
+              const grounded = !(existing.jumpOffsetY && existing.jumpOffsetY > 0.01);
+              if (grounded && nextPose !== 'sitting' && nextPose !== 'lying') {
+                existing.jumpVelY = 4.9;
+                existing.jumpOffsetY = 0.001;
+                existing.animControl?.setAirborne?.(true);
+              }
+            }
             else if (kind === 'roll' || kind === 'dance' || kind === 'interact') {
               existing.animControl?.playEmote?.(kind);
             }
           }
-          if (moved) {
+          if (moved && nextPose !== 'sitting' && nextPose !== 'lying') {
             existing.manualFacingOverride = false;
             // No modo Tabuleiro o personagem também "pula" como peça; no modo
             // Game o pulo é ignorado e vale a caminhada.
@@ -5897,6 +5939,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               mini.pose === 'lying' || mini.pose === 'sitting' || mini.pose === 'crouching'
                 ? mini.pose
                 : 'standing',
+            restingOnId: mini.restingOnId ?? null,
             lastActionSeq: mini.actionAnim?.seq,
             manualFacingOverride: false,
             lastRigRef: mini.rigConfig,
@@ -7462,8 +7505,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const selAnnId = propsRef.current.selectedAnnotationId;
       const rs = propsRef.current.roomState;
 
-      // Modo "Mãozinha" com Espaço: arrasta o mapa com o botão esquerdo (igual Figma / Roll20)
+      // Modo "Mãozinha" com Espaço: arrasta o mapa com o botão esquerdo (no Modo Game, Espaço pula!)
       if (e.code === 'Space') {
+        if (propsRef.current.toolMode === 'game') return;
         e.preventDefault();
         setSpacePanMode(true);
         return;
@@ -8027,18 +8071,18 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const stepDist = Math.hypot(x - existing.targetX, z - existing.targetZ);
         const gap = nowT - (existing.lastTargetAt ?? 0);
         existing.lastTargetAt = nowT;
-        if (typeof drivenSpeed === 'number' && drivenSpeed > 0 && stepDist <= 1.6) {
+        if (typeof drivenSpeed === 'number' && drivenSpeed > 0 && stepDist <= 3.2) {
           existing.drivenSpeed = drivenSpeed;
-          existing.drivenUntil = nowT + 300;
+          existing.drivenUntil = nowT + 600;
           existing.moveSpeed = drivenSpeed;
-        } else if (existing.drivenSpeed && (existing.drivenUntil ?? 0) > nowT && stepDist <= 1.6) {
+        } else if (existing.drivenSpeed && (existing.drivenUntil ?? 0) > nowT && stepDist <= 3.2) {
           existing.moveSpeed = existing.drivenSpeed;
-        } else if (stepDist <= 1.6 && gap >= 40 && gap <= 1200) {
+        } else if (stepDist <= 2.4 && gap >= 40 && gap <= 1200) {
           const measured = Math.min(9, Math.max(1.5, (stepDist / gap) * 1000));
           existing.moveSpeed = existing.moveSpeed
             ? existing.moveSpeed * 0.4 + measured * 0.6
             : measured;
-        } else if (stepDist > 2.2) {
+        } else if (stepDist > 3.2) {
           existing.moveSpeed = undefined;
         }
         existing.manualFacingOverride = false;
@@ -8184,8 +8228,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       // Nunca redimensiona o canvas WebGL enquanto o jogador está correndo ou
       // girando a câmera (realocar o backbuffer causa engasgo perceptível).
+      const gpSnapForQuality = readGamepadSnapshot();
       const isUserBusy =
-        gameMoveKeys.size > 0 || isGameLooking || isFpLooking || cameraPanKeys.size > 0;
+        gameMoveKeys.size > 0 ||
+        isGameLooking ||
+        isFpLooking ||
+        cameraPanKeys.size > 0 ||
+        gpSnapForQuality.hasActivity;
       const canChangeQuality = !isUserBusy && now - lastQualityChangeAt >= 6000;
       let nextPixelRatio = adaptivePixelRatio;
 
@@ -8414,7 +8463,159 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       let directMovedId: string | null = null;
       let directMovedDist = 0;
       let boundaryBumpedThisFrame = false;
-      if (isGameMode && (gameMoveKeys.size > 0 || gameQuickTurnLeft > 0)) {
+      const gpRaw = readGamepadSnapshot();
+      const gpUiBlocking = gpRaw.connected && hasBlockingGamepadUi(Boolean(propsRef.current.isLobby));
+      const gp = gpUiBlocking
+        ? { ...gpRaw, lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0, hasActivity: false }
+        : gpRaw;
+      const gpStickMag = gp.connected ? Math.hypot(gp.lx, gp.ly) : 0;
+      const gpHasLook = gp.connected && (Math.abs(gp.rx) > 0 || Math.abs(gp.ry) > 0);
+      const isFpCameraNow = propsRef.current.followCameraMode === 'first-person';
+
+      // Correr estilo Fortnite no controle: clicar L3 (analógico esquerdo) ativa/desativa corrida
+      // e mantém correndo enquanto continuar andando; ao parar de andar, volta a andar normal.
+      if (isGameMode && gp.connected) {
+        const l3Now = Boolean(gp.buttons[10]);
+        if (l3Now && !gpPrevL3) {
+          gpSprintLatched = !gpSprintLatched;
+          gpStopSprintAccum = 0;
+        }
+        gpPrevL3 = l3Now;
+        if (gpStickMag > 0.08) {
+          gpStopSprintAccum = 0;
+        } else if (gpSprintLatched) {
+          gpStopSprintAccum += dt;
+          if (gpStopSprintAccum >= 0.16) {
+            gpSprintLatched = false;
+            gpStopSprintAccum = 0;
+          }
+        }
+      } else {
+        gpSprintLatched = false;
+        gpPrevL3 = false;
+        gpStopSprintAccum = 0;
+      }
+
+      // Analógico direito do controle gira câmera (360° no ombro ou olhar em 1ª pessoa)
+      if (isGameMode && gpHasLook) {
+        if (isFpCameraNow) {
+          gameCameraYaw -= gp.rx * 2.75 * dt;
+          gameFreeLookPitch = THREE.MathUtils.clamp(
+            gameFreeLookPitch + gp.ry * 1.75 * dt,
+            -0.58,
+            0.58
+          );
+        } else {
+          gameFreeLookYaw -= gp.rx * 2.75 * dt;
+          while (gameFreeLookYaw > Math.PI) gameFreeLookYaw -= Math.PI * 2;
+          while (gameFreeLookYaw < -Math.PI) gameFreeLookYaw += Math.PI * 2;
+          gameFreeLookPitch = THREE.MathUtils.clamp(
+            gameFreeLookPitch + gp.ry * 1.65 * dt,
+            -0.48,
+            0.55
+          );
+        }
+      }
+
+      const hasKeyboardGameMove = gameMoveKeys.size > 0 || gameQuickTurnLeft > 0;
+      const hasGamepadGameMove = !hasKeyboardGameMove && isGameMode && gpStickMag > 0;
+      if (hasGamepadGameMove && !gpWasAnalogMoving) {
+        propsRef.current.onGameManualMove?.();
+      }
+      gpWasAnalogMoving = hasGamepadGameMove;
+
+      // Modo Tabuleiro / Mapa: Analógico esquerdo move o personagem casa a casa (relativo à câmera)
+      // como o WASD; segurando LB (ou sem personagem controlável / modo Câmera), arrasta a câmera do mapa.
+      const gpBoardPanHeld = Boolean(gp.connected && (gp.buttons[4] || propsRef.current.playerPhotoMode));
+      if (!isGameMode && !propsRef.current.isLobby && gp.connected && !gpBoardPanHeld) {
+        if (gpBoardStepCooldown > 0) {
+          gpBoardStepCooldown = Math.max(0, gpBoardStepCooldown - dt);
+        }
+        if (gpStickMag > 0.35 && gpBoardStepCooldown <= 0) {
+          const rsBoard = propsRef.current.roomState;
+          const selIdBoard = propsRef.current.selectedMiniId;
+          const selMiniBoard = selIdBoard ? rsBoard?.miniatures?.[selIdBoard] : undefined;
+          const boardActor =
+            selMiniBoard && canUserControlMini(selMiniBoard)
+              ? selMiniBoard
+              : Object.values(rsBoard?.miniatures || {}).find(
+                  (m) => !m.isPropOnly && canUserControlMini(m)
+                );
+          if (boardActor && rsBoard) {
+            const screenDx = Math.abs(gp.lx) >= Math.abs(gp.ly) ? (gp.lx > 0 ? 1 : -1) : 0;
+            const screenDz = Math.abs(gp.ly) > Math.abs(gp.lx) ? (gp.ly > 0 ? 1 : -1) : 0;
+            const step = getCameraRelativeGridStep(
+              camera,
+              screenDx,
+              screenDz,
+              propsRef.current.toolMode === 'sculpt'
+            );
+            const maxColsB = rsBoard.cols || boardCols;
+            const maxRowsB = rsBoard.rows || boardRows;
+            const isEven = (boardActor.footprint || 1) % 2 === 0;
+            const curTileX = boardActor.isPropOnly
+              ? Math.round(boardActor.x * 2) / 2
+              : isEven
+                ? Math.floor(boardActor.x) + 0.5
+                : Math.round(boardActor.x);
+            const curTileZ = boardActor.isPropOnly
+              ? Math.round(boardActor.z * 2) / 2
+              : isEven
+                ? Math.floor(boardActor.z) + 0.5
+                : Math.round(boardActor.z);
+            const minCoord = boardActor.isPropOnly ? -0.5 : isEven ? 0.5 : 0;
+            const maxCoordX = boardActor.isPropOnly
+              ? maxColsB - 0.5
+              : isEven
+                ? maxColsB - 0.5
+                : maxColsB - 1;
+            const maxCoordZ = boardActor.isPropOnly
+              ? maxRowsB - 0.5
+              : isEven
+                ? maxRowsB - 0.5
+                : maxRowsB - 1;
+            const targetX = Math.max(minCoord, Math.min(maxCoordX, curTileX + step.dx));
+            const targetZ = Math.max(minCoord, Math.min(maxCoordZ, curTileZ + step.dz));
+            if (targetX !== boardActor.x || targetZ !== boardActor.z) {
+              const pen = boardActor.isPropOnly
+                ? 0
+                : getContinuousCollisionPenetration(rsBoard, boardActor, targetX, targetZ);
+              if (pen <= 0.15) {
+                const nextRot = !boardActor.isPropOnly
+                  ? Math.atan2(targetX - boardActor.x, targetZ - boardActor.z)
+                  : boardActor.rotationY;
+                propsRef.current.onMoveMini(boardActor.id, targetX, targetZ, nextRot);
+                if (!boardActor.isPropOnly) {
+                  audioSynth.playFootstep(boardActor.footprint, boardActor.scaleMultiplier, {
+                    position: { x: targetX, z: targetZ },
+                    surface: getFootSurface(targetX, targetZ),
+                    sourceId: boardActor.id,
+                  });
+                } else {
+                  audioSynth.playCursorMove();
+                }
+                lastActiveCell = { x: Math.floor(targetX), z: Math.floor(targetZ) };
+                const surfY = getSurfaceYForCoord(rsBoard, lastActiveCell.x, lastActiveCell.z);
+                hoverCursor.visible = true;
+                hoverCursor.position.set(lastActiveCell.x, surfY + 0.015, lastActiveCell.z);
+                hoverCursor.scale.set(1.15, 1, 1.15);
+                propsRef.current.onHoverInfo({
+                  x: lastActiveCell.x,
+                  z: lastActiveCell.z,
+                  distanceCells: null,
+                });
+              }
+            }
+            gpBoardStepCooldown = 0.22;
+          }
+        } else if (gpStickMag <= 0.15) {
+          gpBoardStepCooldown = 0;
+        }
+      } else {
+        gpBoardStepCooldown = 0;
+      }
+
+      if (isGameMode && (hasKeyboardGameMove || hasGamepadGameMove)) {
         const state = propsRef.current.roomState;
         const selectedId = propsRef.current.selectedMiniId;
         const selected = selectedId ? state?.miniatures?.[selectedId] : undefined;
@@ -8426,39 +8627,74 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               );
         let moveForward = 0;
         let turn = 0;
-        if (gameMoveKeys.has('w') || gameMoveKeys.has('arrowup')) moveForward += 1;
-        if (gameMoveKeys.has('s') || gameMoveKeys.has('arrowdown')) moveForward -= 1;
-        if (gameMoveKeys.has('d') || gameMoveKeys.has('arrowright')) turn -= 1;
-        if (gameMoveKeys.has('a') || gameMoveKeys.has('arrowleft')) turn += 1;
-        const sprinting = gameMoveKeys.has('shift');
+        let analogMoveDirX = 0;
+        let analogMoveDirZ = 0;
+        let analogSpeedRatio = 0;
+        let sprinting = false;
 
-        if (gameQuickTurnLeft > 0) {
-          // Giro rápido: ~0,35 s, sem andar enquanto vira.
-          const step = Math.min(gameQuickTurnLeft, (Math.PI / 0.35) * dt);
-          gameCameraYaw += step;
-          gameQuickTurnLeft -= step;
-          if (gameQuickTurnLeft <= 0.0001) gameQuickTurnLeft = 0;
-          moveForward = 0;
-          turn = 0;
-        } else if (turn !== 0) {
-          // Correndo gira um pouco mais aberto, como no RE5.
-          gameCameraYaw += turn * (sprinting && moveForward > 0 ? 2.1 : 2.6) * dt;
-        }
+        if (hasKeyboardGameMove) {
+          if (gameMoveKeys.has('w') || gameMoveKeys.has('arrowup')) moveForward += 1;
+          if (gameMoveKeys.has('s') || gameMoveKeys.has('arrowdown')) moveForward -= 1;
+          if (gameMoveKeys.has('d') || gameMoveKeys.has('arrowright')) turn -= 1;
+          if (gameMoveKeys.has('a') || gameMoveKeys.has('arrowleft')) turn += 1;
+          sprinting = gameMoveKeys.has('shift');
 
-        // Ao tentar andar ou girar (W/A/S/D), retorna suavemente a câmera livre para trás do personagem
-        if ((moveForward !== 0 || turn !== 0) && !isGameLooking) {
-          while (gameFreeLookYaw > Math.PI) gameFreeLookYaw -= Math.PI * 2;
-          while (gameFreeLookYaw < -Math.PI) gameFreeLookYaw += Math.PI * 2;
-          gameFreeLookYaw = THREE.MathUtils.damp(gameFreeLookYaw, 0, 10, dt);
-          gameFreeLookPitch = THREE.MathUtils.damp(gameFreeLookPitch, 0, 10, dt);
-          if (Math.abs(gameFreeLookYaw) < 0.002) gameFreeLookYaw = 0;
-          if (Math.abs(gameFreeLookPitch) < 0.002) gameFreeLookPitch = 0;
+          if (gameQuickTurnLeft > 0) {
+            // Giro rápido: ~0,35 s, sem andar enquanto vira.
+            const step = Math.min(gameQuickTurnLeft, (Math.PI / 0.35) * dt);
+            gameCameraYaw += step;
+            gameQuickTurnLeft -= step;
+            if (gameQuickTurnLeft <= 0.0001) gameQuickTurnLeft = 0;
+            moveForward = 0;
+            turn = 0;
+          } else if (turn !== 0) {
+            // Correndo gira um pouco mais aberto, como no RE5.
+            gameCameraYaw += turn * (sprinting && moveForward > 0 ? 2.1 : 2.6) * dt;
+          }
+
+          // Ao tentar andar ou girar (W/A/S/D), retorna suavemente a câmera livre para trás do personagem
+          if ((moveForward !== 0 || turn !== 0) && !isGameLooking) {
+            while (gameFreeLookYaw > Math.PI) gameFreeLookYaw -= Math.PI * 2;
+            while (gameFreeLookYaw < -Math.PI) gameFreeLookYaw += Math.PI * 2;
+            gameFreeLookYaw = THREE.MathUtils.damp(gameFreeLookYaw, 0, 10, dt);
+            gameFreeLookPitch = THREE.MathUtils.damp(gameFreeLookPitch, 0, 10, dt);
+            if (Math.abs(gameFreeLookYaw) < 0.002) gameFreeLookYaw = 0;
+            if (Math.abs(gameFreeLookPitch) < 0.002) gameFreeLookPitch = 0;
+          }
+        } else {
+          // Controle de videogame (analógico esquerdo): movimento 360° relativo à câmera
+          // Corrida estilo Fortnite: L3 (clicar analógico esquerdo) ativa e mantém enquanto anda!
+          sprinting = gpSprintLatched;
+          const camYaw = gameCameraYaw + gameFreeLookYaw;
+          const sinC = Math.sin(camYaw);
+          const cosC = Math.cos(camYaw);
+          const rawDirX = sinC * -gp.ly - cosC * gp.lx;
+          const rawDirZ = cosC * -gp.ly + sinC * gp.lx;
+          const rawLen = Math.hypot(rawDirX, rawDirZ);
+          if (rawLen > 1e-4) {
+            analogMoveDirX = rawDirX / rawLen;
+            analogMoveDirZ = rawDirZ / rawLen;
+            analogSpeedRatio = Math.min(1, gpStickMag);
+            moveForward = 1;
+            if (!isFpCameraNow) {
+              // Gira o personagem suavemente para onde o analógico aponta mantendo a câmera estável
+              const targetCharYaw = Math.atan2(analogMoveDirX, analogMoveDirZ);
+              let dYaw = targetCharYaw - gameCameraYaw;
+              while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+              while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+              const yawStep = dYaw * (1 - Math.exp(-14 * dt));
+              gameCameraYaw += yawStep;
+              gameFreeLookYaw -= yawStep;
+              while (gameFreeLookYaw > Math.PI) gameFreeLookYaw -= Math.PI * 2;
+              while (gameFreeLookYaw < -Math.PI) gameFreeLookYaw += Math.PI * 2;
+            }
+          }
         }
         const drivenEntry = actor ? miniEntries.get(actor.id) : undefined;
         const isRestingPose = Boolean(actor && (actor.pose === 'lying' || actor.pose === 'sitting'));
         const isStandingUpNow = Boolean(drivenEntry?.animControl?.isStandingUp?.());
         if (actor && drivenEntry && !isRestingPose) {
-          // O corpo gira junto com a tecla a cada quadro; o pacote para a sala
+          // O corpo gira junto com a tecla/analógico a cada quadro; o pacote para a sala
           // só sai a cada ~70-100 ms (girar por ele dava giro em degraus).
           drivenEntry.drivenRotY = gameCameraYaw;
           drivenEntry.drivenRotUntil = performance.now() + 250;
@@ -8487,12 +8723,20 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           let nextX = curX;
           let nextZ = curZ;
           const speed =
-            moveForward > 0 ? (sprinting ? 4.6 : 2.35) : moveForward < 0 ? 1.35 : 0;
+            analogSpeedRatio > 0
+              ? (sprinting ? 4.6 : 2.35) * analogSpeedRatio
+              : moveForward > 0
+                ? sprinting
+                  ? 4.6
+                  : 2.35
+                : moveForward < 0
+                  ? 1.35
+                  : 0;
 
           if (moveForward !== 0 && speed > 0) {
-            const distance = speed * dt * Math.sign(moveForward);
-            const dirX = Math.sin(rotationY);
-            const dirZ = Math.cos(rotationY);
+            const distance = speed * dt * (analogSpeedRatio > 0 ? 1 : Math.sign(moveForward));
+            const dirX = analogSpeedRatio > 0 ? analogMoveDirX : Math.sin(rotationY);
+            const dirZ = analogSpeedRatio > 0 ? analogMoveDirZ : Math.cos(rotationY);
             const colsLim = state.cols || boardCols;
             const rowsLim = state.rows || boardRows;
             const minBoundX = -0.32;
@@ -8663,10 +8907,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         if (moveForward === 0) gameFootstepAccum = 0;
       } else {
         // Ao soltar WASD após movimento contínuo, envia a posição exata final para a sala
+        // (nunca envia se o personagem acabou de sentar ou deitar em um móvel!)
         if (gameMoveDirty && gameMoveDirtyId) {
           const stoppedEntry = miniEntries.get(gameMoveDirtyId);
+          const stoppedMini = propsRef.current.roomState?.miniatures?.[gameMoveDirtyId];
+          const isNowResting = stoppedMini?.pose === 'sitting' || stoppedMini?.pose === 'lying';
           gameMoveDirty = false;
-          if (stoppedEntry) {
+          if (stoppedEntry && !isNowResting) {
             propsRef.current.onMoveMini(
               gameMoveDirtyId,
               Number(stoppedEntry.group.position.x.toFixed(3)),
@@ -9083,11 +9330,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
           _shoulderLook.set(
             pos.x + sinY * 2.2 - cosY * 0.2,
-            pos.y + 1.15 + (isGameCamera ? Math.tan(gameCameraPitch) * 2.2 : 0),
+            pos.y + 1.15 + (isGameCamera ? Math.tan(gameCameraPitch) * 2.2 - gameFreeLookPitch * 1.45 : 0),
             pos.z + cosY * 2.2 + sinY * 0.2
           );
-          const posK = 1 - Math.exp(-(blockedByWall ? 18 : 8) * dt);
-          const lookK = 1 - Math.exp(-9 * dt);
+          const turningCam = isGameLooking || gpHasLook;
+          const posK = 1 - Math.exp(-(blockedByWall ? 18 : turningCam ? 15 : 9) * dt);
+          const lookK = 1 - Math.exp(-(turningCam ? 17 : 10) * dt);
           const pivot = updateFollowPivot(`sh:${followId}`, pos, dt, controls.target);
           _followRelPos.lerp(_shoulderDesired.sub(pivot), posK);
           _followRelLook.lerp(_shoulderLook.sub(pivot), lookK);
@@ -9151,15 +9399,32 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         controls.maxDistance = isGmFreeCam ? 120 : Math.max(36, Math.max(boardCols, boardRows) * 1.9);
         controls.maxPolarAngle = isGmFreeCam ? Math.PI * 0.96 : Math.PI / 2.1;
 
-        if (cameraPanKeys.size > 0) {
+        const rsBoardCheck = propsRef.current.roomState;
+        const hasBoardActorForStick =
+          !gpBoardPanHeld &&
+          Boolean(
+            (propsRef.current.selectedMiniId &&
+              rsBoardCheck?.miniatures?.[propsRef.current.selectedMiniId] &&
+              canUserControlMini(rsBoardCheck.miniatures[propsRef.current.selectedMiniId])) ||
+              Object.values(rsBoardCheck?.miniatures || {}).some(
+                (m) => !m.isPropOnly && canUserControlMini(m)
+              )
+          );
+        const gpCanPanBoard = gp.connected && gpStickMag > 0 && !hasBoardActorForStick;
+
+        if (cameraPanKeys.size > 0 || gpCanPanBoard || (gp.connected && (gpHasLook || gp.lt > 0 || gp.rt > 0))) {
           let moveForward = 0;
           let moveRight = 0;
           if (cameraPanKeys.has('w') || cameraPanKeys.has('arrowup')) moveForward += 1;
           if (cameraPanKeys.has('s') || cameraPanKeys.has('arrowdown')) moveForward -= 1;
           if (cameraPanKeys.has('d') || cameraPanKeys.has('arrowright')) moveRight += 1;
           if (cameraPanKeys.has('a') || cameraPanKeys.has('arrowleft')) moveRight -= 1;
+          if (gpCanPanBoard) {
+            moveForward += -gp.ly;
+            moveRight += gp.lx;
+          }
 
-          if (moveForward !== 0 || moveRight !== 0) {
+          if (Math.abs(moveForward) > 0.001 || Math.abs(moveRight) > 0.001) {
             camera.getWorldDirection(_camPanForward);
             _camPanForward.y = 0;
             if (_camPanForward.lengthSq() < 0.0001) {
@@ -9174,7 +9439,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             }
             _camPanRight.crossVectors(_camPanForward, THREE.Object3D.DEFAULT_UP).normalize();
             const camDist = camera.position.distanceTo(controls.target);
-            const panStep = Math.max(9, camDist * 0.95) * dt;
+            const panScale = Math.min(1, Math.hypot(moveForward, moveRight));
+            const panStep = Math.max(9, camDist * 0.95) * panScale * dt;
             _camPanDelta
               .set(0, 0, 0)
               .addScaledVector(_camPanForward, moveForward)
@@ -9183,6 +9449,38 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               _camPanDelta.normalize().multiplyScalar(panStep);
               camera.position.add(_camPanDelta);
               controls.target.add(_camPanDelta);
+            }
+          }
+
+          // Analógico direito do controle orbita a câmera do mapa; LT/RT fazem zoom
+          if (gp.connected && (gpStickMag > 0 || gpHasLook || gp.lt > 0 || gp.rt > 0)) {
+            cameraTargetPos = null;
+            cameraTargetLook = null;
+          }
+          if (gp.connected && gpHasLook) {
+            _gpCamOffset.copy(camera.position).sub(controls.target);
+            _gpCamSpherical.setFromVector3(_gpCamOffset);
+            _gpCamSpherical.theta -= gp.rx * 2.35 * dt;
+            _gpCamSpherical.phi = THREE.MathUtils.clamp(
+              _gpCamSpherical.phi - gp.ry * 1.45 * dt,
+              0.18,
+              controls.maxPolarAngle
+            );
+            _gpCamOffset.setFromSpherical(_gpCamSpherical);
+            camera.position.copy(controls.target).add(_gpCamOffset);
+          }
+          if (gp.connected && (gp.lt > 0 || gp.rt > 0)) {
+            const zoomInput = gp.lt - gp.rt;
+            if (Math.abs(zoomInput) > 0.01) {
+              _gpCamOffset.copy(camera.position).sub(controls.target);
+              const curDist = _gpCamOffset.length();
+              const nextDist = THREE.MathUtils.clamp(
+                curDist * Math.exp(zoomInput * 1.6 * dt),
+                controls.minDistance,
+                controls.maxDistance
+              );
+              _gpCamOffset.setLength(nextDist);
+              camera.position.copy(controls.target).add(_gpCamOffset);
             }
           }
         }
@@ -9416,7 +9714,18 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         } else if (finishingRestPose) {
           // Primeiro termina de sair da cama/cadeira; depois anda até o destino.
           entry.pieceAxisKey = undefined;
-        } else if (entry.isCharacter && !movesLikePiece && entry.moveSpeed && dist > 0.0005 && dist < 2.6) {
+        } else if (entry.isCharacter && (entry.pose === 'sitting' || entry.pose === 'lying')) {
+          // Deslocamento contínuo em velocidade humana (sem teleporte) ao acomodar no assento ou colchão.
+          entry.pieceAxisKey = undefined;
+          const maxStep = (entry.pose === 'lying' ? 1.85 : 2.15) * dt;
+          if (dist <= Math.max(0.008, maxStep)) {
+            entry.group.position.x = entry.targetX;
+            entry.group.position.z = entry.targetZ;
+          } else {
+            entry.group.position.x += (dx / dist) * maxStep;
+            entry.group.position.z += (dz / dist) * maxStep;
+          }
+        } else if (entry.isCharacter && !movesLikePiece && entry.moveSpeed && dist > 0.0005 && dist < 3.4) {
           // Folga de ~1 pacote atrás do alvo, medida pela distância FILTRADA
           // (a instantânea sobe e desce a cada pacote e fazia a velocidade
           // oscilar): se um pacote atrasa, desacelera suave em vez de parar.
@@ -9455,7 +9764,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
         // Passos com som 3D: cada personagem andando (jogador, NPC, monstro)
         // pisa na sua posição e no seu chão; de longe soa baixinho e abafado.
-        if (entry.isCharacter && !movesLikePiece && entry.pose !== 'lying') {
+        const isAirborneNow = (entry.jumpOffsetY ?? 0) > 0.015;
+        if (entry.isCharacter && !movesLikePiece && !isAirborneNow && entry.pose !== 'lying' && entry.pose !== 'sitting') {
           const traveled =
             (isDirectDriven ? directMovedDist : 0) +
             Math.hypot(entry.group.position.x - prevPosX, entry.group.position.z - prevPosZ);
@@ -9571,7 +9881,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             }
           }
 
-          if (movesLikePiece) {
+          if (movesLikePiece || entry.pose === 'sitting' || entry.pose === 'lying') {
             entry.walkHoldTimer = 0;
           } else if (dist > 0.045) {
             entry.walkHoldTimer = Math.max(entry.walkHoldTimer, 0.2);
@@ -9580,8 +9890,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           }
 
           if (isVisible) {
-            const isLying = entry.pose === 'lying';
-            const isSitting = entry.pose === 'sitting';
+            const supportId = miniModeData?.restingOnId;
+            const supportData = supportId ? roomMinisMap?.[supportId] : undefined;
+            const supportEntry = supportId ? miniEntries.get(supportId) : undefined;
+            const hasValidSupport = Boolean(supportData && supportEntry);
+            // Sentar e deitar exigem um móvel válido (cadeira/banco/cama); nunca no vazio!
+            const isLying = entry.pose === 'lying' && hasValidSupport;
+            const isSitting = entry.pose === 'sitting' && hasValidSupport;
             const isCrouching = entry.pose === 'crouching';
             const isWalking =
               !isLying &&
@@ -9642,6 +9957,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               );
               const isDancingNow = Boolean(ctl.isDancing?.());
               const isStandingUpNow = Boolean(ctl.isStandingUp?.());
+              const isSheathingNow = Boolean(ctl.isSheathing?.());
+              const sheathPhase = ctl.getSheathPhase?.() ?? 1;
               const activeDrinkUrl =
                 !dead &&
                 !inCombat &&
@@ -9660,7 +9977,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 !isStandingUpNow &&
                 !activeDrinkUrl &&
                 (inCombat || nowMs < (entry.alertUntil ?? 0) || Boolean(miniNow?.weaponsDrawn));
-              entry.weaponHolster?.setDrawn(weaponsDrawn);
+              const shouldStowWeapons = Boolean(!dead && (isSitting || isLying));
+              // Durante a animação de guardar/sacar, troca a arma no pico do gesto atrás dos ombros
+              if (!isSheathingNow || sheathPhase >= 0.48) {
+                entry.weaponHolster?.setDrawn(weaponsDrawn);
+                entry.weaponHolster?.setStowed?.(shouldStowWeapons);
+              }
               entry.weaponHolster?.setHeldDrink?.(activeDrinkUrl);
 
               const alert = !dead && weaponsDrawn;
@@ -9692,27 +10014,65 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 !isLying && isGameMode && miniModeData?.showBase && miniModeData.format !== 'image'
                   ? -0.085
                   : 0;
+              const supportName = `${supportData?.name || ''} ${supportData?.assetName || ''} ${supportData?.assetId || ''}`
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .toLowerCase();
 
-              if (isLying) {
+              // Física vertical do pulo (Jump_Start -> Jump_Loop -> Jump_Land)
+              if ((entry.jumpOffsetY ?? 0) > 0 || (entry.jumpVelY ?? 0) > 0) {
+                entry.jumpVelY = (entry.jumpVelY ?? 0) - 15.0 * dt;
+                entry.jumpOffsetY = (entry.jumpOffsetY ?? 0) + entry.jumpVelY * dt;
+                if (entry.jumpOffsetY <= 0) {
+                  entry.jumpOffsetY = 0;
+                  entry.jumpVelY = 0;
+                  entry.animControl?.setAirborne?.(false);
+                  const md = roomMinisMap?.[miniId];
+                  const p = entry.group.position;
+                  audioSynth.playFootstep(md?.footprint || 1, md?.scaleMultiplier || 1, {
+                    position: { x: p.x, y: p.y + 0.05, z: p.z },
+                    surface: getFootSurface(p.x, p.z),
+                    running: true,
+                    sourceId: miniId,
+                  });
+                } else {
+                  anyMiniMoved = true;
+                }
+              }
+              const jumpY = entry.jumpOffsetY || 0;
+
+              if (isLying && supportEntry && supportData) {
                 entry.idleElapsed = 0;
                 entry.idleGestureElapsed = 0;
-                const onBed = Boolean(propsRef.current.roomState?.miniatures[miniId]?.restingOnId);
+                entry.wasLyingOnBed = true;
+                const supportVisual = supportEntry.animVisual || supportEntry.group;
+                const bedBounds = new THREE.Box3().setFromObject(supportVisual);
+                const bedHeight = Math.max(0, bedBounds.max.y - bedBounds.min.y);
+                // bed.glb tem topo do colchão em ~64,5% da altura total da estrutura (0.52 / 0.806)
+                const mattressWorldY =
+                  bedHeight > 0.15
+                    ? bedBounds.min.y + bedHeight * 0.645
+                    : entry.group.position.y + 0.43;
+                const mattressLocalY = mattressWorldY - entry.group.position.y;
+
                 if (entry.animControl?.hasLyingClip) {
-                  // Personagem com animacao nativa LayToIdle: o proprio esqueleto deita e levanta
-                  // de forma fluida; apenas elevamos suavemente para o nivel do colchao se estiver na cama.
-                  const targetBedY = onBed ? 0.44 : 0;
+                  // Personagem com animação nativa LayToIdle: o corpo já deita reto de costas
+                  // com a cabeça em -Z (travesseiro) e os pés em +Z (peseira).
                   visual.rotation.x = THREE.MathUtils.damp(visual.rotation.x, 0, 10, dt);
+                  visual.rotation.y = THREE.MathUtils.damp(visual.rotation.y, 0, 10, dt);
                   visual.rotation.z = THREE.MathUtils.damp(visual.rotation.z, 0, 10, dt);
                   visual.position.x = THREE.MathUtils.damp(visual.position.x, 0, 10, dt);
-                  visual.position.y = THREE.MathUtils.damp(visual.position.y, targetBedY, 8, dt);
-                  visual.position.z = THREE.MathUtils.damp(visual.position.z, 0, 10, dt);
+                  visual.position.y = THREE.MathUtils.damp(visual.position.y, mattressLocalY + 0.025, 9, dt);
+                  visual.position.z = THREE.MathUtils.damp(visual.position.z, 0.05, 10, dt);
                 } else {
                   visual.rotation.x = THREE.MathUtils.damp(visual.rotation.x, -Math.PI / 2, 7, dt);
+                  visual.rotation.y = THREE.MathUtils.damp(visual.rotation.y, 0, 10, dt);
                   visual.rotation.z = THREE.MathUtils.damp(visual.rotation.z, 0, 10, dt);
                   let lyingOffset = visual.userData.lyingOffset as
-                    | { x: number; y: number; z: number; onBed?: boolean }
+                    | { x: number; y: number; z: number; mattressKey: number }
                     | undefined;
-                  if (!lyingOffset || lyingOffset.onBed !== onBed) {
+                  const mattressKey = Math.round(mattressLocalY * 100);
+                  if (!lyingOffset || lyingOffset.mattressKey !== mattressKey) {
                     const prevRotX = visual.rotation.x;
                     visual.rotation.set(-Math.PI / 2, 0, 0);
                     visual.position.set(0, 0, 0);
@@ -9721,12 +10081,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                     const worldCenter = lyingBox.getCenter(new THREE.Vector3());
                     const lyingSize = lyingBox.getSize(new THREE.Vector3());
                     const localCenter = entry.group.worldToLocal(worldCenter.clone());
-                    const mattressTop = onBed ? 0.48 : 0.04;
                     lyingOffset = {
                       x: -localCenter.x,
-                      y: mattressTop + lyingSize.y / 2 - localCenter.y,
+                      y: mattressLocalY + 0.02 + lyingSize.y / 2 - localCenter.y,
                       z: -localCenter.z,
-                      onBed,
+                      mattressKey,
                     };
                     visual.userData.lyingOffset = lyingOffset;
                     visual.rotation.x = prevRotX;
@@ -9735,16 +10094,61 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                   visual.position.y = THREE.MathUtils.damp(visual.position.y, lyingOffset.y, 8, dt);
                   visual.position.z = THREE.MathUtils.damp(visual.position.z, lyingOffset.z, 8, dt);
                 }
+              } else if (isSitting && supportEntry && supportData) {
+                entry.idleElapsed = 0;
+                entry.idleGestureElapsed = 0;
+                visual.rotation.x = THREE.MathUtils.damp(visual.rotation.x, 0, 12, dt);
+                visual.rotation.y = THREE.MathUtils.damp(visual.rotation.y, 0, 12, dt);
+                visual.rotation.z = THREE.MathUtils.damp(visual.rotation.z, 0, 12, dt);
+
+                // A posição XZ já foi alinhada ANTES de sentar (via computeSeatApproachPlan +
+                // computeSeatPlacement); aqui ajustamos apenas a altura Y de forma contínua
+                // DURANTE Sitting_Enter (sem nenhum salto ou reposicionamento depois de sentar!).
+                const supportVisual = supportEntry.animVisual || supportEntry.group;
+                const bounds = new THREE.Box3().setFromObject(supportVisual);
+                const supportHeight = Math.max(0, bounds.max.y - bounds.min.y);
+                const isStool = /(^|[^a-z])(stool|banqueta)([^a-z]|$)/.test(supportName);
+                const isBench = /(^|[^a-z])(bench|banco)([^a-z]|$)/.test(supportName) && !isStool;
+                const hasBackrest = !isBench && !isStool;
+                const seatRatio = hasBackrest ? 0.45 : 0.95;
+                const seatSurfaceWorldY =
+                  supportHeight > 0.12
+                    ? bounds.min.y + supportHeight * seatRatio
+                    : entry.group.position.y + 0.42;
+                const targetPelvisWorldY = seatSurfaceWorldY + 0.085;
+                const charHeight = Number(visual.userData.normalizedHeight) || 1.38;
+                // Em Sitting_Idle_Loop a pelve fica em ~30,45% da altura normalizada acima dos pés
+                const seatedPelvisAboveFeet = charHeight * 0.3045;
+                const targetSeatedVisualY = THREE.MathUtils.clamp(
+                  baseGroundY + (targetPelvisWorldY - (entry.group.position.y + seatedPelvisAboveFeet)),
+                  -0.4,
+                  0.65
+                );
+                const sitP = entry.animControl?.getSitEnterProgress?.() ?? 1;
+                const u = THREE.MathUtils.clamp((sitP - 0.12) / 0.82, 0, 1);
+                const smoothU = u * u * (3 - 2 * u);
+                const desiredY = THREE.MathUtils.lerp(baseGroundY, targetSeatedVisualY, smoothU);
+                visual.position.x = THREE.MathUtils.damp(visual.position.x, 0, 14, dt);
+                visual.position.y = THREE.MathUtils.damp(visual.position.y, desiredY, 16, dt);
+                visual.position.z = THREE.MathUtils.damp(visual.position.z, 0, 14, dt);
               // Movimento sempre cancela o gesto ambiente imediatamente.
               } else if (isWalking || b > 0.08) {
                 entry.idleElapsed = 0;
                 entry.idleGestureElapsed = 0;
+                // Ao sair andando da cama, desce suavemente da altura do colchão para o chão
+                const walkYRate = entry.wasLyingOnBed ? 6.5 : 10;
                 visual.position.x = THREE.MathUtils.damp(visual.position.x, 0, 10, dt);
-                visual.position.y = THREE.MathUtils.damp(visual.position.y, baseGroundY, 10, dt);
+                visual.position.y =
+                  jumpY > 0
+                    ? baseGroundY + jumpY
+                    : THREE.MathUtils.damp(visual.position.y, baseGroundY, walkYRate, dt);
                 visual.position.z = THREE.MathUtils.damp(visual.position.z, 0, 10, dt);
+                if (entry.wasLyingOnBed && Math.abs(visual.position.y - baseGroundY) < 0.02) {
+                  entry.wasLyingOnBed = false;
+                }
 
                 // Procedural stride for characters without a skeletal Walk clip.
-                if (!entry.animControl?.hasWalkClip && b > 0.003) {
+                if (!entry.animControl?.hasWalkClip && b > 0.003 && jumpY <= 0) {
                   visual.position.y = baseGroundY + Math.abs(Math.sin(entry.walkPhase)) * 0.11 * b;
                   visual.rotation.z = Math.sin(entry.walkPhase) * 0.085 * b;
                   visual.rotation.x = 0.075 * b;
@@ -9762,10 +10166,19 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 entry.idleElapsed += dt;
                 entry.idleGestureElapsed = 0;
 
-                // Respiracao base + retorno suave de deitado/cama para em pe (sem afundar no colchao).
-                const standUpDamp = entry.animControl?.isStandingUp?.() ? 2.4 : 8;
+                // Respiracao base + retorno suave de deitado/cama para em pe (sem afundar no colchao!).
+                const standingUpNow = Boolean(entry.animControl?.isStandingUp?.());
+                const holdBedHeight = standingUpNow && Boolean(entry.wasLyingOnBed);
+                const standUpDamp = holdBedHeight ? 0.45 : standingUpNow ? 4.5 : 8;
                 visual.position.x = THREE.MathUtils.damp(visual.position.x, 0, 8, dt);
-                visual.position.y = THREE.MathUtils.damp(visual.position.y, baseGroundY, standUpDamp, dt);
+                if (jumpY > 0) {
+                  visual.position.y = baseGroundY + jumpY;
+                } else if (!holdBedHeight) {
+                  visual.position.y = THREE.MathUtils.damp(visual.position.y, baseGroundY, standUpDamp, dt);
+                  if (entry.wasLyingOnBed && Math.abs(visual.position.y - baseGroundY) < 0.02) {
+                    entry.wasLyingOnBed = false;
+                  }
+                }
                 visual.position.z = THREE.MathUtils.damp(visual.position.z, 0, 8, dt);
                 visual.rotation.x = THREE.MathUtils.damp(
                   visual.rotation.x,
@@ -9775,39 +10188,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 );
                 visual.rotation.y = THREE.MathUtils.damp(visual.rotation.y, 0, 10, dt);
                 visual.rotation.z = THREE.MathUtils.damp(visual.rotation.z, 0, 10, dt);
-
-              }
-
-              // Alinha o quadril com o assento real do móvel. A cadeira/colchão
-              // varia de altura conforme o modelo, então a pose não usa um Y fixo.
-              const supportId = miniModeData?.restingOnId;
-              const supportData = supportId ? roomMinisMap?.[supportId] : undefined;
-              const supportEntry = supportId ? miniEntries.get(supportId) : undefined;
-              const supportName = `${supportData?.name || ''} ${supportData?.assetName || ''} ${supportData?.assetId || ''}`.toLowerCase();
-              const shouldAlignToSeat = isSitting && Boolean(supportEntry && supportData);
-              const shouldAlignToBed = isLying && Boolean(supportEntry && supportData && /bed|cama|leito/.test(supportName));
-              if ((shouldAlignToSeat || shouldAlignToBed) && supportEntry) {
-                let pelvisBone = visual.userData.__supportPelvisBone as THREE.Bone | null | undefined;
-                if (pelvisBone === undefined) {
-                  pelvisBone = null;
-                  visual.traverse((object) => {
-                    if (!pelvisBone && (object as THREE.Bone).isBone && /^(pelvis|hips?)$/i.test(object.name)) {
-                      pelvisBone = object as THREE.Bone;
-                    }
-                  });
-                  visual.userData.__supportPelvisBone = pelvisBone;
-                }
-                if (pelvisBone && !entry.animControl?.isSittingDown?.()) {
-                  const supportVisual = supportEntry.animVisual || supportEntry.group;
-                  const bounds = new THREE.Box3().setFromObject(supportVisual);
-                  const supportHeight = Math.max(0, bounds.max.y - bounds.min.y);
-                  const stool = /stool|banqueta|banco alto/.test(supportName);
-                  const surfaceRatio = shouldAlignToBed ? 0.48 : stool ? 0.68 : 0.43;
-                  const surfaceY = bounds.min.y + supportHeight * surfaceRatio + 0.025;
-                  const pelvisWorld = pelvisBone.getWorldPosition(new THREE.Vector3());
-                  const correctedRootY = visual.position.y + surfaceY - pelvisWorld.y;
-                  visual.position.y = THREE.MathUtils.damp(visual.position.y, correctedRootY, 12, dt);
-                }
               }
             }
           }
@@ -9818,7 +10198,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           entry.interactionFacingY ??
           (!entry.manualFacingOverride ? entry.ambientFacingY : undefined);
         const desiredRotY =
-          entry.isCharacter && dist <= 0.035 && automaticFacingY !== undefined
+          entry.isCharacter &&
+          entry.pose !== 'sitting' &&
+          entry.pose !== 'lying' &&
+          dist <= 0.035 &&
+          automaticFacingY !== undefined
             ? automaticFacingY
             : entry.targetRotY;
         let diffRot = desiredRotY - entry.group.rotation.y;

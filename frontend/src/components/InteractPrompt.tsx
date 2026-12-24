@@ -8,6 +8,8 @@ interface InteractPromptProps {
   target: string;
   /** Verbo da ação: Falar, Deitar, Levantar, Entrar... */
   action: string;
+  /** Tecla ou botão principal exibido (padrão: Enter; no controle: A / ✕). */
+  primaryKey?: string;
   /** Clique na tecla faz a mesma ação do Enter (opcional). */
   onActivate?: () => void;
   /** Ação secundária opcional (ex.: [G] Beber enquanto sentado). */
@@ -19,6 +21,7 @@ interface InteractPromptProps {
 export function InteractPrompt({
   target,
   action,
+  primaryKey = 'Enter',
   onActivate,
   secondaryKey,
   secondaryAction,
@@ -43,7 +46,7 @@ export function InteractPrompt({
             tabIndex={-1}
             className={`${onActivate ? 'pointer-events-auto cursor-pointer' : ''} rounded-[3px] border border-[#c4a363]/80 bg-[#171a19]/90 px-2 py-0.5 font-mono text-[11px] font-semibold uppercase text-[#f0d58c] shadow`}
           >
-            Enter
+            {primaryKey}
           </button>
           <span className="font-medium uppercase tracking-[0.18em] text-[#f0d58c]">{action}</span>
         </div>

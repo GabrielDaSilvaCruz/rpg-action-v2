@@ -1,5 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { InteractPrompt } from './InteractPrompt';
+import {
+  computeBedApproachPlan,
+  computeSeatApproachPlan,
+  computeStandUpPlacement,
+  computeStandUpPlan,
+  findNearestBed,
+  findNearestSeat,
+  type SeatApproachWaypoint,
+} from '../utils/interactTargets';
 import { createPortal } from 'react-dom';
 import type * as THREE from 'three';
 import { User } from 'firebase/auth';
@@ -113,6 +122,7 @@ import { InventoryModal } from './InventoryModal';
 import {
   getDefaultModularConfig,
   getRaceUrl,
+  hasEquippedModularGear,
   isQuaterniusModularUrl,
 } from '../engine/modularCharacter';
 import {
@@ -760,6 +770,134 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [importError, setImportError] = useState<string | null>(null);
 
   const selectedMini = selectedMiniId ? roomState?.miniatures[selectedMiniId] || null : null;
+  const selectedSceneId = selectedMini?.sceneId || activeSceneId || 'scene-default';
+  const nearestSeatForSelected =
+    selectedMini && !selectedMini.isPropOnly && roomState
+      ? findNearestSeat(roomState.miniatures, selectedMini, selectedSceneId, 2.1)
+      : null;
+  const nearestBedForSelected =
+    selectedMini && !selectedMini.isPropOnly && roomState
+      ? findNearestBed(roomState.miniatures, selectedMini, selectedSceneId, 2.3)
+      : null;
+
+  const pendingHudRestTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (pendingHudRestTimerRef.current !== null) {
+        window.clearTimeout(pendingHudRestTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleToggleSelectedPose = (pose: 'sitting' | 'crouching' | 'lying') => {
+    if (!selectedMini || !roomState) return;
+    if (pendingHudRestTimerRef.current !== null) {
+      window.clearTimeout(pendingHudRestTimerRef.current);
+      pendingHudRestTimerRef.current = null;
+    }
+    if (pose === 'crouching') {
+      const isCrouching = selectedMini.pose === 'crouching';
+      const basePatch =
+        selectedMini.pose === 'sitting' || selectedMini.pose === 'lying'
+          ? computeStandUpPlacement(roomState, selectedMini)
+          : { restingOnId: null, restingSlot: null };
+      onUpdateMini(selectedMini.id, {
+        ...basePatch,
+        pose: isCrouching ? 'standing' : 'crouching',
+      });
+      return;
+    }
+    const applyWithSheath = (
+      placement: Partial<MiniatureData>,
+      waypoints: SeatApproachWaypoint[] = []
+    ) => {
+      const targetId = selectedMini.id;
+      const hasGear = hasEquippedModularGear(
+        selectedMini.remoteUrl || selectedMini.assetId,
+        selectedMini.modularEquipment
+      );
+      const runSheathAndPlace = () => {
+        if (!hasGear) {
+          onUpdateMini(targetId, { ...placement, weaponsDrawn: false });
+          return;
+        }
+        onUpdateMini(targetId, {
+          weaponsDrawn: false,
+          actionAnim: { kind: 'sheath', seq: Date.now() },
+        });
+        pendingHudRestTimerRef.current = window.setTimeout(() => {
+          pendingHudRestTimerRef.current = null;
+          onUpdateMini(targetId, { ...placement, weaponsDrawn: false });
+        }, 460);
+      };
+      if (waypoints.length === 0) {
+        runSheathAndPlace();
+        return;
+      }
+      let idx = 0;
+      const stepWp = () => {
+        const wp = waypoints[idx];
+        if (!wp) {
+          runSheathAndPlace();
+          return;
+        }
+        onUpdateMini(targetId, { x: wp.x, z: wp.z, rotationY: wp.rotationY });
+        idx += 1;
+        pendingHudRestTimerRef.current = window.setTimeout(() => {
+          pendingHudRestTimerRef.current = null;
+          stepWp();
+        }, wp.durationMs);
+      };
+      stepWp();
+    };
+    const standUpAnimated = () => {
+      const plan = computeStandUpPlan(roomState, selectedMini);
+      const targetId = selectedMini.id;
+      onUpdateMini(targetId, plan.standInPlacePatch);
+      if (plan.walkOutTarget) {
+        const exit = plan.walkOutTarget;
+        pendingHudRestTimerRef.current = window.setTimeout(() => {
+          pendingHudRestTimerRef.current = null;
+          onUpdateMini(targetId, { x: exit.x, z: exit.z, rotationY: exit.rotationY });
+        }, plan.waitMs);
+      }
+    };
+    if (pose === 'sitting') {
+      if (selectedMini.pose === 'sitting') {
+        standUpAnimated();
+        return;
+      }
+      if (!nearestSeatForSelected) {
+        showToast('Aproxime-se de uma cadeira, banco ou banqueta para sentar.');
+        return;
+      }
+      const plan = computeSeatApproachPlan(
+        roomState,
+        selectedMini,
+        nearestSeatForSelected.chair,
+        nearestSeatForSelected.slot,
+        nearestSeatForSelected.capacity
+      );
+      applyWithSheath(plan.placement, plan.waypoints);
+      return;
+    }
+    if (selectedMini.pose === 'lying') {
+      standUpAnimated();
+      return;
+    }
+    if (!nearestBedForSelected) {
+      showToast('Aproxime-se de uma cama para deitar.');
+      return;
+    }
+    const bedPlan = computeBedApproachPlan(
+      roomState,
+      selectedMini,
+      nearestBedForSelected.bed,
+      nearestBedForSelected.slot,
+      nearestBedForSelected.capacity
+    );
+    applyWithSheath(bedPlan.placement, bedPlan.waypoints);
+  };
   const selectedAnnotation = selectedAnnotationId
     ? roomState?.annotations?.[selectedAnnotationId] || null
     : null;
@@ -857,7 +995,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         if (target && !target.isPropOnly && isQuaterniusModularUrl(target.remoteUrl || target.assetId)) {
           e.preventDefault();
           const nextDrawn = !target.weaponsDrawn;
-          onUpdateMini(target.id, { weaponsDrawn: nextDrawn });
+          onUpdateMini(target.id, {
+            weaponsDrawn: nextDrawn,
+            actionAnim: { kind: 'sheath', seq: Date.now() },
+          });
           showToast(nextDrawn ? '⚔️ Armas sacadas nas mãos!' : '🎒 Armas guardadas nas costas!');
         }
       } else if (e.key === 'm' || e.key === 'M') {
@@ -3798,27 +3939,41 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             <div className="flex items-center gap-1 px-1 py-0.5 bg-[#121722] border border-stone-700/80 rounded-lg">
                               {(
                                 [
-                                  { pose: 'sitting' as const, label: 'Sentar' },
-                                  { pose: 'crouching' as const, label: 'Agachar' },
-                                  { pose: 'lying' as const, label: 'Deitar' },
+                                  {
+                                    pose: 'sitting' as const,
+                                    label: 'Sentar',
+                                    available: Boolean(nearestSeatForSelected),
+                                    hint: 'Aproxime-se de uma cadeira, banco ou banqueta',
+                                  },
+                                  {
+                                    pose: 'crouching' as const,
+                                    label: 'Agachar',
+                                    available: true,
+                                    hint: 'Agachar ou levantar',
+                                  },
+                                  {
+                                    pose: 'lying' as const,
+                                    label: 'Deitar',
+                                    available: Boolean(nearestBedForSelected),
+                                    hint: 'Aproxime-se de uma cama',
+                                  },
                                 ]
                               ).map((p) => {
                                 const active = selectedMini.pose === p.pose;
+                                const disabled = !active && !p.available;
                                 return (
                                   <button
                                     key={p.pose}
                                     type="button"
-                                    onClick={() =>
-                                      onUpdateMini(selectedMini.id, {
-                                        pose: active ? 'standing' : p.pose,
-                                        restingOnId: null,
-                                        restingSlot: null,
-                                      })
-                                    }
-                                    className={`px-2 py-0.5 text-[11px] rounded-md transition-colors cursor-pointer ${
+                                    disabled={disabled}
+                                    title={active ? `Levantar (${p.label})` : p.hint}
+                                    onClick={() => handleToggleSelectedPose(p.pose)}
+                                    className={`px-2 py-0.5 text-[11px] rounded-md transition-colors ${
                                       active
-                                        ? 'bg-amber-500 text-stone-950 font-semibold'
-                                        : 'text-stone-300 hover:bg-stone-800'
+                                        ? 'bg-amber-500 text-stone-950 font-semibold cursor-pointer'
+                                        : disabled
+                                          ? 'text-stone-600 cursor-not-allowed opacity-55'
+                                          : 'text-stone-300 hover:bg-stone-800 cursor-pointer'
                                     }`}
                                   >
                                     {p.label}
@@ -3827,12 +3982,18 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               })}
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  const standPatch =
+                                    roomState &&
+                                    (selectedMini.pose === 'sitting' || selectedMini.pose === 'lying')
+                                      ? computeStandUpPlacement(roomState, selectedMini)
+                                      : { pose: 'standing' as const, restingOnId: null, restingSlot: null };
                                   onUpdateMini(selectedMini.id, {
+                                    ...standPatch,
                                     pose: 'standing',
                                     actionAnim: { kind: 'dance', seq: Date.now() },
-                                  })
-                                }
+                                  });
+                                }}
                                 className="px-2 py-0.5 text-[11px] rounded-md text-stone-300 hover:bg-stone-800 cursor-pointer"
                               >
                                 Dançar
@@ -4777,27 +4938,41 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           <div className="flex items-center gap-1 px-1 py-0.5 bg-[#121722] border border-stone-700/80 rounded-lg">
                             {(
                               [
-                                { pose: 'sitting' as const, label: 'Sentar' },
-                                { pose: 'crouching' as const, label: 'Agachar' },
-                                { pose: 'lying' as const, label: 'Deitar' },
+                                {
+                                  pose: 'sitting' as const,
+                                  label: 'Sentar',
+                                  available: Boolean(nearestSeatForSelected),
+                                  hint: 'Aproxime-se de uma cadeira, banco ou banqueta',
+                                },
+                                {
+                                  pose: 'crouching' as const,
+                                  label: 'Agachar',
+                                  available: true,
+                                  hint: 'Agachar ou levantar',
+                                },
+                                {
+                                  pose: 'lying' as const,
+                                  label: 'Deitar',
+                                  available: Boolean(nearestBedForSelected),
+                                  hint: 'Aproxime-se de uma cama',
+                                },
                               ]
                             ).map((p) => {
                               const active = selectedMini.pose === p.pose;
+                              const disabled = !active && !p.available;
                               return (
                                 <button
                                   key={p.pose}
                                   type="button"
-                                  onClick={() =>
-                                    onUpdateMini(selectedMini.id, {
-                                      pose: active ? 'standing' : p.pose,
-                                      restingOnId: null,
-                                      restingSlot: null,
-                                    })
-                                  }
-                                  className={`px-2 py-0.5 text-[11px] rounded-md transition-colors cursor-pointer ${
+                                  disabled={disabled}
+                                  title={active ? `Levantar (${p.label})` : p.hint}
+                                  onClick={() => handleToggleSelectedPose(p.pose)}
+                                  className={`px-2 py-0.5 text-[11px] rounded-md transition-colors ${
                                     active
-                                      ? 'bg-amber-500 text-stone-950 font-semibold'
-                                      : 'text-stone-300 hover:bg-stone-800'
+                                      ? 'bg-amber-500 text-stone-950 font-semibold cursor-pointer'
+                                      : disabled
+                                        ? 'text-stone-600 cursor-not-allowed opacity-55'
+                                        : 'text-stone-300 hover:bg-stone-800 cursor-pointer'
                                   }`}
                                 >
                                   {p.label}
@@ -4806,12 +4981,18 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             })}
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                const standPatch =
+                                  roomState &&
+                                  (selectedMini.pose === 'sitting' || selectedMini.pose === 'lying')
+                                    ? computeStandUpPlacement(roomState, selectedMini)
+                                    : { pose: 'standing' as const, restingOnId: null, restingSlot: null };
                                 onUpdateMini(selectedMini.id, {
+                                  ...standPatch,
                                   pose: 'standing',
                                   actionAnim: { kind: 'dance', seq: Date.now() },
-                                })
-                              }
+                                });
+                              }}
                               className="px-2 py-0.5 text-[11px] rounded-md text-stone-300 hover:bg-stone-800 cursor-pointer"
                             >
                               Dançar

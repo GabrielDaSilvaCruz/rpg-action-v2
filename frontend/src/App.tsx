@@ -1,5 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { findInteractTarget, shortName, type InteractTarget } from './utils/interactTargets';
+import {
+  computeBedApproachPlan,
+  computeBedPlacement,
+  computeSeatApproachPlan,
+  computeStandUpPlan,
+  findInteractTarget,
+  isTrainingDummy,
+  shortName,
+  type InteractTarget,
+  type SeatApproachWaypoint,
+} from './utils/interactTargets';
+import {
+  getGamepadLabels,
+  readGamepadSnapshot,
+  useGamepadStatus,
+} from './utils/gamepad';
+import {
+  activateGamepadFocus,
+  clearGamepadFocus,
+  hasBlockingGamepadUi,
+  moveGamepadFocus,
+  stepGamepadFocus,
+} from './utils/gamepadUiNav';
 import { InteractPrompt } from './components/InteractPrompt';
 import { DiceRollToast } from './components/DiceRollToast';
 import { onAuthStateChanged, User } from 'firebase/auth';
@@ -37,6 +59,7 @@ import {
 } from './types/vtt';
 import {
   getDefaultModularConfig,
+  hasEquippedModularGear,
   inferRaceFromUrl,
   isQuaterniusModularUrl,
 } from './engine/modularCharacter';
@@ -2799,11 +2822,15 @@ export default function App() {
       }
       const clicked = click.miniId ? minis[click.miniId] : undefined;
       if (clicked && !clicked.isPropOnly && clicked.id !== actor.id) {
-        const hostile =
-          Boolean(clicked.sheet?.isMonster) !== Boolean(actor.sheet?.isMonster) ||
-          (role === 'player' && clicked.ownerName === '__GM__');
-        if (hostile) {
-          gameOrderRef.current = { kind: 'attack', actorId: actor.id, targetId: clicked.id };
+        // Nunca ataca ao clicar em personagens/NPCs: se for NPC próximo, abre diálogo;
+        // para o Mestre, permite selecionar o personagem normalmente.
+        gameOrderRef.current = null;
+        const clickedIsNpc =
+          !isTrainingDummy(clicked) &&
+          Boolean(clicked.aiControlled || clicked.sheet?.isMonster || clicked.ownerName === '__GM__');
+        if (clickedIsNpc && Math.hypot(clicked.x - actor.x, clicked.z - actor.z) <= 3.5) {
+          setNpcTalk({ npcId: clicked.id, playerMiniId: actor.id });
+          sendWs({ type: 'npc:interact', payload: { npcId: clicked.id, playerMiniId: actor.id } });
           return;
         }
         if (role === 'gm') {
@@ -2827,7 +2854,7 @@ export default function App() {
         z: snap(click.z),
       };
     },
-    [role, findPlayerControlledMini, showError]
+    [role, findPlayerControlledMini, showError, sendWs]
   );
 
   useEffect(() => {
@@ -4553,6 +4580,10 @@ export default function App() {
   );
 
   const [pickupBanner, setPickupBanner] = useState<string | null>(null);
+  const lastJumpTriggerAtRef = useRef<number>(0);
+  const gamepadStatus = useGamepadStatus();
+  const gpLabels = useMemo(() => getGamepadLabels(gamepadStatus.brand), [gamepadStatus.brand]);
+  const [showGamepadHelp, setShowGamepadHelp] = useState(false);
   const showPickupBanner = useCallback((msg: string) => {
     setPickupBanner(msg);
     window.setTimeout(() => {
@@ -4625,6 +4656,77 @@ export default function App() {
     [sendWs, showPickupBanner]
   );
 
+  const pendingRestTimerRef = useRef<number | null>(null);
+  const cancelPendingRest = useCallback(() => {
+    if (pendingRestTimerRef.current !== null) {
+      window.clearTimeout(pendingRestTimerRef.current);
+      pendingRestTimerRef.current = null;
+    }
+  }, []);
+  useEffect(() => cancelPendingRest, [cancelPendingRest]);
+
+  const scheduleRestAfterSheath = useCallback(
+    (
+      actor: MiniatureData,
+      buildPlacement: (latestActor: MiniatureData) => Partial<MiniatureData> | null,
+      waypoints: SeatApproachWaypoint[] = []
+    ) => {
+      cancelPendingRest();
+
+      const runSheathAndRest = () => {
+        const latest = roomStateRef.current.miniatures?.[actor.id];
+        if (!latest || latest.pose === 'sitting' || latest.pose === 'lying') return;
+        const hasGear = hasEquippedModularGear(latest.remoteUrl || latest.assetId, latest.modularEquipment);
+        if (!hasGear) {
+          const patch = buildPlacement(latest);
+          if (patch) handleUpdateMini(latest.id, { ...patch, weaponsDrawn: false });
+          return;
+        }
+        // Animação de guardar/retirar espada e escudo antes de sentar ou deitar
+        handleUpdateMini(latest.id, {
+          weaponsDrawn: false,
+          actionAnim: { kind: 'sheath', seq: Date.now() },
+        });
+        const startX = latest.x;
+        const startZ = latest.z;
+        pendingRestTimerRef.current = window.setTimeout(() => {
+          pendingRestTimerRef.current = null;
+          const afterSheath = roomStateRef.current.miniatures?.[actor.id];
+          if (!afterSheath || afterSheath.pose === 'sitting' || afterSheath.pose === 'lying') return;
+          if (Math.hypot(afterSheath.x - startX, afterSheath.z - startZ) > 0.65) return;
+          const patch = buildPlacement(afterSheath);
+          if (patch) handleUpdateMini(afterSheath.id, { ...patch, weaponsDrawn: false });
+        }, 460);
+      };
+
+      if (waypoints.length === 0) {
+        runSheathAndRest();
+        return;
+      }
+
+      // Percorre os pontos de aproximação (ex.: contornar encosto da cadeira e alinhar de frente para a mesa)
+      let stepIdx = 0;
+      const runWaypoint = () => {
+        const wp = waypoints[stepIdx];
+        if (!wp) {
+          runSheathAndRest();
+          return;
+        }
+        const latest = roomStateRef.current.miniatures?.[actor.id];
+        if (!latest || latest.pose === 'sitting' || latest.pose === 'lying') return;
+        viewportMoveRef.current?.(latest.id, wp.x, wp.z, wp.rotationY, 2.35);
+        handleMoveMiniRef.current(latest.id, wp.x, wp.z, wp.rotationY);
+        stepIdx += 1;
+        pendingRestTimerRef.current = window.setTimeout(() => {
+          pendingRestTimerRef.current = null;
+          runWaypoint();
+        }, wp.durationMs);
+      };
+      runWaypoint();
+    },
+    [cancelPendingRest, handleUpdateMini]
+  );
+
   const runInteractTarget = useCallback(() => {
     const target = resolveInteractTarget(
       roomStateRef.current,
@@ -4634,35 +4736,24 @@ export default function App() {
     if (!target) return;
     if (target.kind === 'stand') {
       const actor = target.actor;
-      const patch: Partial<MiniatureData> = {
-        pose: 'standing',
-        restingOnId: null,
-        restingSlot: null,
-      };
-      // Ao levantar da cama ou cadeira, dá um passo suave para fora do móvel
-      if (actor.pose === 'lying' && actor.restingOnId) {
-        const bed = roomStateRef.current.miniatures[actor.restingOnId];
-        if (bed) {
-          const rot = bed.rotationY || 0;
-          const cols = roomStateRef.current.cols || 20;
-          const rows = roomStateRef.current.rows || 20;
-          const sideSign = actor.restingSlot === 1 ? 1 : -1;
-          const sx = Math.max(0.5, Math.min(cols - 1.5, bed.x + Math.cos(rot) * 1.15 * sideSign));
-          const sz = Math.max(0.5, Math.min(rows - 1.5, bed.z - Math.sin(rot) * 1.15 * sideSign));
-          patch.x = sx;
-          patch.z = sz;
-        }
-      } else if (actor.pose === 'sitting' && actor.restingOnId) {
-        const chair = roomStateRef.current.miniatures[actor.restingOnId];
-        if (chair) {
-          const rot = actor.rotationY || chair.rotationY || 0;
-          const cols = roomStateRef.current.cols || 20;
-          const rows = roomStateRef.current.rows || 20;
-          patch.x = Math.max(0.5, Math.min(cols - 1.5, chair.x - Math.sin(rot) * 0.65));
-          patch.z = Math.max(0.5, Math.min(rows - 1.5, chair.z - Math.cos(rot) * 0.65));
-        }
+      cancelPendingRest();
+      const standPlan = computeStandUpPlan(roomStateRef.current, actor);
+      // 1) Levanta no próprio lugar tocando Sit_Exit / LayToIdle inteiro (sem teleporte)
+      handleUpdateMini(actor.id, standPlan.standInPlacePatch);
+      // 2) Ao terminar de levantar, caminha suavemente para o espaço livre ao lado da cama/cadeira
+      if (standPlan.walkOutTarget) {
+        const exit = standPlan.walkOutTarget;
+        const startX = actor.x;
+        const startZ = actor.z;
+        pendingRestTimerRef.current = window.setTimeout(() => {
+          pendingRestTimerRef.current = null;
+          const latest = roomStateRef.current.miniatures?.[actor.id];
+          if (!latest || latest.pose === 'sitting' || latest.pose === 'lying') return;
+          if (Math.hypot(latest.x - startX, latest.z - startZ) > 0.35) return;
+          viewportMoveRef.current?.(latest.id, exit.x, exit.z, exit.rotationY, 2.05);
+          handleMoveMiniRef.current(latest.id, exit.x, exit.z, exit.rotationY);
+        }, standPlan.waitMs);
       }
-      handleUpdateMini(actor.id, patch);
       return;
     }
     if (target.kind === 'train') {
@@ -4766,15 +4857,13 @@ export default function App() {
       return;
     }
     if (target.kind === 'chair') {
-      const { actor, chair } = target;
-      handleUpdateMini(actor.id, {
-        x: chair.x,
-        z: chair.z,
-        rotationY: chair.rotationY || actor.rotationY || 0,
-        pose: 'sitting',
-        restingOnId: chair.id,
-        restingSlot: 0,
-      });
+      const { actor, chair, slot, capacity } = target;
+      const plan = computeSeatApproachPlan(roomStateRef.current, actor, chair, slot, capacity);
+      scheduleRestAfterSheath(
+        actor,
+        () => (roomStateRef.current.miniatures?.[chair.id] ? plan.placement : null),
+        plan.waypoints
+      );
       return;
     }
     if (target.kind === 'drink') {
@@ -4824,21 +4913,20 @@ export default function App() {
     }
     if (target.kind === 'bed') {
       const { actor, bed, slot, capacity } = target;
-      const sideOffset = capacity === 2 ? (slot === 0 ? -0.3 : 0.3) : 0;
-      const bedRotation = bed.rotationY || 0;
-      handleUpdateMini(actor.id, {
-        x: bed.x + Math.cos(bedRotation) * sideOffset,
-        z: bed.z - Math.sin(bedRotation) * sideOffset,
-        rotationY: bedRotation,
-        pose: 'lying',
-        restingOnId: bed.id,
-        restingSlot: slot,
-      });
+      const plan = computeBedApproachPlan(roomStateRef.current, actor, bed, slot, capacity);
+      scheduleRestAfterSheath(
+        actor,
+        () => {
+          const latestBed = roomStateRef.current.miniatures?.[bed.id];
+          return latestBed ? computeBedPlacement(latestBed, slot, capacity) : null;
+        },
+        plan.waypoints
+      );
       return;
     }
     setNpcTalk({ npcId: target.npc.id, playerMiniId: target.actor.id });
     sendWs({ type: 'npc:interact', payload: { npcId: target.npc.id, playerMiniId: target.actor.id } });
-  }, [handleUpdateMini, resolveInteractTarget, sendWs, showPickupBanner]);
+  }, [cancelPendingRest, handleUpdateMini, resolveInteractTarget, scheduleRestAfterSheath, sendWs, showPickupBanner]);
 
   const canInteractWithEnter =
     !inLobby && ((role === 'player' && toolMode === 'interact') || toolMode === 'game');
@@ -4924,6 +5012,35 @@ export default function App() {
         }
       }
 
+      if (
+        e.code === 'Space' &&
+        toolModeRef.current === 'game' &&
+        !npcTalk &&
+        !activePortalPrompt &&
+        !roomStateRef.current.combat?.active
+      ) {
+        const rs = roomStateRef.current;
+        const sid = viewSceneIdRef.current;
+        const curSel = selectedMiniIdRef.current;
+        const minis = Object.values(rs.miniatures || {});
+        const actor =
+          (curSel && rs.miniatures[curSel] && !rs.miniatures[curSel].isPropOnly ? rs.miniatures[curSel] : null) ||
+          minis.find((m) => !m.isPropOnly && (m.sceneId || 'scene-default') === sid && m.ownerName === userName) ||
+          minis.find((m) => !m.isPropOnly && (m.sceneId || 'scene-default') === sid && !m.sheet?.isMonster);
+        if (actor && actor.pose !== 'sitting' && actor.pose !== 'lying') {
+          const now = Date.now();
+          if (now - lastJumpTriggerAtRef.current >= 620) {
+            lastJumpTriggerAtRef.current = now;
+            e.preventDefault();
+            handleUpdateMini(actor.id, {
+              pose: 'standing',
+              actionAnim: { kind: 'jump', seq: now },
+            });
+          }
+          return;
+        }
+      }
+
       if (e.key !== 'Enter' || activePortalPrompt) return;
 
       // No modo Interagir / Game, Enter fica reservado para interações próximas.
@@ -4939,7 +5056,366 @@ export default function App() {
     };
     window.addEventListener('keydown', onTalkKeyDown, true);
     return () => window.removeEventListener('keydown', onTalkKeyDown, true);
-  }, [activePortalPrompt, canInteractWithEnter, npcTalk, runInteractTarget, handleSipHeldDrink, userName]);
+  }, [activePortalPrompt, canInteractWithEnter, npcTalk, runInteractTarget, handleSipHeldDrink, handleUpdateMini, userName]);
+
+  const handleRollDiceRef = useRef<
+    ((die: number, modifier?: number, count?: number, label?: string) => void) | null
+  >(null);
+
+  // Ref estável para o loop do controle nunca reiniciar `prevButtons` quando o personagem se move
+  const gpPollCtxRef = useRef({
+    inLobby,
+    activePortalPrompt,
+    npcTalk,
+    showGamepadHelp,
+    sheetMiniId,
+    role,
+    userName,
+    handleExecutePortalTeleport,
+    resolveInteractTarget,
+    runInteractTarget,
+    handleUpdateMini,
+    handleSipHeldDrink,
+    handleSetToolMode,
+    showPickupBanner,
+  });
+  gpPollCtxRef.current = {
+    inLobby,
+    activePortalPrompt,
+    npcTalk,
+    showGamepadHelp,
+    sheetMiniId,
+    role,
+    userName,
+    handleExecutePortalTeleport,
+    resolveInteractTarget,
+    runInteractTarget,
+    handleUpdateMini,
+    handleSipHeldDrink,
+    handleSetToolMode,
+    showPickupBanner,
+  };
+
+  // Controle de videogame completo (layout Fortnite + navegação universal de Lobby/Modais/Inventário/Ficha/Combate).
+  // Só roda enquanto houver um controle conectado; sem controle, teclado e mouse seguem 100% livres.
+  useEffect(() => {
+    if (!gamepadStatus.connected) {
+      clearGamepadFocus();
+      return;
+    }
+    let rafId = 0;
+    const prevButtons = new Array<boolean>(18).fill(false);
+    let prevRtPressed = false;
+    let prevLtPressed = false;
+    let lastStickNavAt = 0;
+    let lastAttackAt = 0;
+
+    const resolveActiveActor = (): MiniatureData | null => {
+      const { role: curRole, userName: curUser } = gpPollCtxRef.current;
+      const rs = roomStateRef.current;
+      const sid = viewSceneIdRef.current;
+      const curSel = selectedMiniIdRef.current;
+      const minis = Object.values(rs.miniatures || {});
+      if (curSel && rs.miniatures[curSel] && !rs.miniatures[curSel].isPropOnly) {
+        const m = rs.miniatures[curSel];
+        if ((m.sceneId || 'scene-default') === sid) return m;
+      }
+      return (
+        minis.find(
+          (m) =>
+            !m.isPropOnly &&
+            !m.aiControlled &&
+            (m.sceneId || 'scene-default') === sid &&
+            (curRole === 'gm' || m.ownerName === curUser)
+        ) ||
+        minis.find(
+          (m) => !m.isPropOnly && !m.sheet?.isMonster && (m.sceneId || 'scene-default') === sid
+        ) ||
+        null
+      );
+    };
+
+    const cycleControllableMini = (dir: 1 | -1) => {
+      const { role: curRole, userName: curUser, showPickupBanner: banner } = gpPollCtxRef.current;
+      const rs = roomStateRef.current;
+      const sid = viewSceneIdRef.current;
+      const list = Object.values(rs.miniatures || {}).filter(
+        (m) =>
+          !m.isPropOnly &&
+          (m.sceneId || 'scene-default') === sid &&
+          (curRole === 'gm' || (!m.aiControlled && m.ownerName === curUser))
+      );
+      if (list.length === 0) return;
+      const curIdx = list.findIndex((m) => m.id === selectedMiniIdRef.current);
+      const next = list[(curIdx + dir + list.length) % list.length];
+      if (!next) return;
+      setSelectedMiniId(next.id);
+      setSelectedMiniIds([next.id]);
+      if (toolModeRef.current !== 'game') {
+        setCameraCommand((prev) => ({ preset: 'iso', seq: (prev?.seq || 0) + 1 }));
+      }
+      banner(`Personagem: ${shortName(next.name)}`);
+    };
+
+    const toggleGameAndBoardMode = () => {
+      const { handleSetToolMode: setMode, showPickupBanner: banner } = gpPollCtxRef.current;
+      if (roomStateRef.current.combat?.active) return;
+      const nextIsGame = toolModeRef.current !== 'game';
+      setMode(nextIsGame ? 'game' : 'interact');
+      banner(nextIsGame ? '🎮 Modo Game ativado' : '🗺️ Modo Tabuleiro / Mapa');
+    };
+
+    const dispatchKey = (key: string, code?: string) => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key, code: code || key, bubbles: true }));
+    };
+
+    const pollButtons = () => {
+      const gp = readGamepadSnapshot();
+      if (gp.connected) {
+        const ctx = gpPollCtxRef.current;
+        const justPressed = (idx: number) => Boolean(gp.buttons[idx] && !prevButtons[idx]);
+        const rtPressed = gp.rt > 0.45 || Boolean(gp.buttons[7]);
+        const ltPressed = gp.lt > 0.45 || Boolean(gp.buttons[6]);
+        const rtJust = rtPressed && !prevRtPressed;
+        const ltJust = ltPressed && !prevLtPressed;
+        const now = performance.now();
+
+        const uiOpen = hasBlockingGamepadUi(ctx.inLobby);
+        const combatActive = !ctx.inLobby && Boolean(roomStateRef.current.combat?.active);
+
+        if (uiOpen) {
+          // === MODO MENU / MODAL / INVENTÁRIO / FICHA / DIÁLOGO / LOBBY ===
+          if (justPressed(12)) moveGamepadFocus('up', ctx.inLobby);
+          if (justPressed(13)) moveGamepadFocus('down', ctx.inLobby);
+          if (justPressed(14)) moveGamepadFocus('left', ctx.inLobby);
+          if (justPressed(15)) moveGamepadFocus('right', ctx.inLobby);
+
+          // Analógico esquerdo também navega os menus com repetição suave
+          if (now - lastStickNavAt >= 190 && (Math.abs(gp.lx) > 0.55 || Math.abs(gp.ly) > 0.55)) {
+            lastStickNavAt = now;
+            if (Math.abs(gp.lx) > Math.abs(gp.ly)) {
+              moveGamepadFocus(gp.lx > 0 ? 'right' : 'left', ctx.inLobby);
+            } else {
+              moveGamepadFocus(gp.ly > 0 ? 'down' : 'up', ctx.inLobby);
+            }
+          }
+
+          if (justPressed(4)) stepGamepadFocus(-1, ctx.inLobby);
+          if (justPressed(5)) stepGamepadFocus(1, ctx.inLobby);
+          if (justPressed(0)) activateGamepadFocus(ctx.inLobby);
+
+          if (justPressed(1) || justPressed(9)) {
+            clearGamepadFocus();
+            if (ctx.showGamepadHelp) setShowGamepadHelp(false);
+            else if (ctx.npcTalk) setNpcTalk(null);
+            else if (ctx.sheetMiniId) setSheetMiniId(null);
+            else dispatchKey('Escape');
+          }
+          if (justPressed(12) === false && justPressed(8) && !ctx.inLobby) {
+            clearGamepadFocus();
+            dispatchKey('Escape');
+          }
+        } else if (combatActive) {
+          // === MODO COMBATE POR TURNOS (controles diretos estilo Expedition 33 / Fortnite) ===
+          clearGamepadFocus();
+          if (justPressed(0)) dispatchKey(' ', 'Space'); // Rolar ataque / dano / morte (QTE)
+          if (justPressed(3)) dispatchKey('y'); // Habilidade 1
+          if (justPressed(2)) dispatchKey('x'); // Habilidade 2
+          if (rtJust) dispatchKey('1'); // Ataque principal
+          if (ltJust) dispatchKey('3'); // Habilidade 3
+          if (justPressed(1)) dispatchKey('b'); // Cancelar ataque
+          if (justPressed(4) || justPressed(14)) dispatchKey('ArrowLeft'); // Alvo anterior
+          if (justPressed(5) || justPressed(15)) dispatchKey('ArrowRight'); // Próximo alvo
+          if (justPressed(9) || justPressed(13)) dispatchKey('p'); // Passar turno
+          if (justPressed(11)) dispatchKey('c'); // Alternar câmera cinematográfica
+          if (justPressed(12)) dispatchKey('i'); // Inventário
+        } else {
+          // === EXPLORAÇÃO 3D — CONTROLE PADRÃO COMUM E FÁCIL ===
+          clearGamepadFocus();
+          const isGame = toolModeRef.current === 'game';
+
+          // A / ✕: PULAR no Modo Game | Centralizar câmera no Tabuleiro
+          if (justPressed(0)) {
+            if (isGame) {
+              const actor = resolveActiveActor();
+              if (actor && actor.pose !== 'sitting' && actor.pose !== 'lying') {
+                const nowMs = Date.now();
+                if (nowMs - lastJumpTriggerAtRef.current >= 620) {
+                  lastJumpTriggerAtRef.current = nowMs;
+                  ctx.handleUpdateMini(actor.id, {
+                    pose: 'standing',
+                    actionAnim: { kind: 'jump', seq: nowMs },
+                  });
+                }
+              }
+            } else {
+              setCameraCommand((prev) => ({ preset: 'iso', seq: (prev?.seq || 0) + 1 }));
+            }
+          }
+
+          // X / □: INTERAGIR — Portal, Sentar, Deitar, Levantar, Falar, Pegar, Treinar, Beber
+          if (justPressed(2)) {
+            if (ctx.activePortalPrompt) {
+              ctx.handleExecutePortalTeleport(ctx.activePortalPrompt.portal, ctx.activePortalPrompt.miniId);
+            } else {
+              const target = ctx.resolveInteractTarget(
+                roomStateRef.current,
+                viewSceneIdRef.current,
+                selectedMiniIdRef.current
+              );
+              if (target) {
+                ctx.runInteractTarget();
+              } else {
+                const actor = resolveActiveActor();
+                if (actor?.heldDrink) {
+                  ctx.handleSipHeldDrink(actor);
+                }
+              }
+            }
+          }
+
+          // B / ○: Levantar (se sentado/deitado) ou Agachar (padrão universal de jogos!)
+          if (justPressed(1)) {
+            const actor = resolveActiveActor();
+            if (actor && (actor.pose === 'sitting' || actor.pose === 'lying')) {
+              ctx.runInteractTarget();
+            } else if (actor && isGame) {
+              ctx.handleUpdateMini(actor.id, {
+                pose: actor.pose === 'crouching' ? 'standing' : 'crouching',
+                restingOnId: null,
+                restingSlot: null,
+              });
+            }
+          }
+
+          // Y / △: Sacar / Guardar espada e escudo
+          if (justPressed(3)) {
+            const actor = resolveActiveActor();
+            if (actor && isQuaterniusModularUrl(actor.remoteUrl || actor.assetId)) {
+              const nextDrawn = !actor.weaponsDrawn;
+              ctx.handleUpdateMini(actor.id, {
+                weaponsDrawn: nextDrawn,
+                actionAnim: { kind: 'sheath', seq: Date.now() },
+              });
+              ctx.showPickupBanner(nextDrawn ? '⚔️ Armas sacadas!' : '🎒 Armas guardadas!');
+            }
+          }
+
+          // R3 (clicar analógico direito): Alterna câmera Ombro ↔ 1ª Pessoa no Game | Centraliza no Tabuleiro
+          if (justPressed(11)) {
+            if (isGame) {
+              setFollowCameraMode((prev) => {
+                const next: FollowCameraMode = prev === 'first-person' ? 'shoulder' : 'first-person';
+                savePlayerCameraCookie(next);
+                ctx.showPickupBanner(next === 'first-person' ? '👁️ Câmera 1ª Pessoa' : '🎥 Câmera no Ombro');
+                return next;
+              });
+            } else {
+              setCameraCommand((prev) => ({ preset: 'iso', seq: (prev?.seq || 0) + 1 }));
+            }
+          }
+
+          // RT / R2 no Modo Game: Atacar inimigo ou boneco de treino próximo
+          if (isGame && rtJust && now - lastAttackAt >= 650) {
+            const actor = resolveActiveActor();
+            if (actor && actor.pose !== 'sitting' && actor.pose !== 'lying') {
+              const sid = viewSceneIdRef.current;
+              const minis = Object.values(roomStateRef.current.miniatures || {});
+              const nearTarget = minis
+                .filter(
+                  (m) =>
+                    m.id !== actor.id &&
+                    (m.sceneId || 'scene-default') === sid &&
+                    (isTrainingDummy(m) || (!m.isPropOnly && Boolean(m.sheet?.isMonster)))
+                )
+                .sort(
+                  (a, b) =>
+                    Math.hypot(a.x - actor.x, a.z - actor.z) - Math.hypot(b.x - actor.x, b.z - actor.z)
+                )[0];
+              if (nearTarget && Math.hypot(nearTarget.x - actor.x, nearTarget.z - actor.z) <= 2.4) {
+                lastAttackAt = now;
+                if (isTrainingDummy(nearTarget)) {
+                  sendWs({
+                    type: 'combat:start_training',
+                    payload: { sceneId: sid, dummyId: nearTarget.id },
+                  });
+                } else {
+                  handleTriggerAttackRef.current(actor.id, {
+                    targetId: nearTarget.id,
+                    x: nearTarget.x,
+                    z: nearTarget.z,
+                  });
+                }
+              }
+            }
+          }
+
+          // LB / RB: no Game LB bebe poção/troca personagem e RB alterna câmera; no Tabuleiro LB+LS move câmera e RB troca personagem
+          if (justPressed(4)) {
+            const actor = resolveActiveActor();
+            if (isGame && actor?.heldDrink) {
+              ctx.handleSipHeldDrink(actor);
+            } else if (isGame || Math.hypot(gp.lx, gp.ly) <= 0.25) {
+              cycleControllableMini(-1);
+            }
+          }
+          if (justPressed(5)) {
+            if (isGame) {
+              setFollowCameraMode((prev) => {
+                const next: FollowCameraMode = prev === 'first-person' ? 'shoulder' : 'first-person';
+                savePlayerCameraCookie(next);
+                ctx.showPickupBanner(next === 'first-person' ? '👁️ Câmera 1ª Pessoa' : '🎥 Câmera no Ombro');
+                return next;
+              });
+            } else {
+              cycleControllableMini(1);
+            }
+          }
+
+          // Select / View / Share / Touchpad: Alterna Modo Game ↔ Tabuleiro / Mapa
+          if (justPressed(8) || justPressed(17)) {
+            toggleGameAndBoardMode();
+          }
+
+          // Start / Menu / Options: Abre/Fecha Ficha do Personagem
+          if (justPressed(9)) {
+            const actor = resolveActiveActor();
+            if (actor) {
+              setSheetMiniId((curr) => (curr === actor.id ? null : actor.id));
+            }
+          }
+
+          // Setas (D-Pad):
+          // ↑ Inventário | ↓ Trocar Modo Game ↔ Tabuleiro | ← Rolar d20 | → Mostrar/Ocultar Painel HUD
+          if (justPressed(12)) {
+            dispatchKey('i');
+          }
+          if (justPressed(13)) {
+            toggleGameAndBoardMode();
+          }
+          if (justPressed(14)) {
+            handleRollDiceRef.current?.(20, 0, 1, 'd20 Rápido');
+          }
+          if (justPressed(15)) {
+            dispatchKey('h');
+          }
+        }
+
+        for (let i = 0; i < prevButtons.length; i += 1) {
+          prevButtons[i] = Boolean(gp.buttons[i]);
+        }
+        prevRtPressed = rtPressed;
+        prevLtPressed = ltPressed;
+      }
+      rafId = window.requestAnimationFrame(pollButtons);
+    };
+
+    rafId = window.requestAnimationFrame(pollButtons);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      clearGamepadFocus();
+    };
+  }, [gamepadStatus.connected, sendWs]);
 
   const handleClearCharacters = useCallback(() => {
     const curr = roomStateRef.current;
@@ -5206,6 +5682,7 @@ export default function App() {
     },
     [sendWs]
   );
+  handleRollDiceRef.current = handleRollDice;
 
   const handleLocalRulerChange = useCallback(
     (coords: RulerLineCoords | null, isDragging: boolean) => {
@@ -5436,6 +5913,7 @@ export default function App() {
         onGameClick={handleGameClick}
         onGameManualMove={() => {
           gameOrderRef.current = null;
+          cancelPendingRest();
         }}
         cameraCommand={cameraCommand}
         onSelectMini={(id) => {
@@ -5534,12 +6012,15 @@ export default function App() {
                         ? 'Deitar'
                         : 'Levantar'
           }
+          primaryKey={gamepadStatus.inputMode === 'gamepad' ? gpLabels.actionX : 'Enter'}
           onActivate={runInteractTarget}
           secondaryKey={
             interactTarget.kind === 'stand' &&
             interactTarget.actor.pose === 'sitting' &&
             interactTarget.actor.heldDrink
-              ? 'G'
+              ? gamepadStatus.inputMode === 'gamepad'
+                ? gpLabels.lb
+                : 'G'
               : undefined
           }
           secondaryAction={
@@ -5557,6 +6038,70 @@ export default function App() {
               : undefined
           }
         />
+      )}
+
+      {/* Indicador discreto quando há um controle de videogame conectado */}
+      {!inLobby && gamepadStatus.connected && (
+        <div className="fixed left-4 bottom-16 z-[52] flex flex-col items-start gap-2">
+          {showGamepadHelp && (
+            <div className="w-80 rounded-xl border border-[#c4a363]/55 bg-[#10141c]/95 p-3 text-[11px] text-[#e8ddc2] shadow-2xl backdrop-blur-md">
+              <div className="mb-2 flex items-center justify-between border-b border-stone-700/70 pb-1.5">
+                <span className="font-semibold text-[#f0d58c]">
+                  🎮 Controle ({toolMode === 'game' ? 'Modo Game' : 'Tabuleiro / Mapa'})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowGamepadHelp(false)}
+                  className="text-stone-400 hover:text-stone-200 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+              {toolMode === 'game' ? (
+                <ul className="space-y-1 text-stone-300">
+                  <li><strong className="text-[#f0d58c]">Analógico Esq. / L3:</strong> Andar / Correr (Fortnite)</li>
+                  <li><strong className="text-[#f0d58c]">Analógico Dir.:</strong> Girar e olhar câmera</li>
+                  <li><strong className="text-[#f0d58c]">{gpLabels.confirm}:</strong> Pular (ou Confirmar em menus)</li>
+                  <li><strong className="text-[#f0d58c]">{gpLabels.actionX}:</strong> Interagir / Sentar / Deitar / Falar / Pegar</li>
+                  <li><strong className="text-[#f0d58c]">{gpLabels.cancel}:</strong> Agachar / Levantar / Fechar</li>
+                  <li><strong className="text-[#f0d58c]">{gpLabels.actionY}:</strong> Sacar / Guardar espada e escudo</li>
+                  <li><strong className="text-[#f0d58c]">{gpLabels.rt}:</strong> Atacar alvo próximo</li>
+                  <li><strong className="text-[#f0d58c]">{gpLabels.rb} / R3:</strong> Câmera Ombro ↔ 1ª Pessoa</li>
+                  <li><strong className="text-[#f0d58c]">{gpLabels.back} / Seta ↓:</strong> Modo Game ↔ Tabuleiro</li>
+                  <li><strong className="text-[#f0d58c]">{gpLabels.start} / Seta ↑:</strong> Ficha / Inventário</li>
+                  <li><strong className="text-[#f0d58c]">Seta ← / Seta →:</strong> Rolar d20 / Painel HUD</li>
+                </ul>
+              ) : (
+                <ul className="space-y-1 text-stone-300">
+                  <li><strong className="text-[#f0d58c]">Analógico Esq.:</strong> Mover personagem no tabuleiro</li>
+                  <li><strong className="text-[#f0d58c]">{gpLabels.lb} + Analógico Esq.:</strong> Arrastar câmera pelo mapa</li>
+                  <li><strong className="text-[#f0d58c]">Analógico Dir.:</strong> Girar / inclinar câmera</li>
+                  <li><strong className="text-[#f0d58c]">{gpLabels.lt} / {gpLabels.rt}:</strong> Zoom − / Zoom +</li>
+                  <li><strong className="text-[#f0d58c]">{gpLabels.back} / Seta ↓:</strong> Entrar no Modo Game</li>
+                  <li><strong className="text-[#f0d58c]">{gpLabels.actionX}:</strong> Interagir com alvo próximo</li>
+                  <li><strong className="text-[#f0d58c]">{gpLabels.lb} / {gpLabels.rb}:</strong> Trocar personagem</li>
+                  <li><strong className="text-[#f0d58c]">{gpLabels.start} / Seta ↑:</strong> Ficha / Inventário</li>
+                  <li><strong className="text-[#f0d58c]">Seta ← / Seta →:</strong> Rolar d20 / Painel HUD</li>
+                </ul>
+              )}
+              <div className="mt-2 border-t border-stone-700/70 pt-1.5 text-[10px] text-stone-400">
+                Em menus/inventário/ficha: <strong className="text-stone-200">Analógico/Setas</strong> navegam ·{' '}
+                <strong className="text-stone-200">{gpLabels.confirm}</strong> clica ·{' '}
+                <strong className="text-stone-200">{gpLabels.cancel}</strong> fecha.
+              </div>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowGamepadHelp((v) => !v)}
+            title={gamepadStatus.name}
+            className="flex items-center gap-1.5 rounded-full border border-[#c4a363]/55 bg-[#121620]/90 px-3 py-1 text-[11px] font-medium text-[#f0d58c] shadow-lg backdrop-blur-sm hover:border-[#f0d58c] cursor-pointer"
+          >
+            <span>🎮</span>
+            <span>{gamepadStatus.inputMode === 'gamepad' ? 'Controle ativo' : 'Controle pronto'}</span>
+            <span className="text-[10px] text-stone-400">· botões</span>
+          </button>
+        </div>
       )}
 
       {/* Indicador discreto quando o personagem está levando um copo na mão */}
@@ -5585,7 +6130,7 @@ export default function App() {
                 onClick={() => handleSipHeldDrink(actor)}
                 className="rafael-btn-primary px-2.5 py-1 text-[10px] font-semibold cursor-pointer"
               >
-                [G] Beber
+                [{gamepadStatus.inputMode === 'gamepad' ? gpLabels.lb : 'G'}] Beber
               </button>
               <button
                 type="button"

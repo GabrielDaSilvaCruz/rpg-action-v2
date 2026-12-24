@@ -334,6 +334,21 @@ export function isQuaterniusModularUrl(url?: string | null): boolean {
   return url.includes('/models/quaternius/characters/');
 }
 
+export function hasEquippedModularGear(
+  url?: string | null,
+  modularEquipment?: ModularEquipmentConfig | null
+): boolean {
+  if (!isQuaterniusModularUrl(url)) return false;
+  const cfg = {
+    ...getDefaultModularConfig(inferRaceFromUrl(url || undefined)),
+    ...(modularEquipment || {}),
+  };
+  return Boolean(
+    (cfg.rightHandWeapon && cfg.rightHandWeapon !== 'none') ||
+      (cfg.leftHandWeapon && cfg.leftHandWeapon !== 'none')
+  );
+}
+
 export function inferRaceFromUrl(url?: string | null): QuaterniusRaceId {
   if (url) {
     for (const r of QUATERNIUS_RACES) {
@@ -381,7 +396,7 @@ const modularTextureCache = new Map<string, Promise<THREE.Texture>>();
 let cachedClothBumpTex: THREE.CanvasTexture | null = null;
 let cachedMetalBumpTex: THREE.CanvasTexture | null = null;
 
-/** Micro-relevo procedural de linho/couro pintado à mão (estilo RuneScape: Dragonwilds) */
+/** Micro-relevo procedural suave e isotrópico de linho/couro (sem listras direcionais) */
 function getDragonwildsClothBump(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   if (cachedClothBumpTex) return cachedClothBumpTex;
@@ -391,17 +406,18 @@ function getDragonwildsClothBump(): THREE.CanvasTexture | null {
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
-  ctx.fillStyle = '#808080';
-  ctx.fillRect(0, 0, size, size);
-  const img = ctx.getImageData(0, 0, size, size);
+  const img = ctx.createImageData(size, size);
   const d = img.data;
+  const twoPi = Math.PI * 2;
   for (let y = 0; y < size; y++) {
+    const ty = (y / size) * twoPi;
     for (let x = 0; x < size; x++) {
-      // Trama sutil de tecido + pincelada orgânica
-      const weave = Math.sin(x * 1.15) * 7 + Math.cos(y * 1.15) * 7;
-      const brush = Math.sin(x * 0.18 + Math.sin(y * 0.14) * 2.2) * 11;
-      const grain = (Math.sin(x * 12.9898 + y * 78.233) * 43758.5453) % 1;
-      const v = Math.max(0, Math.min(255, Math.round(128 + weave + brush + (grain - 0.5) * 18)));
+      const tx = (x / size) * twoPi;
+      // Trama cruzada fina e contínua (tileable) + grão isotrópico sutil, sem faixas/ondas direcionais
+      const fineWeave = Math.sin(tx * 48) * Math.sin(ty * 48) * 5;
+      const hash = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+      const grain = (hash - Math.floor(hash) - 0.5) * 16;
+      const v = Math.max(0, Math.min(255, Math.round(128 + fineWeave + grain)));
       const idx = (y * size + x) * 4;
       d[idx] = v;
       d[idx + 1] = v;
@@ -419,7 +435,7 @@ function getDragonwildsClothBump(): THREE.CanvasTexture | null {
   return tex;
 }
 
-/** Micro-relevo de aço escovado para armaduras metálicas */
+/** Micro-relevo sutil de aço forjado para armaduras metálicas (isotrópico, sem listras) */
 function getDragonwildsMetalBump(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   if (cachedMetalBumpTex) return cachedMetalBumpTex;
@@ -431,11 +447,17 @@ function getDragonwildsMetalBump(): THREE.CanvasTexture | null {
   if (!ctx) return null;
   const img = ctx.createImageData(size, size);
   const d = img.data;
+  const twoPi = Math.PI * 2;
   for (let y = 0; y < size; y++) {
-    const streak = Math.sin(y * 0.9) * 12 + Math.cos(y * 2.3) * 7;
+    const ty = (y / size) * twoPi;
     for (let x = 0; x < size; x++) {
-      const fine = Math.sin(x * 0.22 + y * 0.08) * 8;
-      const v = Math.max(0, Math.min(255, Math.round(128 + streak + fine)));
+      const tx = (x / size) * twoPi;
+      const hammered =
+        Math.sin(tx * 6 + ty * 4) * Math.cos(ty * 6 - tx * 3) * 7 +
+        Math.sin(tx * 13 - ty * 11) * 4;
+      const hash = Math.sin(x * 39.346 + y * 11.135) * 43758.5453;
+      const grain = (hash - Math.floor(hash) - 0.5) * 10;
+      const v = Math.max(0, Math.min(255, Math.round(128 + hammered + grain)));
       const idx = (y * size + x) * 4;
       d[idx] = v;
       d[idx + 1] = v;
@@ -454,8 +476,8 @@ function getDragonwildsMetalBump(): THREE.CanvasTexture | null {
 }
 
 /**
- * Realça contraste, saturação quente e micro-grão pintado à mão nas texturas de roupa/pele
- * (dá nitidez e profundidade estilo RuneScape: Dragonwilds sem pesar no FPS).
+ * Realça contraste e saturação quente nas texturas de roupa/pele
+ * (dá nitidez e profundidade estilo RuneScape: Dragonwilds sem criar listras).
  */
 function enhanceDragonwildsTexture(srcTex: THREE.Texture): THREE.Texture {
   if (typeof document === 'undefined') return srcTex;
@@ -472,13 +494,6 @@ function enhanceDragonwildsTexture(srcTex: THREE.Texture): THREE.Texture {
     ctx.filter = 'contrast(1.13) saturate(1.16) brightness(1.03)';
     ctx.drawImage(image, 0, 0, w, h);
     ctx.filter = 'none';
-    // Micro-textura sutil de pincelada/linho para tirar aparência lisa de plástico
-    ctx.globalAlpha = 0.065;
-    for (let y = 0; y < h; y += 3) {
-      ctx.fillStyle = y % 6 === 0 ? '#fff6e0' : '#1c150e';
-      ctx.fillRect(0, y, w, 1);
-    }
-    ctx.globalAlpha = 1;
     const out = new THREE.CanvasTexture(canvas);
     out.colorSpace = THREE.SRGBColorSpace;
     out.flipY = false;
@@ -636,6 +651,9 @@ function buildRetargetedClips(
     { src: 'Consume', outName: 'Consume_Potion' },
     { src: 'Consume', outName: 'Consume_Seated' },
     { src: 'Roll', outName: 'Roll_Action' },
+    { src: 'Jump_Start', outName: 'Jump_Start' },
+    { src: 'Jump_Loop', outName: 'Jump_Loop' },
+    { src: 'Jump_Land', outName: 'Jump_Land' },
     { src: 'Dance_Loop', outName: 'Dance_Emote' },
     { src: 'Hit_Chest', outName: 'Hit_React' },
     { src: 'Death01', outName: 'Death' },
@@ -763,7 +781,7 @@ function applyMaterialVariant(
         if ('metalnessMap' in c) c.metalnessMap = null;
         if (metalBump) {
           c.bumpMap = metalBump;
-          c.bumpScale = 0.014;
+          c.bumpScale = 0.008;
         }
         applyDragonwildsRimShader(c, 0.34);
       } else {
@@ -772,7 +790,7 @@ function applyMaterialVariant(
         c.roughness = 0.80;
         if (clothBump) {
           c.bumpMap = clothBump;
-          c.bumpScale = 0.017;
+          c.bumpScale = 0.008;
         }
         applyDragonwildsRimShader(c, 0.28);
       }
@@ -786,6 +804,9 @@ function applyMaterialVariant(
 export interface WeaponHolsterControl {
   setDrawn: (drawn: boolean) => void;
   isDrawn: () => boolean;
+  setStowed?: (stowed: boolean) => void;
+  isStowed?: () => boolean;
+  hasWeapons?: () => boolean;
   setHeldDrink?: (url: string | null) => void;
 }
 
@@ -1157,6 +1178,7 @@ export async function assembleQuaterniusCharacter(
     }
   };
 
+  let currentStowed = false;
   const weaponHolster: WeaponHolsterControl = {
     isDrawn: () => currentDrawn,
     setDrawn: (drawn: boolean) => {
@@ -1166,6 +1188,15 @@ export async function assembleQuaterniusCharacter(
         applySlotState(slot, drawn);
       }
     },
+    isStowed: () => currentStowed,
+    setStowed: (stowed: boolean) => {
+      if (stowed === currentStowed) return;
+      currentStowed = stowed;
+      for (const slot of weaponSlots) {
+        slot.pivot.visible = !stowed;
+      }
+    },
+    hasWeapons: () => weaponSlots.length > 0,
     setHeldDrink: (url: string | null) => {
       const nextUrl = url || null;
       if (nextUrl === currentDrinkUrl) return;

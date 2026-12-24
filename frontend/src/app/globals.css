@@ -148,6 +148,15 @@
   box-shadow: inset 0 0 16px rgba(5, 5, 5, 0.55), 0 0 0 1px rgba(209, 173, 105, 0.35);
 }
 
+/* Destaque dourado nítido ao navegar menus/inventário/ficha/combate com controle */
+[data-gp-focus='true'] {
+  outline: 2px solid #f5cf72 !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 4px rgba(245, 207, 114, 0.25), 0 0 16px rgba(245, 207, 114, 0.4) !important;
+  position: relative;
+  z-index: 2;
+}
+
 /* Harmonização global dos painéis/HUD/modais existentes para o tema Rafael (obsidiana quente + ouro antigo) */
 .bg-\[\#0d1015\],
 .bg-\[\#0d1015\]\/90,

@@ -674,9 +674,14 @@ export interface MiniAnimationControl {
   hasHitClip: boolean;
   hasDeathClip: boolean;
   hasLyingClip?: boolean;
+  hasJumpClip?: boolean;
   isStandingUp?: () => boolean;
   isSittingDown?: () => boolean;
+  getSitEnterProgress?: () => number;
+  getSitExitProgress?: () => number;
   isDancing?: () => boolean;
+  isSheathing?: () => boolean;
+  getSheathPhase?: () => number;
   isWalking: boolean;
   isTalking: boolean;
   setWalking: (walking: boolean) => void;
@@ -700,10 +705,14 @@ export interface MiniAnimationControl {
   setLying?: (lying: boolean) => void;
   /** Postura agachada (furtiva, parado ou andando). */
   setCrouching?: (crouching: boolean) => void;
+  /** Estado no ar durante pulo (toca Jump_Start -> Jump_Loop e ao cair toca Jump_Land). */
+  setAirborne?: (airborne: boolean) => void;
   /** Toca animacao de pegar item no chao/mesa uma vez. */
   playPickup?: () => boolean;
   /** Toca animacao de beber pocao / consumir item uma vez. */
   playConsume?: () => boolean;
+  /** Toca animacao procedural de guardar/retirar espada e escudo sobre os ombros. */
+  playSheath?: () => boolean;
   /** Toca emote ou acao pontual (rolar, dancar, interagir). */
   playEmote?: (kind: 'roll' | 'dance' | 'interact') => boolean;
   /** Jeito de andar: 0 = masculino (quadril travado), 1 = feminino (mais rebolado). */
@@ -786,6 +795,9 @@ export function normalizeAndDimensionModel(
     const consumeClip = pick(/^consume_potion$/i, /consume|drink|beber/i);
     const interactClip = pick(/^interact_action$/i, /^interact$/i);
     const rollClip = pick(/^roll_action$/i, /^roll$/i);
+    const jumpStartClip = pick(/^jump_start$/i, /jump.?start/i);
+    const jumpLoopClip = pick(/^jump_loop$/i, /jump.?loop/i);
+    const jumpLandClip = pick(/^jump_land$/i, /jump.?land/i);
     const danceClip = pick(/^dance_emote$/i, /dance/i);
     const blockClip = pick(/^block_guard$/i, /sword.?block/i);
     const attackClips = pickAll(/attack|slash|strike|punch|kick|swing|combo|stab|shoot|cast|atac|golpe|soco|chute/i);
@@ -843,6 +855,9 @@ export function normalizeAndDimensionModel(
       const consumeAction = actionOf(consumeClip);
       const interactAction = actionOf(interactClip);
       const rollAction = actionOf(rollClip);
+      const jumpStartAction = actionOf(jumpStartClip);
+      const jumpLoopAction = actionOf(jumpLoopClip);
+      const jumpLandAction = actionOf(jumpLandClip);
       const danceAction = actionOf(danceClip);
       const attackActions = attackClips.map((c) => mixer.clipAction(c));
 
@@ -857,6 +872,8 @@ export function normalizeAndDimensionModel(
         consumeAction,
         interactAction,
         rollAction,
+        jumpStartAction,
+        jumpLandAction,
         ...attackActions,
       ]) {
         if (!a) continue;
@@ -892,6 +909,7 @@ export function normalizeAndDimensionModel(
         let sittingState = false;
         let lyingState = false;
         let crouchingState = false;
+        let airborneState = false;
         let deadState = false;
         let oneShot: THREE.AnimationAction | null = null;
         let currentAction: THREE.AnimationAction | null = idleAction;
@@ -905,14 +923,9 @@ export function normalizeAndDimensionModel(
         let headBone: THREE.Bone | null = null;
         let neckBone: THREE.Bone | null = null;
         let spineBone: THREE.Bone | null = null;
-        let pelvisBone: THREE.Bone | null = null;
-        let thighL: THREE.Bone | null = null;
-        let thighR: THREE.Bone | null = null;
-        let calfL: THREE.Bone | null = null;
-        let calfR: THREE.Bone | null = null;
         let upperArmL: THREE.Bone | null = null;
-        let upperArmR: THREE.Bone | null = null;
         let lowerArmL: THREE.Bone | null = null;
+        let upperArmR: THREE.Bone | null = null;
         let lowerArmR: THREE.Bone | null = null;
         if (rawObject.userData?.__isQuaterniusModular) {
           inner.traverse((obj) => {
@@ -922,43 +935,20 @@ export function normalizeAndDimensionModel(
             if (!headBone && n === 'head') headBone = bone;
             if (!neckBone && n === 'neck_01') neckBone = bone;
             if (!spineBone && n === 'spine_02') spineBone = bone;
-            if (!pelvisBone && n === 'pelvis') pelvisBone = bone;
-            if (!thighL && n === 'thigh_l') thighL = bone;
-            if (!thighR && n === 'thigh_r') thighR = bone;
-            if (!calfL && n === 'calf_l') calfL = bone;
-            if (!calfR && n === 'calf_r') calfR = bone;
             if (!upperArmL && n === 'upperarm_l') upperArmL = bone;
-            if (!upperArmR && n === 'upperarm_r') upperArmR = bone;
             if (!lowerArmL && n === 'lowerarm_l') lowerArmL = bone;
+            if (!upperArmR && n === 'upperarm_r') upperArmR = bone;
             if (!lowerArmR && n === 'lowerarm_r') lowerArmR = bone;
           });
         }
         const procQ = new THREE.Quaternion();
+        const procQ2 = new THREE.Quaternion();
         const procEuler = new THREE.Euler(0, 0, 0, 'YXZ');
-        // LayToIdle termina de barriga para cima. Nesse clipe, Y acompanha o
-        // eixo longitudinal do corpo; girar a pelve por Y o põe de lado. Z é
-        // o eixo de dobra dos joelhos e cotovelos deste rig Quaternius.
-        const sleepRollAxis = new THREE.Vector3(0, 1, 0);
-        const sleepFlexAxis = new THREE.Vector3(0, 0, 1);
-        let sleepPoseBase: Map<THREE.Bone, THREE.Quaternion> | null = null;
-        const sleepBones = [
-          pelvisBone,
-          spineBone,
-          headBone,
-          thighL,
-          thighR,
-          calfL,
-          calfR,
-          upperArmL,
-          upperArmR,
-          lowerArmL,
-          lowerArmR,
-        ].filter((bone): bone is THREE.Bone => Boolean(bone));
-        const restoreSleepPose = () => {
-          if (!sleepPoseBase) return;
-          sleepPoseBase.forEach((rotation, bone) => bone.quaternion.copy(rotation));
-          sleepPoseBase = null;
-        };
+        const axisX = new THREE.Vector3(1, 0, 0);
+        const axisZ = new THREE.Vector3(0, 0, 1);
+        let sheathActive = false;
+        let sheathProgress = 0;
+        const SHEATH_DURATION = 0.56;
 
         let walkScale = 1;
         let runScale = 1;
@@ -978,13 +968,20 @@ export function normalizeAndDimensionModel(
                     ? 1.05
                     : a === sitEnterAction || a === sitExitAction
                       ? 1.2
-                      : a === danceAction
-                        ? 0.78
-                        : 1;
+                      : a === jumpStartAction
+                        ? 1.35
+                        : a === jumpLandAction
+                          ? 1.95
+                          : a === danceAction
+                            ? 0.78
+                            : 1;
         const resolveAction = (): THREE.AnimationAction | null => {
           if (deadState && deathAction) return deathAction;
           if (lyingState && lieDownAction) return lieDownAction;
           if (oneShot) return oneShot;
+          if (airborneState && (jumpLoopAction || jumpStartAction)) {
+            return jumpLoopAction || jumpStartAction;
+          }
           if (sittingState && sitAction) {
             if (talkingState && sitTalkAction) return sitTalkAction;
             return sitAction;
@@ -1051,9 +1048,27 @@ export function normalizeAndDimensionModel(
           hasHitClip: Boolean(hitAction),
           hasDeathClip: Boolean(deathAction),
           hasLyingClip: Boolean(lieDownAction && standUpAction),
+          hasJumpClip: Boolean(jumpStartAction || jumpLoopAction),
           isStandingUp: () => oneShot === standUpAction || oneShot === sitExitAction,
           isSittingDown: () => oneShot === sitEnterAction,
+          getSitEnterProgress: () => {
+            if (!sittingState) return 0;
+            if (oneShot === sitEnterAction && sitEnterAction) {
+              const dur = sitEnterAction.getClip().duration || 1;
+              return THREE.MathUtils.clamp(sitEnterAction.time / dur, 0, 1);
+            }
+            return 1;
+          },
+          getSitExitProgress: () => {
+            if (oneShot === sitExitAction && sitExitAction) {
+              const dur = sitExitAction.getClip().duration || 1;
+              return THREE.MathUtils.clamp(sitExitAction.time / dur, 0, 1);
+            }
+            return 1;
+          },
           isDancing: () => oneShot === danceAction,
+          isSheathing: () => sheathActive,
+          getSheathPhase: () => (sheathActive ? Math.min(1, sheathProgress) : 1),
           get isWalking() {
             return walkingState;
           },
@@ -1063,13 +1078,14 @@ export function normalizeAndDimensionModel(
           setWalking(walking: boolean) {
             if (walking === walkingState) return;
             walkingState = walking;
-            // Se comecar a andar durante emote/levantar, interrompe o oneShot para responder imediato
+            // Se comecar a andar durante emote/levantar/pouso, interrompe o oneShot para responder imediato
             if (
               walking &&
               (oneShot === danceAction ||
                 oneShot === consumeAction ||
                 oneShot === pickupAction ||
-                oneShot === interactAction)
+                oneShot === interactAction ||
+                oneShot === jumpLandAction)
             ) {
               oneShot = null;
             }
@@ -1106,33 +1122,50 @@ export function normalizeAndDimensionModel(
             }
           },
           applyProceduralLayer(dt: number) {
-            if (deadState) return;
-            if (lyingState) {
-              if (lieDownAction?.isRunning()) return;
-              // Pose finale de sono lateral: rola o corpo sobre o proprio eixo,
-              // recolhe as pernas e dobra os braços perto do rosto.
-              if (!sleepPoseBase) {
-                sleepPoseBase = new Map<THREE.Bone, THREE.Quaternion>(
-                  sleepBones.map((bone) => [bone, bone.quaternion.clone()] as const)
-                );
+            if (deadState) {
+              sheathActive = false;
+              return;
+            }
+            if (sheathActive) {
+              sheathProgress += dt / SHEATH_DURATION;
+              if (sheathProgress >= 1) {
+                sheathActive = false;
+                sheathProgress = 0;
+              } else {
+                const raw = Math.sin(sheathProgress * Math.PI);
+                const w = raw * raw * (3 - 2 * raw);
+                // Braço direito sobe por cima do ombro para guardar/retirar espada nas costas
+                if (upperArmR) {
+                  procQ.setFromAxisAngle(axisX, 2.5 * w);
+                  procQ2.setFromAxisAngle(axisZ, -0.18 * w);
+                  upperArmR.quaternion.multiply(procQ.multiply(procQ2));
+                }
+                if (lowerArmR) {
+                  procQ.setFromAxisAngle(axisX, 1.72 * w);
+                  lowerArmR.quaternion.multiply(procQ);
+                }
+                // Braço esquerdo sobe por cima do ombro esquerdo para guardar/retirar escudo
+                if (upperArmL) {
+                  procQ.setFromAxisAngle(axisX, 2.3 * w);
+                  procQ2.setFromAxisAngle(axisZ, -0.12 * w);
+                  upperArmL.quaternion.multiply(procQ.multiply(procQ2));
+                }
+                if (lowerArmL) {
+                  procQ.setFromAxisAngle(axisX, 1.7 * w);
+                  lowerArmL.quaternion.multiply(procQ);
+                }
+                if (spineBone) {
+                  procEuler.set(-0.07 * w, -0.12 * w, 0);
+                  spineBone.quaternion.multiply(procQ.setFromEuler(procEuler));
+                }
+                if (headBone) {
+                  procEuler.set(0.05 * w, -0.14 * w, 0);
+                  headBone.quaternion.multiply(procQ.setFromEuler(procEuler));
+                }
               }
-              const applySleepRotation = (bone: THREE.Bone | null, axis: THREE.Vector3, angle: number) => {
-                if (!bone) return;
-                const base = sleepPoseBase?.get(bone);
-                if (!base) return;
-                procQ.setFromAxisAngle(axis, angle);
-                bone.quaternion.copy(base).multiply(procQ);
-              };
-              applySleepRotation(pelvisBone, sleepRollAxis, Math.PI / 2);
-              applySleepRotation(thighL, sleepFlexAxis, 0.75);
-              applySleepRotation(thighR, sleepFlexAxis, 0.95);
-              applySleepRotation(calfL, sleepFlexAxis, -1.0);
-              applySleepRotation(calfR, sleepFlexAxis, -1.15);
-              applySleepRotation(upperArmL, sleepFlexAxis, -0.4);
-              applySleepRotation(lowerArmL, sleepFlexAxis, -1.05);
-              applySleepRotation(upperArmR, sleepFlexAxis, 0.3);
-              applySleepRotation(lowerArmR, sleepFlexAxis, 0.72);
-              applySleepRotation(spineBone, sleepFlexAxis, -0.12);
+            }
+            if (lyingState || sittingState) {
+              turnRateSmooth = 0;
               return;
             }
             if (!spineBone) return;
@@ -1182,7 +1215,6 @@ export function normalizeAndDimensionModel(
           },
           setLying(lying: boolean) {
             if (lying === lyingState) return;
-            if (!lying) restoreSleepPose();
             lyingState = lying;
             if (lying) {
               oneShot = null;
@@ -1201,6 +1233,27 @@ export function normalizeAndDimensionModel(
             crouchingState = crouching;
             transition(0.2);
           },
+          setAirborne(airborne: boolean) {
+            if (airborne === airborneState) return;
+            airborneState = airborne;
+            if (airborne) {
+              if (jumpStartAction && !deadState) {
+                playOnce(jumpStartAction, 0.06);
+              } else {
+                oneShot = null;
+                transition(0.08);
+              }
+            } else {
+              if (oneShot === jumpStartAction) {
+                oneShot = null;
+              }
+              if (jumpLandAction && !walkingState && !deadState) {
+                playOnce(jumpLandAction, 0.08);
+              } else {
+                transition(0.14);
+              }
+            }
+          },
           playPickup() {
             return playOnce(pickupAction || interactAction, 0.1);
           },
@@ -1212,6 +1265,12 @@ export function normalizeAndDimensionModel(
               return true;
             }
             return playOnce(consumeAction || interactAction, 0.12);
+          },
+          playSheath() {
+            if (deadState) return false;
+            sheathActive = true;
+            sheathProgress = 0;
+            return true;
           },
           playEmote(kind: 'roll' | 'dance' | 'interact') {
             const act =
@@ -1241,7 +1300,6 @@ export function normalizeAndDimensionModel(
           },
           setDead(dead: boolean) {
             if (dead === deadState) return;
-            if (dead) restoreSleepPose();
             deadState = dead;
             if (dead) oneShot = null;
             transition(dead ? 0.15 : 0.3);

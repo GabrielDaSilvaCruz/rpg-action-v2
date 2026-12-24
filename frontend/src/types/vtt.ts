@@ -295,8 +295,8 @@ export interface MiniatureData {
   recruitedByName?: string; // Nome exibido do recrutador / grupo
   recruitedPlayerMiniId?: string; // Personagem que o recrutado segue continuamente
   pose?: 'standing' | 'sitting' | 'lying' | 'crouching'; // Postura sincronizada (em pé, sentado, deitado, agachado)
-  /** Ação animada pontual sincronizada (pegar item, beber poção, interagir, rolar, dançar). */
-  actionAnim?: { kind: 'pickup' | 'consume' | 'interact' | 'roll' | 'dance'; seq: number } | null;
+  /** Ação animada pontual sincronizada (pegar item, beber poção, interagir, rolar, dançar, guardar armas, pular). */
+  actionAnim?: { kind: 'pickup' | 'consume' | 'interact' | 'roll' | 'dance' | 'sheath' | 'jump'; seq: number } | null;
   restingOnId?: string | null; // Objeto de cenário usado para descansar
   restingSlot?: number | null; // Vaga lateral em camas com mais de um lugar
   walkClipName?: string; // Nome exato do clip de animação de caminhada embutido no GLB

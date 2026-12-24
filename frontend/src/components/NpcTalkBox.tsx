@@ -113,6 +113,7 @@ export function NpcTalkBox({ npcName, aiEnabled, onSay, onClose }: NpcTalkBoxPro
 
   return (
     <form
+      data-gp-modal="true"
       onSubmit={submit}
       onKeyDown={(e) => {
         // Nao deixa as teclas da caixa moverem o personagem nem abrirem atalhos.
