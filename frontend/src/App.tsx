@@ -5274,16 +5274,17 @@ export default function App() {
             }
           }
 
-          // B / ○: Levantar (se sentado/deitado) ou Agachar (padrão universal de jogos!)
+          // B / ○: Levantar (se sentado/deitado) ou dar cambalhota/esquiva (roll) no Modo Game!
           if (justPressed(1)) {
             const actor = resolveActiveActor();
             if (actor && (actor.pose === 'sitting' || actor.pose === 'lying')) {
               ctx.runInteractTarget();
             } else if (actor && isGame) {
               ctx.handleUpdateMini(actor.id, {
-                pose: actor.pose === 'crouching' ? 'standing' : 'crouching',
+                pose: 'standing',
                 restingOnId: null,
                 restingSlot: null,
+                actionAnim: { kind: 'roll', seq: Date.now() },
               });
             }
           }
@@ -5301,15 +5302,17 @@ export default function App() {
             }
           }
 
-          // R3 (clicar analógico direito): Alterna câmera Ombro ↔ 1ª Pessoa no Game | Centraliza no Tabuleiro
+          // R3 (clicar analógico direito): Agachar / Levantar no Modo Game | Centralizar câmera no Tabuleiro
           if (justPressed(11)) {
             if (isGame) {
-              setFollowCameraMode((prev) => {
-                const next: FollowCameraMode = prev === 'first-person' ? 'shoulder' : 'first-person';
-                savePlayerCameraCookie(next);
-                ctx.showPickupBanner(next === 'first-person' ? '👁️ Câmera 1ª Pessoa' : '🎥 Câmera no Ombro');
-                return next;
-              });
+              const actor = resolveActiveActor();
+              if (actor && actor.pose !== 'sitting' && actor.pose !== 'lying') {
+                ctx.handleUpdateMini(actor.id, {
+                  pose: actor.pose === 'crouching' ? 'standing' : 'crouching',
+                  restingOnId: null,
+                  restingSlot: null,
+                });
+              }
             } else {
               setCameraCommand((prev) => ({ preset: 'iso', seq: (prev?.seq || 0) + 1 }));
             }
@@ -6060,13 +6063,13 @@ export default function App() {
               {toolMode === 'game' ? (
                 <ul className="space-y-1 text-stone-300">
                   <li><strong className="text-[#f0d58c]">Analógico Esq. / L3:</strong> Andar / Correr (Fortnite)</li>
-                  <li><strong className="text-[#f0d58c]">Analógico Dir.:</strong> Girar e olhar câmera</li>
+                  <li><strong className="text-[#f0d58c]">Analógico Dir. / R3:</strong> Câmera / Agachar</li>
                   <li><strong className="text-[#f0d58c]">{gpLabels.confirm}:</strong> Pular (ou Confirmar em menus)</li>
                   <li><strong className="text-[#f0d58c]">{gpLabels.actionX}:</strong> Interagir / Sentar / Deitar / Falar / Pegar</li>
-                  <li><strong className="text-[#f0d58c]">{gpLabels.cancel}:</strong> Agachar / Levantar / Fechar</li>
+                  <li><strong className="text-[#f0d58c]">{gpLabels.cancel}:</strong> Cambalhota / Levantar / Fechar</li>
                   <li><strong className="text-[#f0d58c]">{gpLabels.actionY}:</strong> Sacar / Guardar espada e escudo</li>
                   <li><strong className="text-[#f0d58c]">{gpLabels.rt}:</strong> Atacar alvo próximo</li>
-                  <li><strong className="text-[#f0d58c]">{gpLabels.rb} / R3:</strong> Câmera Ombro ↔ 1ª Pessoa</li>
+                  <li><strong className="text-[#f0d58c]">{gpLabels.rb}:</strong> Câmera Ombro ↔ 1ª Pessoa</li>
                   <li><strong className="text-[#f0d58c]">{gpLabels.back} / Seta ↓:</strong> Modo Game ↔ Tabuleiro</li>
                   <li><strong className="text-[#f0d58c]">{gpLabels.start} / Seta ↑:</strong> Ficha / Inventário</li>
                   <li><strong className="text-[#f0d58c]">Seta ← / Seta →:</strong> Rolar d20 / Painel HUD</li>
