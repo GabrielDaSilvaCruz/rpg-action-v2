@@ -5,13 +5,141 @@ export interface BuiltAnnotationVisual {
   group: THREE.Group;
   crystalMesh?: THREE.Mesh;
   ringMesh?: THREE.Mesh;
+  portalBeamMesh?: THREE.Mesh;
+  portalWispsGroup?: THREE.Group;
+}
+
+let cachedPortalRuneTex: THREE.CanvasTexture | null = null;
+let cachedPortalVeilTex: THREE.CanvasTexture | null = null;
+
+function getPortalRuneTexture(): THREE.CanvasTexture {
+  if (cachedPortalRuneTex) return cachedPortalRuneTex;
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size / 2;
+
+  // Suave brilho radial no centro
+  const radial = ctx.createRadialGradient(c, c, size * 0.04, c, c, size * 0.48);
+  radial.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
+  radial.addColorStop(0.32, 'rgba(255, 255, 255, 0.28)');
+  radial.addColorStop(0.7, 'rgba(255, 255, 255, 0.08)');
+  radial.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
+  ctx.fillStyle = radial;
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.arc(c, c, size * 0.42, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.58)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(c, c, size * 0.34, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(c, c, size * 0.22, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Marcas rúnicas / diamantes ao redor do círculo mágico
+  const ticks = 12;
+  for (let i = 0; i < ticks; i++) {
+    const a = (i * Math.PI * 2) / ticks;
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    ctx.strokeStyle = i % 3 === 0 ? 'rgba(255, 255, 255, 0.95)' : 'rgba(255, 255, 255, 0.65)';
+    ctx.lineWidth = i % 3 === 0 ? 4 : 2.5;
+    ctx.beginPath();
+    ctx.moveTo(c + cos * size * 0.34, c + sin * size * 0.34);
+    ctx.lineTo(c + cos * size * 0.42, c + sin * size * 0.42);
+    ctx.stroke();
+
+    if (i % 3 === 0) {
+      const dx = c + cos * size * 0.28;
+      const dy = c + sin * size * 0.28;
+      ctx.save();
+      ctx.translate(dx, dy);
+      ctx.rotate(a + Math.PI / 4);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.fillRect(-6, -6, 12, 12);
+      ctx.restore();
+    }
+  }
+
+  // Estrela suave de 4 pontas no centro
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4;
+    const rad = i % 2 === 0 ? size * 0.22 : size * 0.1;
+    const px = c + Math.cos(a) * rad;
+    const py = c + Math.sin(a) * rad;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedPortalRuneTex = tex;
+  return tex;
+}
+
+function getPortalVeilTexture(): THREE.CanvasTexture {
+  if (cachedPortalVeilTex) return cachedPortalVeilTex;
+  const w = 256;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  // Cortina vertical de luz suave que nasce da base e desaparece no alto
+  const grad = ctx.createLinearGradient(0, h, 0, 0);
+  grad.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
+  grad.addColorStop(0.25, 'rgba(255, 255, 255, 0.34)');
+  grad.addColorStop(0.65, 'rgba(255, 255, 255, 0.08)');
+  grad.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Feixes verticais sutis de energia subindo
+  for (let i = 0; i < 16; i++) {
+    const x = (i / 16) * w + 6;
+    const sw = 4 + (i % 3) * 3;
+    const streak = ctx.createLinearGradient(0, h, 0, h * (0.1 + (i % 4) * 0.12));
+    streak.addColorStop(0, 'rgba(255, 255, 255, 0.45)');
+    streak.addColorStop(0.6, 'rgba(255, 255, 255, 0.14)');
+    streak.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
+    ctx.fillStyle = streak;
+    ctx.fillRect(x, 0, sw, h);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  cachedPortalVeilTex = tex;
+  return tex;
 }
 
 function createTextBillboard(
   label: string,
   colorHex: string,
   gmOnly: boolean,
-  maxAnisotropy: number
+  maxAnisotropy: number,
+  compact = false
 ): THREE.Sprite | null {
   const cleanText = label.trim();
   if (!cleanText) return null;
@@ -22,24 +150,26 @@ function createTextBillboard(
   const ctx = canvas.getContext('2d')!;
 
   const displayText = gmOnly ? `OCULTO · ${cleanText}` : cleanText;
-  ctx.font = '600 32px "Plus Jakarta Sans", sans-serif';
+  ctx.font = compact
+    ? '600 28px "Plus Jakarta Sans", sans-serif'
+    : '600 32px "Plus Jakarta Sans", sans-serif';
   const measured = ctx.measureText(displayText);
-  const boxW = Math.min(490, Math.max(180, measured.width + 56));
-  const boxH = 74;
+  const boxW = Math.min(488, Math.max(170, measured.width + (compact ? 48 : 56)));
+  const boxH = compact ? 62 : 74;
   const x = (512 - boxW) / 2;
   const y = (128 - boxH) / 2;
 
   // Solid dark obsidian plaque
-  ctx.fillStyle = 'rgba(13, 17, 24, 0.94)';
+  ctx.fillStyle = compact ? 'rgba(11, 15, 22, 0.84)' : 'rgba(13, 17, 24, 0.94)';
   ctx.beginPath();
-  ctx.roundRect(x, y, boxW, boxH, 14);
+  ctx.roundRect(x, y, boxW, boxH, compact ? 28 : 14);
   ctx.fill();
 
   // Subtle colored border
   ctx.strokeStyle = colorHex || '#f59e0b';
-  ctx.lineWidth = 3;
+  ctx.lineWidth = compact ? 2.5 : 3;
   ctx.beginPath();
-  ctx.roundRect(x, y, boxW, boxH, 14);
+  ctx.roundRect(x, y, boxW, boxH, compact ? 28 : 14);
   ctx.stroke();
 
   // Label text
@@ -59,7 +189,8 @@ function createTextBillboard(
     depthWrite: false,
   });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(2.4, 0.6, 1);
+  sprite.scale.set(compact ? 1.85 : 2.4, compact ? 0.45 : 0.6, 1);
+  if (compact) sprite.raycast = () => {};
   return sprite;
 }
 
@@ -96,6 +227,8 @@ export function createAnnotationVisual(
 
   let crystalMesh: THREE.Mesh | undefined;
   let ringMesh: THREE.Mesh | undefined;
+  let portalBeamMesh: THREE.Mesh | undefined;
+  let portalWispsGroup: THREE.Group | undefined;
   let labelY = 1.05;
 
   if (ann.kind === 'marker') {
@@ -220,86 +353,101 @@ export function createAnnotationVisual(
     group.add(beam, leftB, rightB);
     labelY = 0.72;
   } else if (ann.kind === 'portal') {
-    // Portal / Área de Transferência 3D escalonado proporcionalmente ao raio
-    const portalRadius = Math.max(0.5, ann.radius || 1) * TILE_SIZE;
+    // Portal elegante estilo RPG moderno: círculo rúnico brilhante no chão +
+    // cortina translúcida de luz ascendente + pequenos orbes orbitando.
+    const portalRadius = Math.max(0.55, Math.min(2.2, (ann.radius || 1.1) * 0.68)) * TILE_SIZE;
+    const portalColor = new THREE.Color(ann.color || '#38bdf8');
+    const brightColor = portalColor.clone().lerp(new THREE.Color('#ffffff'), 0.35);
 
-    // Anel externo com brilho e runas
-    const ringGeo = new THREE.RingGeometry(portalRadius * 0.78, portalRadius, 36);
-    ringGeo.rotateX(-Math.PI / 2);
-    const portalEdgeMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(ann.color || '#38bdf8'),
+    // 1. Círculo rúnico giratório no chão (suave, sem bordas serrilhadas)
+    const runeGeo = new THREE.PlaneGeometry(portalRadius * 2.15, portalRadius * 2.15);
+    runeGeo.rotateX(-Math.PI / 2);
+    const runeMat = new THREE.MeshBasicMaterial({
+      color: brightColor,
+      map: getPortalRuneTexture(),
       transparent: true,
-      opacity: isSelected ? 0.95 : 0.82,
+      opacity: isSelected ? 0.96 : 0.86,
       side: THREE.DoubleSide,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
     });
-    ringMesh = new THREE.Mesh(ringGeo, portalEdgeMat);
-    ringMesh.position.y = 0.038;
+    ringMesh = new THREE.Mesh(runeGeo, runeMat);
+    ringMesh.position.y = 0.036;
     group.add(ringMesh);
 
-    // Disco interno do vórtice do portal
-    const vortexGeo = new THREE.CircleGeometry(portalRadius * 0.77, 36);
-    vortexGeo.rotateX(-Math.PI / 2);
-    const vortexMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(ann.color || '#0284c7'),
+    // 2. Cortina translúcida de luz vertical (sem arco sólido feio bloqueando portas)
+    const beamH = 1.75;
+    const beamGeo = new THREE.CylinderGeometry(
+      portalRadius * 0.56,
+      portalRadius * 0.72,
+      beamH,
+      28,
+      1,
+      true
+    );
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: portalColor,
+      map: getPortalVeilTexture(),
       transparent: true,
-      opacity: isSelected ? 0.6 : 0.45,
+      opacity: isSelected ? 0.78 : 0.62,
       side: THREE.DoubleSide,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
     });
-    const vortex = new THREE.Mesh(vortexGeo, vortexMat);
-    vortex.position.y = 0.035;
-    group.add(vortex);
+    portalBeamMesh = new THREE.Mesh(beamGeo, beamMat);
+    portalBeamMesh.position.y = beamH / 2 + 0.03;
+    portalBeamMesh.raycast = () => {};
+    group.add(portalBeamMesh);
 
-    // Arco vertical translúcido escalonado junto com o portal
-    const arcRadius = portalRadius * 0.78;
-    const arcTube = Math.max(0.035, portalRadius * 0.055);
-    const arcGeo = new THREE.TorusGeometry(arcRadius, arcTube, 12, 28, Math.PI);
-    const arcMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(ann.color || '#38bdf8'),
-      emissive: new THREE.Color(ann.color || '#38bdf8'),
-      emissiveIntensity: 0.8,
-      metalness: 0.6,
-      roughness: 0.3,
+    // 3. Orbes luminosos delicados orbitando no feixe de luz
+    portalWispsGroup = new THREE.Group();
+    const wispGeo = new THREE.SphereGeometry(0.055, 8, 8);
+    const wispMat = new THREE.MeshBasicMaterial({
+      color: brightColor,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
     });
-    const arcMesh = new THREE.Mesh(arcGeo, arcMat);
-    arcMesh.position.y = 0.04;
-    group.add(arcMesh);
+    const haloGeo = new THREE.SphereGeometry(0.11, 8, 8);
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: portalColor,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+    });
+    for (let i = 0; i < 3; i++) {
+      const ang = (i * Math.PI * 2) / 3;
+      const rad = portalRadius * 0.64;
+      const wisp = new THREE.Mesh(wispGeo, wispMat);
+      wisp.position.set(Math.cos(ang) * rad, 0.45 + i * 0.42, Math.sin(ang) * rad);
+      wisp.raycast = () => {};
+      const halo = new THREE.Mesh(haloGeo, haloMat);
+      halo.position.copy(wisp.position);
+      halo.raycast = () => {};
+      portalWispsGroup.add(halo, wisp);
+    }
+    group.add(portalWispsGroup);
 
-    // Gema / Cristal arcano flutuante proporcional no topo do arco
-    const crystalRadius = Math.max(0.16, Math.min(0.45, portalRadius * 0.18));
-    crystalMesh = new THREE.Mesh(
-      new THREE.OctahedronGeometry(crystalRadius, 0),
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color(ann.color || '#38bdf8'),
-        emissive: new THREE.Color(ann.color || '#38bdf8'),
-        emissiveIntensity: 1.3,
-        roughness: 0.1,
-        metalness: 0.4,
-      })
-    );
-    const crystalBaseY = arcRadius + crystalRadius + 0.14;
-    crystalMesh.position.y = crystalBaseY;
-    crystalMesh.userData.baseY = crystalBaseY;
-    group.add(crystalMesh);
-
-    labelY = crystalBaseY + crystalRadius + 0.36;
+    labelY = beamH + 0.34;
   }
 
   const portalLabel =
     ann.kind === 'portal'
-      ? `🚪 ${ann.label || 'Área de Transferência'}${
-          ann.targetMapName ? ` ➔ ${ann.targetMapName}` : ''
-        }`
+      ? (ann.label || ann.targetMapName || 'Passagem').trim()
       : ann.label;
-  const billboard = createTextBillboard(portalLabel, ann.color, ann.gmOnly, maxAnisotropy);
+  const billboard = createTextBillboard(
+    portalLabel,
+    ann.color,
+    ann.gmOnly,
+    maxAnisotropy,
+    ann.kind === 'portal'
+  );
   if (billboard) {
     billboard.position.y = labelY;
     group.add(billboard);
   }
 
   group.rotation.y = ann.rotationY || 0;
-  return { group, crystalMesh, ringMesh };
+  return { group, crystalMesh, ringMesh, portalBeamMesh, portalWispsGroup };
 }

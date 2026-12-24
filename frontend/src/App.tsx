@@ -65,11 +65,14 @@ import {
 import { canUserEditSheet, parseDiceFormula, resolveMiniSheet } from './utils/sheetTemplates';
 import { BOARD_COLS, BOARD_ROWS, buildConnectedDemoWorld, buildMapPreset } from './utils/mapPresets';
 import {
+  getContinuousCollisionPenetration,
   getMiniCollisionDimensions,
   getMiniGridBounds,
   hasMiniCollision,
   miniCoversCell,
 } from './utils/collision';
+import { snapPropToNearestWall } from './utils/wallSnap';
+import { getStackableItemTier } from './utils/surfaceStacking';
 import { combatBlockReason, controlsCombatant } from './utils/combatTurns';
 import CombatOverlay from './components/CombatOverlay';
 import { InventoryModal } from './components/InventoryModal';
@@ -147,33 +150,7 @@ function canMiniOccupy(
   x: number,
   z: number
 ): boolean {
-  const { width, depth } = getMiniCollisionDimensions(mini);
-  const bounds = getMiniGridBounds(x, z, width, depth, mini.rotationY);
-  const cols = state.cols || 20;
-  const rows = state.rows || 20;
-
-  for (let cellX = bounds.minX; cellX <= bounds.maxX; cellX += 1) {
-    for (let cellZ = bounds.minZ; cellZ <= bounds.maxZ; cellZ += 1) {
-      if (cellX < 0 || cellZ < 0 || cellX >= cols || cellZ >= rows) {
-        return false;
-      }
-
-      const tile = state.tiles[tileKey(cellX, cellZ)];
-      if (tile?.collision === true && tile.terrain !== 'water') return false;
-      if (
-        Object.values(state.miniatures).some(
-          (obstacle) =>
-            obstacle.id !== mini.id &&
-            (hasMiniCollision(obstacle) || (!obstacle.isPropOnly && hasMiniCollision(mini))) &&
-            miniCoversCell(obstacle, cellX, cellZ)
-        )
-      ) {
-        return false;
-      }
-    }
-  }
-
-  return true;
+  return getContinuousCollisionPenetration(state, mini, x, z) <= 1e-4;
 }
 
 /**
@@ -543,6 +520,68 @@ export default function App() {
   const cloudInitializedRef = useRef<boolean>(false);
   const roomStateRef = useRef<RoomState>(roomState);
   roomStateRef.current = roomState;
+  const viewportMoveRef = useRef<
+    ((id: string, x: number, z: number, rotationY: number, drivenSpeed?: number) => void) | null
+  >(null);
+  const pendingMiniMovesRef = useRef<
+    Record<string, { x: number; z: number; rotationY: number; sceneId?: string }>
+  >({});
+  const flushMiniMovesTimerRef = useRef<number | null>(null);
+  const flushPendingMiniMoves = useCallback(() => {
+    if (flushMiniMovesTimerRef.current !== null) {
+      window.clearTimeout(flushMiniMovesTimerRef.current);
+      flushMiniMovesTimerRef.current = null;
+    }
+    const batch = pendingMiniMovesRef.current;
+    const keys = Object.keys(batch);
+    if (keys.length === 0) return;
+    pendingMiniMovesRef.current = {};
+    setRoomState((prev) => {
+      let changed = false;
+      let nextMinis = prev.miniatures;
+      for (const mid of keys) {
+        const move = batch[mid];
+        const cur = prev.miniatures[mid];
+        if (!cur) continue;
+        const nextScene = move.sceneId || cur.sceneId;
+        if (
+          cur.x === move.x &&
+          cur.z === move.z &&
+          cur.rotationY === move.rotationY &&
+          cur.sceneId === nextScene
+        ) {
+          continue;
+        }
+        if (!changed) {
+          nextMinis = { ...prev.miniatures };
+          changed = true;
+        }
+        nextMinis[mid] = {
+          ...cur,
+          x: move.x,
+          z: move.z,
+          rotationY: move.rotationY,
+          sceneId: nextScene,
+        };
+      }
+      return changed ? { ...prev, miniatures: nextMinis } : prev;
+    });
+  }, []);
+  const schedulePendingMiniMovesFlush = useCallback(
+    (delayMs: number) => {
+      if (flushMiniMovesTimerRef.current !== null) return;
+      flushMiniMovesTimerRef.current = window.setTimeout(flushPendingMiniMoves, delayMs);
+    },
+    [flushPendingMiniMoves]
+  );
+  useEffect(() => {
+    return () => {
+      if (flushMiniMovesTimerRef.current !== null) {
+        window.clearTimeout(flushMiniMovesTimerRef.current);
+        flushMiniMovesTimerRef.current = null;
+      }
+    };
+  }, []);
   const undoStackRef = useRef<MapHistoryEntry[]>(undoStack);
   undoStackRef.current = undoStack;
   const redoStackRef = useRef<MapHistoryEntry[]>(redoStack);
@@ -1447,25 +1486,44 @@ export default function App() {
             });
             break;
 
-          case 'mini:moved':
-            setRoomState((prev) => {
-              const existing = prev.miniatures[msg.payload.id];
-              if (!existing) return prev;
-              return {
-                ...prev,
-                miniatures: {
-                  ...prev.miniatures,
-                  [msg.payload.id]: {
-                    ...existing,
-                    x: msg.payload.x,
-                    z: msg.payload.z,
-                    rotationY: msg.payload.rotationY,
-                    sceneId: (msg.payload as any).sceneId || existing.sceneId,
-                  },
-                },
+          case 'mini:moved': {
+            const moveId = msg.payload.id;
+            const moveX = msg.payload.x;
+            const moveZ = msg.payload.z;
+            const moveRot = msg.payload.rotationY;
+            const moveSceneId = (msg.payload as any).sceneId as string | undefined;
+            const curMini = roomStateRef.current.miniatures[moveId];
+            const sameScene = !moveSceneId || !curMini?.sceneId || curMini.sceneId === moveSceneId;
+            if (curMini && sameScene && viewportMoveRef.current) {
+              viewportMoveRef.current(moveId, moveX, moveZ, moveRot);
+              pendingMiniMovesRef.current[moveId] = {
+                x: moveX,
+                z: moveZ,
+                rotationY: moveRot,
+                sceneId: moveSceneId || curMini.sceneId,
               };
-            });
+              schedulePendingMiniMovesFlush(400);
+            } else {
+              setRoomState((prev) => {
+                const existing = prev.miniatures[moveId];
+                if (!existing) return prev;
+                return {
+                  ...prev,
+                  miniatures: {
+                    ...prev.miniatures,
+                    [moveId]: {
+                      ...existing,
+                      x: moveX,
+                      z: moveZ,
+                      rotationY: moveRot,
+                      sceneId: moveSceneId || existing.sceneId,
+                    },
+                  },
+                };
+              });
+            }
             break;
+          }
 
           case 'scene:created':
           case 'scene:updated': {
@@ -1941,8 +1999,18 @@ export default function App() {
 
   const handleMoveMini = useCallback(
     (id: string, x: number, z: number, rotationY?: number) => {
-      const existing = roomStateRef.current.miniatures[id];
-      if (!existing) return;
+      const baseExisting = roomStateRef.current.miniatures[id];
+      if (!baseExisting) return;
+      const pendingPos = pendingMiniMovesRef.current[id];
+      const existing = pendingPos
+        ? {
+            ...baseExisting,
+            x: pendingPos.x,
+            z: pendingPos.z,
+            rotationY: pendingPos.rotationY,
+            sceneId: pendingPos.sceneId || baseExisting.sceneId,
+          }
+        : baseExisting;
       if (doorActiveRef.current) return;
       if (role === 'player') {
         if (playerPhotoMode) return;
@@ -1967,17 +2035,22 @@ export default function App() {
       if (
         (role !== 'gm' || toolModeRef.current === 'game') &&
         !existing.isPropOnly &&
-        (existing.x !== x || existing.z !== z) &&
-        !canMiniOccupy(
+        (existing.x !== x || existing.z !== z)
+      ) {
+        const curPen = getContinuousCollisionPenetration(
           sceneFilteredRoomState,
-          typeof rotationY === 'number' ? { ...existing, rotationY } : existing,
+          existing,
+          existing.x,
+          existing.z
+        );
+        const nextPen = getContinuousCollisionPenetration(
+          sceneFilteredRoomState,
+          existing,
           x,
           z
-        ) &&
-        // Já está dentro de algo sólido (ex.: chegou em cima da porta): deixa
-        // sair andando em vez de travar o personagem no lugar.
-        canMiniOccupy(sceneFilteredRoomState, existing, existing.x, existing.z)
-      ) {
+        );
+        const moveAllowed = curPen <= 1e-4 ? nextPen <= 1e-4 : nextPen < curPen - 1e-4;
+        if (!moveAllowed) {
         const now = Date.now();
         const entry: BlockedMovementLogEntry = {
           id: crypto.randomUUID(),
@@ -2000,17 +2073,59 @@ export default function App() {
           return [entry, ...previous].slice(0, 50);
         });
         return;
+        }
       }
 
       const miniSceneId = existing.sceneId || viewSceneIdRef.current;
-      const movedPosition = Math.hypot(x - existing.x, z - existing.z) > 0.08;
+      const boardColsLim = sceneFilteredRoomState.cols || BOARD_COLS;
+      const boardRowsLim = sceneFilteredRoomState.rows || BOARD_ROWS;
+      const clampedX =
+        !existing.isPropOnly && (role !== 'gm' || toolModeRef.current === 'game')
+          ? Math.max(-0.32, Math.min(boardColsLim - 0.68, x))
+          : x;
+      const clampedZ =
+        !existing.isPropOnly && (role !== 'gm' || toolModeRef.current === 'game')
+          ? Math.max(-0.32, Math.min(boardRowsLim - 0.68, z))
+          : z;
+      const gmTouchedProp =
+        existing.isPropOnly &&
+        role === 'gm' &&
+        toolModeRef.current !== 'game' &&
+        (existing.x !== clampedX ||
+          existing.z !== clampedZ ||
+          (typeof rotationY === 'number' && existing.rotationY !== rotationY));
+      const onlyRotatedProp =
+        gmTouchedProp && existing.x === clampedX && existing.z === clampedZ;
+      const wallSnap = gmTouchedProp
+        ? snapPropToNearestWall(
+            sceneFilteredRoomState,
+            existing,
+            clampedX,
+            clampedZ,
+            typeof rotationY === 'number' ? rotationY : existing.rotationY,
+            {
+              prevX: existing.x,
+              prevZ: existing.z,
+              onlyRotated: onlyRotatedProp,
+            }
+          )
+        : null;
+      const finalPlaceX = wallSnap?.snapped ? wallSnap.x : clampedX;
+      const finalPlaceZ = wallSnap?.snapped ? wallSnap.z : clampedZ;
+      const finalPlaceRot = wallSnap?.snapped
+        ? wallSnap.rotationY
+        : typeof rotationY === 'number'
+          ? rotationY
+          : existing.rotationY;
+
+      const movedPosition = Math.hypot(finalPlaceX - existing.x, finalPlaceZ - existing.z) > 0.08;
       const shouldStandFromMove =
         movedPosition && (existing.pose === 'lying' || existing.pose === 'sitting');
       const nextMini: MiniatureData = {
         ...existing,
-        x,
-        z,
-        rotationY: typeof rotationY === 'number' ? rotationY : existing.rotationY,
+        x: finalPlaceX,
+        z: finalPlaceZ,
+        rotationY: finalPlaceRot,
         sceneId: miniSceneId,
         ...(shouldStandFromMove
           ? { pose: 'standing' as const, restingOnId: null, restingSlot: null }
@@ -2034,18 +2149,42 @@ export default function App() {
         });
       }
 
-      setRoomState((prev) => {
-        if (!prev.miniatures[id]) return prev;
-        return {
-          ...prev,
-          miniatures: {
-            ...prev.miniatures,
-            [id]: nextMini,
-          },
+      // No modo Game, evita re-renderizar o App/HUD inteiro ~14x/s enquanto corre:
+      // a posição 3D já foi aplicada imperativamente e o WS sai na hora; o React
+      // sincroniza em lote (~3x/s) para prompts/UI.
+      if (toolModeRef.current === 'game' && !shouldStandFromMove) {
+        viewportMoveRef.current?.(id, nextMini.x, nextMini.z, nextMini.rotationY);
+        pendingMiniMovesRef.current[id] = {
+          x: nextMini.x,
+          z: nextMini.z,
+          rotationY: nextMini.rotationY,
+          sceneId: miniSceneId,
         };
-      });
+        schedulePendingMiniMovesFlush(320);
+      } else {
+        delete pendingMiniMovesRef.current[id];
+        setRoomState((prev) => {
+          if (!prev.miniatures[id]) return prev;
+          return {
+            ...prev,
+            miniatures: {
+              ...prev.miniatures,
+              [id]: nextMini,
+            },
+          };
+        });
+      }
       localMoveAtRef.current[id] = Date.now();
-      sendWs({ type: 'mini:move', payload: { id, x, z, rotationY, sceneId: miniSceneId } });
+      sendWs({
+        type: 'mini:move',
+        payload: {
+          id,
+          x: nextMini.x,
+          z: nextMini.z,
+          rotationY: nextMini.rotationY,
+          sceneId: miniSceneId,
+        },
+      });
       if (shouldStandFromMove) {
         sendWs({
           type: 'mini:update',
@@ -2071,6 +2210,7 @@ export default function App() {
         const wasInside = portalInsideRef.current[id] === portal.id;
         portalInsideRef.current[id] = portal.id;
         if (!wasInside && Date.now() >= (portalCooldownRef.current[id] || 0)) {
+          flushPendingMiniMoves();
           handleTriggerPortal(portal, id);
         }
       } else {
@@ -2078,7 +2218,16 @@ export default function App() {
         setActivePortalPrompt((curr) => (curr && curr.miniId === id ? null : curr));
       }
     },
-    [role, userName, recordHistory, sendWs, sceneFilteredRoomState, showError]
+    [
+      role,
+      userName,
+      recordHistory,
+      sendWs,
+      sceneFilteredRoomState,
+      showError,
+      schedulePendingMiniMovesFlush,
+      flushPendingMiniMoves,
+    ]
   );
 
   const handleCreateMini = useCallback(
@@ -2092,8 +2241,13 @@ export default function App() {
       const minC = isEven ? 0.5 : 0;
       const maxX = Math.max(minC, isEven ? cols - 0.5 : cols - 1);
       const maxZ = Math.max(minC, isEven ? rows - 0.5 : rows - 1);
+      const isStackableProp = getStackableItemTier(mini) !== null;
       const clampCoord = (val: number, max: number) => {
-        const snapped = isEven ? Math.floor(val) + 0.5 : Math.round(val);
+        const snapped = isStackableProp
+          ? Math.round(val * 2) / 2
+          : isEven
+            ? Math.floor(val) + 0.5
+            : Math.round(val);
         return Math.max(minC, Math.min(max, Number.isFinite(snapped) ? snapped : minC));
       };
 
@@ -2147,12 +2301,29 @@ export default function App() {
         }
       }
 
-      const enrichedMini: MiniatureData = {
+      const baseEnriched: MiniatureData = {
         ...(!mini.ownerUid && firebaseUser?.uid ? { ...mini, ownerUid: firebaseUser.uid } : mini),
         x: safeX,
         z: safeZ,
         sceneId: targetSceneId,
       };
+      const wallSnapNew = baseEnriched.isPropOnly
+        ? snapPropToNearestWall(
+            sceneFilteredRoomState,
+            baseEnriched,
+            baseEnriched.x,
+            baseEnriched.z,
+            baseEnriched.rotationY
+          )
+        : null;
+      const enrichedMini: MiniatureData = wallSnapNew?.snapped
+        ? {
+            ...baseEnriched,
+            x: wallSnapNew.x,
+            z: wallSnapNew.z,
+            rotationY: wallSnapNew.rotationY,
+          }
+        : baseEnriched;
       if (role === 'gm') {
         recordHistory({
           kind: 'mini-create',
@@ -3433,7 +3604,7 @@ export default function App() {
         });
 
         const minWait = new Promise<void>((resolve) => {
-          const id = window.setTimeout(resolve, variant === 'carousel' ? 30000 : 350);
+          const id = window.setTimeout(resolve, variant === 'carousel' ? 3500 : 350);
           doorTimersRef.current.push(id);
         });
 
@@ -3460,9 +3631,9 @@ export default function App() {
               )
             : Promise.resolve();
 
-        // Aguarda o carregamento real dos objetos 3D do cenário destino (teto de segurança de 12s)
+        // Aguarda o carregamento real dos objetos 3D do cenário destino (teto de segurança de 4.5s)
         const safetyTimeout = new Promise<void>((resolve) => {
-          const id = window.setTimeout(resolve, 12000);
+          const id = window.setTimeout(resolve, 4500);
           doorTimersRef.current.push(id);
         });
 
@@ -5285,6 +5456,7 @@ export default function App() {
         }}
         onSelectAnnotation={setSelectedAnnotationId}
         onMoveMini={handleMoveMini}
+        imperativeMoveRef={viewportMoveRef}
         onDeleteMini={handleDeleteMini}
         onPaintTile={handlePaintTile}
         onSculptStrokeStart={handleSculptStrokeStart}

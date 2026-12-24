@@ -37,6 +37,7 @@ import {
   createContactShadow,
   createMiniBase,
   createTerrainProp,
+  updateStylizedFlameTime,
 } from '../engine/proceduralModels';
 import {
   fetchAssetBuffer,
@@ -65,12 +66,14 @@ import {
 } from '../engine/skyEnvironments';
 import { audioSynth, FootstepSurface } from '../engine/audioSynth';
 import {
+  getContinuousCollisionPenetration,
   getMiniGridBounds,
   getMiniCollisionDimensions,
   getRotatedCollisionDimensions,
   hasMiniCollision,
   miniCoversCell,
 } from '../utils/collision';
+import { getStackedSurfaceOffsetY } from '../utils/surfaceStacking';
 import { shouldUseHumanoidRig } from '../utils/humanoidRig';
 import { resolveCatalogItemForMini } from '../utils/assetCatalog';
 
@@ -195,6 +198,9 @@ interface TabletopViewportProps {
   onSelectMinis?: (ids: string[]) => void;
   onSelectAnnotation: (id: string | null) => void;
   onMoveMini: (id: string, x: number, z: number, rotationY?: number) => void;
+  imperativeMoveRef?: React.MutableRefObject<
+    ((id: string, x: number, z: number, rotationY: number, drivenSpeed?: number) => void) | null
+  >;
   onDeleteMini?: (id: string) => void;
   onPaintTile: (cell: TileCell) => void;
   onSculptStrokeStart?: () => void;
@@ -270,8 +276,41 @@ interface MiniVisualEntry {
   lodLevel?: ModelLodLevel;
   lodSwapToken?: number;
   lodSwapPending?: boolean;
+  roofObjects?: THREE.Object3D[];
+  doorObjects?: THREE.Object3D[];
+  roofHidden?: boolean;
+  doorHidden?: boolean;
+  isCeilingMounted?: boolean;
+  flameMesh?: THREE.Object3D;
+  ceilingLightSource?: {
+    x: number;
+    y: number;
+    z: number;
+    color: number;
+    baseIntensity: number;
+    distance: number;
+    decay: number;
+  };
+  shoulderBox?: THREE.Box3;
+  shoulderBoxKey?: string;
+  lastRigRef?: unknown;
+  lastRigSig?: string;
+  lastModularRef?: unknown;
+  lastModularSig?: string;
+  imperativeUntil?: number;
   signature: string;
   selectionRing: THREE.Object3D;
+}
+
+interface TileLightSource {
+  x: number;
+  y: number;
+  z: number;
+  color: number;
+  baseIntensity: number;
+  distance: number;
+  decay: number;
+  hasFlame: boolean;
 }
 
 interface TileVisualEntry {
@@ -280,14 +319,17 @@ interface TileVisualEntry {
   cap?: THREE.Mesh;
   cliff?: THREE.Mesh;
   terrain?: TerrainKind;
-  pointLight?: THREE.PointLight;
-  flameMesh?: THREE.Mesh;
+  tileLightSource?: TileLightSource;
+  flameMesh?: THREE.Object3D;
 }
 
 interface AnnotationVisualEntry {
   group: THREE.Group;
   signature: string;
   crystalMesh?: THREE.Mesh;
+  ringMesh?: THREE.Mesh;
+  portalBeamMesh?: THREE.Mesh;
+  portalWispsGroup?: THREE.Group;
 }
 
 // Pre-allocated scratch math helpers outside loop (zero GC)
@@ -547,6 +589,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   onSelectMinis,
   onSelectAnnotation,
   onMoveMini,
+  imperativeMoveRef,
   onDeleteMini,
   onPaintTile,
   onSculptStrokeStart,
@@ -680,13 +723,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
       powerPreference: 'high-performance',
-      logarithmicDepthBuffer: true,
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
-    // Compensa a dessaturação natural do ACESFilmic deixando todos os cenários com cores bem mais vivas
-    renderer.domElement.style.filter = 'saturate(1.24) contrast(1.06)';
+    // NeutralToneMapping mantém cores vivas sem a dessaturação do ACESFilmic e
+    // elimina o CSS `filter: saturate/contrast` no <canvas> (que forçava cópia
+    // offscreen de tela inteira no compositor do Chrome a cada frame).
+    renderer.toneMapping = THREE.NeutralToneMapping;
+    renderer.toneMappingExposure = 1.14;
     // Keep the CSS resolution intact while allowing the GPU workload to adapt.
     // This is considerably cheaper than dropping animation/simulation frames.
     const maxPixelRatio = isSoftwareGl ? 0.85 : Math.min(window.devicePixelRatio || 1, 1.25);
@@ -727,7 +770,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const initialCenterX = (initialCols - 1) / 2;
     const initialCenterZ = (initialRows - 1) / 2;
     const aspect = (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight);
-    const camera = new THREE.PerspectiveCamera(42, aspect, 0.1, 160);
+    const camera = new THREE.PerspectiveCamera(42, aspect, 0.18, 180);
     camera.position.set(initialCenterX + 9.5, 14.5, initialCenterZ + 11.5);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -800,11 +843,70 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const _shoulderLook = new THREE.Vector3();
     const _shoulderRayDir = new THREE.Vector3();
     const _shoulderRaycaster = new THREE.Raycaster();
+    const _shoulderBoxHit = new THREE.Vector3();
+    const _occFocus = new THREE.Vector3();
+    const _occDir = new THREE.Vector3();
+    const _occRay = new THREE.Ray();
+    const _occHit = new THREE.Vector3();
+    const _occExpanded = new THREE.Box3();
+    const _occSize = new THREE.Vector3();
+    const _occPadVec = new THREE.Vector3(0.85, 0.45, 0.85);
     const _fpDesiredPos = new THREE.Vector3();
     const _fpDesiredLook = new THREE.Vector3();
     let shoulderCurrentDist = 3.5;
     let shoulderTargetDist = 3.5;
     let shoulderRayAccum = 0.05;
+
+    // Pool estável de PointLights para tochas/braseiros: evita alternar `.visible`
+    // no frustum culling (que mudava NUM_POINT_LIGHTS e recompilava shaders ao girar a câmera).
+    const MAX_TILE_LIGHT_POOL = 8;
+    const tileLightPool: THREE.PointLight[] = [];
+    const activeTileLightCandidates: Array<{
+      ls: {
+        x: number;
+        y: number;
+        z: number;
+        color: number;
+        baseIntensity: number;
+        distance: number;
+        decay: number;
+        hasFlame: boolean;
+      };
+      distSq: number;
+      idx: number;
+    }> = [];
+    const syncTileLightPoolSize = () => {
+      let needed = 0;
+      tileEntries.forEach((t) => {
+        if (t.tileLightSource) needed += 1;
+      });
+      miniEntries.forEach((m) => {
+        if (m.ceilingLightSource) needed += 1;
+      });
+      const targetCount = Math.min(MAX_TILE_LIGHT_POOL, needed);
+      while (tileLightPool.length < targetCount) {
+        const light = new THREE.PointLight(0xff8c32, 0, 6, 1.8);
+        light.visible = true;
+        scene.add(light);
+        tileLightPool.push(light);
+      }
+      while (tileLightPool.length > targetCount) {
+        const removed = tileLightPool.pop()!;
+        scene.remove(removed);
+      }
+    };
+
+    // Contadores leves para diagnóstico de travadas (> 38 ms) em tempo real.
+    let perfSyncMinisCount = 0;
+    let perfSyncMinisMs = 0;
+    let perfLodSwapsCount = 0;
+    const perfLodSwapNames: string[] = [];
+    let perfResizedThisFrame = false;
+    let cachedTreeAnchors: Array<{ x: number; z: number }> = [];
+    let didInitialEnvSync = false;
+    let lastAppliedGmLayer: 'all' | 'characters' | 'props' = 'all';
+    let layerVisualsDirty = false;
+    let anyCamFadedActive = false;
     // Câmera que segue o personagem: presa a ele no plano horizontal e só o
     // deslocamento relativo (giro/colisão) e a altura são suavizados. Seguir
     // com lerp na posição absoluta deixa um atraso ~v·dt/2 que muda a cada
@@ -916,14 +1018,154 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     cloudDomeMesh.renderOrder = 2;
     atmosphereGroup.add(cloudDomeMesh);
 
-    // 0b. Simple modular block room (wood for house/tavern, masonry for the others)
+    // 0b. Casca externa justa para interiores (fundo quente atrás das janelas, sem caixa gigante sobrando!)
     const interiorBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const interiorBackdropMat = new THREE.MeshBasicMaterial({
+      color: 0x160d07,
+      side: THREE.BackSide,
+      fog: false,
+    });
+    const interiorBackdropMats: THREE.MeshBasicMaterial[] = [
+      interiorBackdropMat,
+      interiorBackdropMat,
+      interiorBackdropMat,
+      interiorBackdropMat,
+      interiorBackdropMat,
+      interiorBackdropMat,
+    ];
     const interiorRoomMesh = new THREE.Mesh(
       interiorBoxGeo,
       getInteriorRoomMaterials('interior-wood')
     );
     interiorRoomMesh.visible = false;
     atmosphereGroup.add(interiorRoomMesh);
+
+    // 0c. Teto de madeira com vigas aparentes estilo Zelda (encaixa rente no topo das paredes 3D
+    // e desaparece automaticamente na visão de cima ou quando a câmera sobe acima do teto!)
+    const interiorCeilingGroup = new THREE.Group();
+    interiorCeilingGroup.visible = false;
+    atmosphereGroup.add(interiorCeilingGroup);
+    let interiorCeilingSignature = '';
+    const interiorCeilingDisposables: Array<{ dispose: () => void }> = [];
+
+    const createInteriorCeilingPlankTexture = (env: SceneEnvironment) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 512;
+      canvas.height = 512;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        const isStone = env === 'interior-castle';
+        const isMansion = env === 'interior-mansion';
+        ctx.fillStyle = isStone ? '#25262e' : isMansion ? '#261d18' : '#4a2c17';
+        ctx.fillRect(0, 0, 512, 512);
+        const plankH = 64;
+        for (let row = 0; row < 8; row++) {
+          const y = row * plankH;
+          const shade = ((row * 37) % 19) - 9;
+          if (isStone) {
+            ctx.fillStyle = `rgb(${40 + shade}, ${42 + shade}, ${49 + shade})`;
+          } else if (isMansion) {
+            ctx.fillStyle = `rgb(${42 + shade}, ${31 + shade}, ${26 + shade})`;
+          } else {
+            ctx.fillStyle = `rgb(${78 + shade}, ${47 + Math.round(shade * 0.6)}, ${25 + Math.round(shade * 0.35)})`;
+          }
+          ctx.fillRect(0, y + 2, 512, plankH - 4);
+          // Veios sutis de madeira
+          ctx.strokeStyle = isStone ? 'rgba(18,20,26,0.22)' : 'rgba(26,12,4,0.28)';
+          ctx.lineWidth = 1.5;
+          for (let g = 0; g < 6; g++) {
+            const gy = y + 8 + g * 9 + ((row + g) % 3);
+            ctx.beginPath();
+            ctx.moveTo(0, gy);
+            ctx.bezierCurveTo(170, gy + ((g % 2) ? 3 : -3), 340, gy - ((g % 2) ? 3 : -3), 512, gy);
+            ctx.stroke();
+          }
+          // Junta horizontal escura entre tábuas
+          ctx.fillStyle = isStone ? '#17181e' : '#1d0e05';
+          ctx.fillRect(0, y, 512, 3);
+          // Emendas verticais alternadas
+          const splitX = ((row * 173 + 96) % 420) + 46;
+          ctx.fillRect(splitX, y, 3, plankH);
+        }
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = 4;
+      return tex;
+    };
+
+    const rebuildInteriorCeiling = (curCols: number, curRows: number, env: SceneEnvironment) => {
+      const sig = `${curCols}x${curRows}:${env}`;
+      if (sig === interiorCeilingSignature) return;
+      interiorCeilingSignature = sig;
+      while (interiorCeilingGroup.children.length > 0) {
+        interiorCeilingGroup.remove(interiorCeilingGroup.children[0]);
+      }
+      while (interiorCeilingDisposables.length > 0) {
+        interiorCeilingDisposables.pop()?.dispose();
+      }
+
+      const cx = (curCols - 1) / 2;
+      const cz = (curRows - 1) / 2;
+      const ceilingY = BASE_THICKNESS + 3.12; // 3.26: encaixa rente no topo das paredes de 3.13!
+
+      const plankTex = createInteriorCeilingPlankTexture(env);
+      plankTex.repeat.set(Math.max(2, curCols / 2.6), Math.max(2, curRows / 2.6));
+      interiorCeilingDisposables.push(plankTex);
+
+      // Forro de tábuas voltado para baixo (FrontSide -> transparente se olhado de cima!)
+      const slabGeo = new THREE.PlaneGeometry(curCols + 0.72, curRows + 0.72);
+      const slabMat = new THREE.MeshStandardMaterial({
+        map: plankTex,
+        roughness: 0.86,
+        metalness: 0.04,
+        side: THREE.FrontSide,
+      });
+      interiorCeilingDisposables.push(slabGeo, slabMat);
+      const slabMesh = new THREE.Mesh(slabGeo, slabMat);
+      slabMesh.rotation.x = Math.PI / 2;
+      slabMesh.position.set(cx, ceilingY + 0.07, cz);
+      slabMesh.receiveShadow = false;
+      interiorCeilingGroup.add(slabMesh);
+
+      // Vigas aparentes de carvalho escuro com textura real de madeira (estilo casa medieval do Zelda)
+      const beamColor =
+        env === 'interior-castle' ? 0x3b3e4a : env === 'interior-mansion' ? 0x453128 : 0x6b3e1d;
+      const beamMat = new THREE.MeshStandardMaterial({
+        map: env === 'interior-castle' ? textures.stoneMap : textures.woodMap,
+        color: beamColor,
+        roughness: 0.84,
+        metalness: 0.05,
+      });
+      interiorCeilingDisposables.push(beamMat);
+
+      const addBeam = (w: number, h: number, d: number, x: number, y: number, z: number) => {
+        const g = new THREE.BoxGeometry(w, h, d);
+        interiorCeilingDisposables.push(g);
+        const m = new THREE.Mesh(g, beamMat);
+        m.position.set(x, y, z);
+        interiorCeilingGroup.add(m);
+      };
+
+      // Beiral perimetral selando os 4 encontros parede-teto (zero fresta!)
+      addBeam(curCols + 0.72, 0.22, 0.30, cx, ceilingY - 0.02, -0.22);
+      addBeam(curCols + 0.72, 0.22, 0.30, cx, ceilingY - 0.02, curRows - 0.78);
+      addBeam(0.30, 0.22, curRows + 0.72, -0.22, ceilingY - 0.02, cz);
+      addBeam(0.30, 0.22, curRows + 0.72, curCols - 0.78, ceilingY - 0.02, cz);
+
+      // Vigas transversais grossas a cada 3 tiles (estilo casa medieval do Zelda)
+      for (let bx = 2.5; bx <= curCols - 2.5; bx += 3.0) {
+        addBeam(0.22, 0.22, curRows + 0.4, bx, ceilingY - 0.03, cz);
+      }
+
+      // Duas terças longitudinais cruzando as vigas no alto do teto
+      const zBeam1 = Math.max(1.5, curRows * 0.32 - 0.5);
+      const zBeam2 = Math.min(curRows - 2.5, curRows * 0.68 - 0.5);
+      addBeam(curCols + 0.4, 0.16, 0.18, cx, ceilingY + 0.01, zBeam1);
+      addBeam(curCols + 0.4, 0.16, 0.18, cx, ceilingY + 0.01, zBeam2);
+    };
 
     // 1. Distant shader starfield: fixed pixel-size points never stretch at the pole.
     const starCount = 3600;
@@ -1499,24 +1741,27 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         volcanoGroup.visible = false;
         hurricaneGroup.visible = false;
         interiorRoomMesh.visible = true;
-        interiorRoomMesh.material = getInteriorRoomMaterials(env);
-        const roomW = Math.max(curCols, 14) + 8;
-        const roomD = Math.max(curRows, 14) + 8;
-        const roomH = 12.5;
+        interiorRoomMesh.material =
+          env === 'interior-wood' ? interiorBackdropMats : getInteriorRoomMaterials(env);
+        const roomW = curCols + 0.86;
+        const roomD = curRows + 0.86;
+        const roomH = 3.56;
         interiorRoomMesh.scale.set(roomW, roomH, roomD);
-        interiorRoomMesh.position.set(cx, roomH / 2 - 1.2, cz);
+        interiorRoomMesh.position.set(cx, roomH / 2 - 0.14, cz);
+        rebuildInteriorCeiling(curCols, curRows, env);
+        interiorCeilingGroup.visible = true;
 
         if (env === 'interior-wood') {
-          scene.background = new THREE.Color(0x1c120b);
-          scene.fog = new THREE.FogExp2(0x23160d, 0.008);
-          hemiLight.color.setHex(0xffd9a0);
-          hemiLight.groundColor.setHex(0x3b2618);
-          hemiLight.intensity = 1.0;
-          keyLight.color.setHex(0xffe4b5);
-          keyLight.intensity = 1.9;
-          keyLight.position.set(cx + 6, 18, cz + 6);
-          rimLight.color.setHex(0xf59e0b);
-          rimLight.intensity = 0.55;
+          scene.background = new THREE.Color(0x120a05);
+          scene.fog = new THREE.FogExp2(0x1f1108, 0.0055);
+          hemiLight.color.setHex(0xffcb8c);
+          hemiLight.groundColor.setHex(0x4d2812);
+          hemiLight.intensity = 0.92;
+          keyLight.color.setHex(0xffd28c);
+          keyLight.intensity = 1.65;
+          keyLight.position.set(cx + 5, 14, cz + 5);
+          rimLight.color.setHex(0xf97316);
+          rimLight.intensity = 0.75;
         } else if (env === 'interior-mansion') {
           scene.background = new THREE.Color(0x0d1514);
           scene.fog = new THREE.FogExp2(0x111c1a, 0.013);
@@ -1546,6 +1791,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       // Outdoor environments with detailed procedural cloud sky dome
       interiorRoomMesh.visible = false;
+      interiorCeilingGroup.visible = false;
       skyDomeMesh.visible = true;
       cloudDomeMesh.visible = true;
       skyDomeMesh.position.set(cx, 0, cz);
@@ -2289,75 +2535,215 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       rebuildAmbientWildlife(state);
     };
 
-    // 🦋🐦✨ Vida ambiente 3D: borboletas + pássaros de manhã/dia, vagalumes brilhando à noite
+    // 🦋🐦✨ Vida ambiente 3D estilizada: borboletas pintadas, pássaros esculpidos e vagalumes delicados
     const ambientWildlifeRoot = new THREE.Group();
     const dayWildlifeGroup = new THREE.Group();
     const nightFirefliesGroup = new THREE.Group();
     ambientWildlifeRoot.add(dayWildlifeGroup, nightFirefliesGroup);
     tilesRoot.add(ambientWildlifeRoot);
 
-    // Textura radial brilhante para os vagalumes noturnos
+    const wildlifeDisposables: Array<{ dispose: () => void }> = [];
+
+    // Textura radial delicada para vagalumes (núcleo dourado nítido + halo quente suave, sem borrão verde gigante)
     const fireflyCanvas = document.createElement('canvas');
     fireflyCanvas.width = 64;
     fireflyCanvas.height = 64;
     const fCtx = fireflyCanvas.getContext('2d');
     if (fCtx) {
-      const grad = fCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
-      grad.addColorStop(0, 'rgba(255, 255, 220, 1)');
-      grad.addColorStop(0.28, 'rgba(225, 255, 115, 0.92)');
-      grad.addColorStop(0.6, 'rgba(180, 240, 70, 0.32)');
-      grad.addColorStop(1, 'rgba(120, 210, 40, 0)');
+      const grad = fCtx.createRadialGradient(32, 32, 1, 32, 32, 30);
+      grad.addColorStop(0.0, 'rgba(255, 254, 224, 1.0)');
+      grad.addColorStop(0.16, 'rgba(255, 228, 102, 0.98)');
+      grad.addColorStop(0.40, 'rgba(218, 245, 78, 0.42)');
+      grad.addColorStop(0.72, 'rgba(170, 220, 48, 0.09)');
+      grad.addColorStop(1.0, 'rgba(140, 200, 40, 0.0)');
       fCtx.fillStyle = grad;
       fCtx.fillRect(0, 0, 64, 64);
     }
     const fireflyTex = new THREE.CanvasTexture(fireflyCanvas);
     fireflyTex.colorSpace = THREE.SRGBColorSpace;
+    wildlifeDisposables.push(fireflyTex);
     const fireflyBaseMat = new THREE.SpriteMaterial({
       map: fireflyTex,
-      color: 0xeaff80,
+      color: 0xffe97a,
       transparent: true,
       opacity: 0.95,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      toneMapped: false,
     });
+    wildlifeDisposables.push(fireflyBaseMat);
 
-    const createWingGeo = (sign: number, w: number, h: number): THREE.BufferGeometry => {
-      const geo = new THREE.BufferGeometry();
-      const verts = new Float32Array([
-        0, 0, h * 0.35,
-        sign * w, 0.015, h * 0.65,
-        sign * w * 0.85, 0, -h * 0.55,
-        0, 0, h * 0.35,
-        sign * w * 0.85, 0, -h * 0.55,
-        0, 0, -h * 0.45,
-      ]);
-      geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
-      geo.computeVertexNormals();
+    // Textura pintada de asa de borboleta (asa anterior + asa posterior recortada com nervuras e pintinhas!)
+    const createButterflyWingTexture = (primary: string, accent: string, rim: string) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 128;
+      canvas.height = 128;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, 128, 128);
+        // Asa superior (forewing) ancorada na borda esquerda (x=4 = corpo)
+        const foreGrad = ctx.createRadialGradient(22, 46, 6, 66, 42, 74);
+        foreGrad.addColorStop(0, accent);
+        foreGrad.addColorStop(0.55, primary);
+        foreGrad.addColorStop(1, rim);
+        ctx.fillStyle = foreGrad;
+        ctx.beginPath();
+        ctx.moveTo(4, 62);
+        ctx.bezierCurveTo(18, 12, 92, 2, 122, 28);
+        ctx.bezierCurveTo(126, 52, 98, 72, 4, 68);
+        ctx.closePath();
+        ctx.fill();
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = rim;
+        ctx.stroke();
+
+        // Asa inferior (hindwing) mais arredondada e delicada
+        const hindGrad = ctx.createRadialGradient(24, 84, 5, 58, 92, 52);
+        hindGrad.addColorStop(0, accent);
+        hindGrad.addColorStop(0.6, primary);
+        hindGrad.addColorStop(1, rim);
+        ctx.fillStyle = hindGrad;
+        ctx.beginPath();
+        ctx.moveTo(4, 68);
+        ctx.bezierCurveTo(78, 66, 108, 92, 82, 118);
+        ctx.bezierCurveTo(50, 126, 16, 106, 4, 80);
+        ctx.closePath();
+        ctx.fill();
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = rim;
+        ctx.stroke();
+
+        // Nervuras sutis + pontinhos brancos nas bordas (visual artesanal RPG/Zelda!)
+        ctx.strokeStyle = 'rgba(28, 18, 14, 0.55)';
+        ctx.lineWidth = 2;
+        for (const [tx, ty] of [[106, 30], [102, 52], [80, 96], [56, 112]]) {
+          ctx.beginPath();
+          ctx.moveTo(8, 66);
+          ctx.quadraticCurveTo(tx * 0.52, (66 + ty) * 0.48, tx, ty);
+          ctx.stroke();
+        }
+        ctx.fillStyle = 'rgba(255, 252, 240, 0.88)';
+        for (const [dx, dy, r] of [[108, 26, 4.2], [112, 40, 3.6], [100, 52, 3.0], [82, 100, 3.4], [64, 110, 3.0]]) {
+          ctx.beginPath();
+          ctx.arc(dx, dy, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      wildlifeDisposables.push(tex);
+      return tex;
+    };
+
+    // Textura pintada de asa de pássaro com penas primárias e pontas contrastantes
+    const createBirdWingTexture = (base: string, mid: string, tip: string) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 128;
+      canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, 128, 64);
+        const grad = ctx.createLinearGradient(0, 32, 126, 32);
+        grad.addColorStop(0.0, base);
+        grad.addColorStop(0.58, mid);
+        grad.addColorStop(1.0, tip);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(2, 20);
+        ctx.bezierCurveTo(38, 6, 94, 10, 124, 24);
+        ctx.bezierCurveTo(116, 42, 86, 56, 48, 54);
+        ctx.bezierCurveTo(26, 52, 10, 44, 2, 42);
+        ctx.closePath();
+        ctx.fill();
+        // Traços suaves de penas
+        ctx.strokeStyle = 'rgba(20, 20, 26, 0.24)';
+        ctx.lineWidth = 2;
+        for (let f = 1; f <= 5; f++) {
+          const fx = 22 + f * 18;
+          ctx.beginPath();
+          ctx.moveTo(fx - 10, 22);
+          ctx.quadraticCurveTo(fx, 34, fx + 6, 48);
+          ctx.stroke();
+        }
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      wildlifeDisposables.push(tex);
+      return tex;
+    };
+
+    // Geometrias com pivô na borda interna (x=0) para bater asas naturalmente a partir do corpo!
+    const makePivotedWingPlane = (sign: 1 | -1, w: number, h: number) => {
+      const geo = new THREE.PlaneGeometry(w, h);
+      geo.rotateX(-Math.PI / 2);
+      geo.translate(sign * (w / 2), 0, 0);
+      if (sign === -1) {
+        const uv = geo.attributes.uv;
+        for (let i = 0; i < uv.count; i++) {
+          uv.setX(i, 1 - uv.getX(i));
+        }
+      }
+      wildlifeDisposables.push(geo);
       return geo;
     };
-    const butterflyWingLGeo = createWingGeo(-1, 0.095, 0.11);
-    const butterflyWingRGeo = createWingGeo(1, 0.095, 0.11);
-    const birdBodyGeo = new THREE.ConeGeometry(0.032, 0.16, 5);
-    birdBodyGeo.rotateX(Math.PI / 2);
-    const birdWingLGeo = createWingGeo(-1, 0.22, 0.09);
-    const birdWingRGeo = createWingGeo(1, 0.22, 0.09);
 
-    const butterflyPalette = [0xf6cf65, 0x67d8f7, 0xfb923c, 0xf5e9c8, 0xd8b4fe];
-    const butterflyMats = butterflyPalette.map(
-      (hex) =>
-        new THREE.MeshBasicMaterial({
-          color: hex,
-          side: THREE.DoubleSide,
-        })
-    );
-    const birdPalette = [0xf7f2e4, 0xdbeafe, 0x93c5fd, 0xfde68a];
-    const birdMats = birdPalette.map(
-      (hex) =>
-        new THREE.MeshBasicMaterial({
-          color: hex,
-          side: THREE.DoubleSide,
-        })
-    );
+    const butterflyWingLGeo = makePivotedWingPlane(-1, 0.145, 0.155);
+    const butterflyWingRGeo = makePivotedWingPlane(1, 0.145, 0.155);
+    const butterflyBodyGeo = new THREE.CapsuleGeometry(0.011, 0.085, 3, 6);
+    butterflyBodyGeo.rotateX(Math.PI / 2);
+    const butterflyBodyMat = new THREE.MeshStandardMaterial({ color: 0x261a16, roughness: 0.7 });
+    wildlifeDisposables.push(butterflyBodyGeo, butterflyBodyMat);
+
+    const butterflySpecs: Array<[string, string, string, number]> = [
+      ['#f97316', '#fde047', '#29150b', 0x451a03], // Monarca Laranja & Ouro
+      ['#38bdf8', '#bae6fd', '#0f294a', 0x082f49], // Morpho Azul-Turquesa
+      ['#facc15', '#fef08a', '#422006', 0x422006], // Dourada do Sol
+      ['#c084fc', '#f3e8ff', '#3b0764', 0x2e1065], // Lavanda Real
+      ['#fef3c7', '#ffffff', '#78350f', 0x451a03], // Creme & Âmbar
+    ];
+    const butterflyMats = butterflySpecs.map(([p, a, r, em]) => {
+      const mat = new THREE.MeshStandardMaterial({
+        map: createButterflyWingTexture(p, a, r),
+        alphaTest: 0.35,
+        transparent: false,
+        side: THREE.DoubleSide,
+        roughness: 0.55,
+        emissive: em,
+        emissiveIntensity: 0.35,
+      });
+      wildlifeDisposables.push(mat);
+      return mat;
+    });
+
+    const birdBodyGeo = new THREE.SphereGeometry(0.068, 10, 8);
+    birdBodyGeo.scale(0.86, 0.78, 1.75);
+    const birdHeadGeo = new THREE.SphereGeometry(0.048, 8, 8);
+    const birdBeakGeo = new THREE.ConeGeometry(0.016, 0.058, 5);
+    birdBeakGeo.rotateX(Math.PI / 2);
+    const birdTailGeo = new THREE.BoxGeometry(0.095, 0.012, 0.11);
+    const birdWingLGeo = makePivotedWingPlane(-1, 0.28, 0.135);
+    const birdWingRGeo = makePivotedWingPlane(1, 0.28, 0.135);
+    const birdBeakMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.45 });
+    wildlifeDisposables.push(birdBodyGeo, birdHeadGeo, birdBeakGeo, birdTailGeo, birdBeakMat);
+
+    const birdSpecs: Array<{ body: number; belly: number; wBase: string; wMid: string; wTip: string }> = [
+      { body: 0xf8fafc, belly: 0xe2e8f0, wBase: '#f8fafc', wMid: '#cbd5e1', wTip: '#334155' }, // Gaivota Costeira
+      { body: 0x3b82f6, belly: 0x93c5fd, wBase: '#60a5fa', wMid: '#2563eb', wTip: '#1e3a8a' }, // Pássaro Azul-Real
+      { body: 0x92400e, belly: 0xf97316, wBase: '#b45309', wMid: '#78350f', wTip: '#29150b' }, // Pisco Peito-Laranja
+      { body: 0xd6b88e, belly: 0xfef3c7, wBase: '#e7cfa6', wMid: '#a16207', wTip: '#451a03' }, // Pardal Dourado
+    ];
+    const birdMatPacks = birdSpecs.map((spec) => {
+      const bodyMat = new THREE.MeshStandardMaterial({ color: spec.body, roughness: 0.72 });
+      const headMat = new THREE.MeshStandardMaterial({ color: spec.belly, roughness: 0.72 });
+      const wingMat = new THREE.MeshStandardMaterial({
+        map: createBirdWingTexture(spec.wBase, spec.wMid, spec.wTip),
+        alphaTest: 0.35,
+        side: THREE.DoubleSide,
+        roughness: 0.68,
+      });
+      wildlifeDisposables.push(bodyMat, headMat, wingMat);
+      return { bodyMat, headMat, wingMat };
+    });
 
     interface AmbientButterfly {
       group: THREE.Group;
@@ -2413,7 +2799,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const idStr = `${m.assetId || ''} ${m.remoteUrl || ''} ${m.name || ''}`.toLowerCase();
         if (m.assetId === 'ambient-butterflies' || /borboleta|butterfl/.test(idStr)) {
           const sy = getSurfaceYForCoord(state, m.x, m.z);
-          treeAnchors.push({ x: m.x, y: sy + 0.9, z: m.z, count: 2 });
+          treeAnchors.push({ x: m.x, y: sy + 0.95, z: m.z, count: 2 });
           sigParts.push(`bf:${m.id}:${Math.round(m.x)},${Math.round(m.z)}`);
         } else if (m.assetId === 'ambient-birds' || /pássaro|passaro|bird/.test(idStr)) {
           const sy = getSurfaceYForCoord(state, m.x, m.z);
@@ -2421,7 +2807,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           sigParts.push(`bd:${m.id}:${Math.round(m.x)},${Math.round(m.z)}`);
         } else if (/(tree|pine|bush_flowers|flowers|arvore|árvore|flor)/.test(idStr)) {
           const sy = getSurfaceYForCoord(state, m.x, m.z);
-          treeAnchors.push({ x: m.x, y: sy + 1.35, z: m.z, count: 1 });
+          treeAnchors.push({ x: m.x, y: sy + 1.25, z: m.z, count: 1 });
           sigParts.push(`tr:${m.id}:${Math.round(m.x)},${Math.round(m.z)}`);
         }
       }
@@ -2443,12 +2829,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       const curCols = state.cols || boardCols;
       const curRows = state.rows || boardRows;
-      // Fallback caso o mapa tenha poucas árvores: alguns pontos floridos no centro
       if (treeAnchors.length === 0) {
         for (let i = 0; i < 4; i++) {
           const fx = curCols * (0.25 + (i % 2) * 0.5);
           const fz = curRows * (0.25 + Math.floor(i / 2) * 0.5);
-          treeAnchors.push({ x: fx, y: getSurfaceYForCoord(state, fx, fz) + 0.85, z: fz, count: 2 });
+          treeAnchors.push({ x: fx, y: getSurfaceYForCoord(state, fx, fz) + 0.9, z: fz, count: 2 });
         }
       }
 
@@ -2463,10 +2848,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const f1 = r1 < 0 ? r1 + 1 : r1;
           const mat = butterflyMats[ambientButterflies.length % butterflyMats.length];
           const group = new THREE.Group();
+          const body = new THREE.Mesh(butterflyBodyGeo, butterflyBodyMat);
           const wingL = new THREE.Mesh(butterflyWingLGeo, mat);
           const wingR = new THREE.Mesh(butterflyWingRGeo, mat);
-          group.add(wingL, wingR);
-          const sc = 0.85 + f1 * 0.45;
+          wingL.position.set(-0.008, 0.004, 0);
+          wingR.position.set(0.008, 0.004, 0);
+          group.add(body, wingL, wingR);
+          const sc = 0.85 + f1 * 0.35;
           group.scale.setScalar(sc);
           dayWildlifeGroup.add(group);
           ambientButterflies.push({
@@ -2476,26 +2864,35 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             cx: anchor.x + (f1 - 0.5) * 1.4,
             cy: anchor.y + (k % 2) * 0.45,
             cz: anchor.z + ((bSeed % 5) - 2) * 0.35,
-            radiusX: 0.75 + f1 * 1.15,
-            radiusZ: 0.65 + ((bSeed * 0.37) % 1) * 1.1,
-            speed: 0.65 + f1 * 0.55,
+            radiusX: 0.8 + f1 * 1.15,
+            radiusZ: 0.7 + ((bSeed * 0.37) % 1) * 1.1,
+            speed: 0.55 + f1 * 0.42,
             phase: bSeed * 1.9,
-            flapSpeed: 13 + f1 * 6,
+            flapSpeed: 12 + f1 * 5,
           });
         }
       }
 
-      // Pássaros pequenos planando acima das árvores e do mar (quantidade leve e natural)
+      // Pássaros esculpidos planando e batendo asas suavemente acima das copas e da baía
       const totalBirds = Math.min(6, 4 + birdAnchors.length);
       for (let i = 0; i < totalBirds; i++) {
         const customAnchor = birdAnchors.length > 0 && i >= 4 ? birdAnchors[(i - 4) % birdAnchors.length] : null;
-        const mat = birdMats[i % birdMats.length];
+        const pack = birdMatPacks[i % birdMatPacks.length];
         const group = new THREE.Group();
-        const body = new THREE.Mesh(birdBodyGeo, mat);
-        const wingL = new THREE.Mesh(birdWingLGeo, mat);
-        const wingR = new THREE.Mesh(birdWingRGeo, mat);
-        group.add(body, wingL, wingR);
-        const sc = 0.75 + ((i * 0.29) % 0.55);
+        const body = new THREE.Mesh(birdBodyGeo, pack.bodyMat);
+        const head = new THREE.Mesh(birdHeadGeo, pack.headMat);
+        head.position.set(0, 0.025, 0.115);
+        const beak = new THREE.Mesh(birdBeakGeo, birdBeakMat);
+        beak.position.set(0, 0.018, 0.175);
+        const tail = new THREE.Mesh(birdTailGeo, pack.bodyMat);
+        tail.position.set(0, 0.006, -0.145);
+        tail.rotation.x = 0.12;
+        const wingL = new THREE.Mesh(birdWingLGeo, pack.wingMat);
+        const wingR = new THREE.Mesh(birdWingRGeo, pack.wingMat);
+        wingL.position.set(-0.04, 0.015, 0.01);
+        wingR.position.set(0.04, 0.015, 0.01);
+        group.add(body, head, beak, tail, wingL, wingR);
+        const sc = 0.85 + ((i * 0.23) % 0.42);
         group.scale.setScalar(sc);
         dayWildlifeGroup.add(group);
         ambientBirds.push({
@@ -2503,47 +2900,44 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           wingL,
           wingR,
           cx: customAnchor ? customAnchor.x : curCols * (0.28 + ((i * 0.37) % 0.48)),
-          cy: customAnchor ? customAnchor.y + (i % 3) * 0.8 : 4.6 + (i % 5) * 0.95,
+          cy: customAnchor ? customAnchor.y + (i % 3) * 0.8 : 4.8 + (i % 5) * 0.9,
           cz: customAnchor ? customAnchor.z : curRows * (0.28 + ((i * 0.53) % 0.48)),
-          radiusX: customAnchor ? 2.4 + (i % 3) * 0.9 : 4.2 + (i % 4) * 2.1,
-          radiusZ: customAnchor ? 2.1 + (i % 2) * 0.8 : 3.8 + ((i + 2) % 4) * 1.9,
-          speed: 0.24 + (i % 4) * 0.055,
+          radiusX: customAnchor ? 2.5 + (i % 3) * 0.9 : 4.5 + (i % 4) * 2.0,
+          radiusZ: customAnchor ? 2.2 + (i % 2) * 0.8 : 4.0 + ((i + 2) % 4) * 1.8,
+          speed: 0.22 + (i % 4) * 0.05,
           phase: i * 1.43,
           dir: i % 2 === 0 ? 1 : -1,
         });
       }
 
-      // ✨ Vagalumes noturnos brilhando suavemente perto das árvores, flores e gramados
+      // ✨ Vagalumes noturnos delicados com núcleo dourado nítido e pulso suave
       let fSeed = 1;
       for (const anchor of treeAnchors) {
-        if (ambientFireflies.length >= 18) break;
-        const perAnchor = 1;
-        for (let k = 0; k < perAnchor && ambientFireflies.length < 18; k++) {
-          fSeed += 1;
-          const r1 = (Math.sin(fSeed * 91.7 + anchor.x * 43.3) * 29183.51) % 1;
-          const f1 = r1 < 0 ? r1 + 1 : r1;
-          const r2 = (Math.sin(fSeed * 173.1 + anchor.z * 61.9) * 18421.37) % 1;
-          const f2 = r2 < 0 ? r2 + 1 : r2;
-          const mat = fireflyBaseMat.clone();
-          mat.color.setHex(fSeed % 3 === 0 ? 0xffe47a : 0xd8ff6e);
-          const sprite = new THREE.Sprite(mat);
-          const baseScale = 0.16 + f1 * 0.16;
-          sprite.scale.setScalar(baseScale);
-          nightFirefliesGroup.add(sprite);
-          ambientFireflies.push({
-            sprite,
-            mat,
-            cx: anchor.x + (f1 - 0.5) * 2.4,
-            cy: anchor.y - 0.25 + f2 * 1.15,
-            cz: anchor.z + (f2 - 0.5) * 2.4,
-            rx: 0.55 + f1 * 1.1,
-            rz: 0.55 + f2 * 1.1,
-            speed: 0.35 + f1 * 0.4,
-            phase: fSeed * 1.7,
-            blinkSpeed: 1.6 + f2 * 1.9,
-            baseScale,
-          });
-        }
+        if (ambientFireflies.length >= 16) break;
+        fSeed += 1;
+        const r1 = (Math.sin(fSeed * 91.7 + anchor.x * 43.3) * 29183.51) % 1;
+        const f1 = r1 < 0 ? r1 + 1 : r1;
+        const r2 = (Math.sin(fSeed * 173.1 + anchor.z * 61.9) * 18421.37) % 1;
+        const f2 = r2 < 0 ? r2 + 1 : r2;
+        const mat = fireflyBaseMat.clone();
+        mat.color.setHex(fSeed % 3 === 0 ? 0xffe47a : 0xdcff72);
+        const sprite = new THREE.Sprite(mat);
+        const baseScale = 0.10 + f1 * 0.08;
+        sprite.scale.setScalar(baseScale);
+        nightFirefliesGroup.add(sprite);
+        ambientFireflies.push({
+          sprite,
+          mat,
+          cx: anchor.x + (f1 - 0.5) * 2.2,
+          cy: anchor.y - 0.15 + f2 * 0.95,
+          cz: anchor.z + (f2 - 0.5) * 2.2,
+          rx: 0.55 + f1 * 0.95,
+          rz: 0.55 + f2 * 0.95,
+          speed: 0.30 + f1 * 0.32,
+          phase: fSeed * 1.7,
+          blinkSpeed: 1.3 + f2 * 1.4,
+          baseScale,
+        });
       }
     };
     const collisionOverlayRoot = new THREE.Group();
@@ -2636,75 +3030,136 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     );
     raycastFloorPlane.rotation.x = -Math.PI / 2;
     raycastFloorPlane.position.set((initialCols - 1) / 2, 0, (initialRows - 1) / 2);
-    // Pequenas borboletas decorativas, sem colisão ou interação com o tabuleiro.
-    // O voo é animado no loop principal e acompanha as árvores do cenário.
-    const butterflyRoot = new THREE.Group();
-    const butterflies: Array<{ group: THREE.Group; phase: number; radius: number; height: number }> = [];
-    const birds: Array<{ group: THREE.Group; phase: number; radius: number; height: number }> = [];
-    const fireflies: Array<{ group: THREE.Group; phase: number; radius: number; height: number }> = [];
-    const butterflyColors = [0xf9a8d4, 0xfde047, 0xa5f3fc, 0xc4b5fd, 0xfda4af, 0xfef08a];
-    butterflyColors.forEach((color, index) => {
-      const butterfly = new THREE.Group();
-      const wingMaterial = new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide });
-      const bodyMaterial = new THREE.MeshBasicMaterial({ color: 0x51413d });
-      const wingGeometry = new THREE.CircleGeometry(0.075, 8);
-      const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.012, 0.07, 2, 4), bodyMaterial);
-      body.rotation.x = Math.PI / 2;
-      butterfly.add(body);
-      const wings: THREE.Mesh[] = [];
-      for (const side of [-1, 1]) {
-        const wing = new THREE.Mesh(wingGeometry, wingMaterial);
-        wing.position.set(side * 0.055, 0.015, 0);
-        wing.scale.set(1, 0.72, 1);
-        butterfly.add(wing);
-        wings.push(wing);
-      }
-      butterfly.userData.wings = wings;
-      butterflyRoot.add(butterfly);
-      butterflies.push({ group: butterfly, phase: index * 1.7, radius: 0.45 + (index % 3) * 0.18, height: 1.7 + (index % 3) * 0.48 });
+    scene.add(tilesRoot, collisionOverlayRoot, minisRoot, annotationsRoot, attackEffectsRoot, raycastFloorPlane);
+
+    // Barreira invisível reativa no limite do tabuleiro (Modo Game):
+    // fica 100% invisível à distância e revela um campo de energia hexagonal
+    // com onda de impacto quando o jogador se aproxima ou encosta na borda.
+    const BOUNDARY_WALL_HEIGHT = 12.0;
+    const boundaryWallsGroup = new THREE.Group();
+    boundaryWallsGroup.visible = false;
+    const boundaryWallGeo = new THREE.PlaneGeometry(1, 1);
+    const boundaryWallMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      blending: THREE.NormalBlending,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uPlayerPos: { value: new THREE.Vector3() },
+        uTime: { value: 0 },
+        uNearDist: { value: 10 },
+        uTouchBoost: { value: 0 },
+      },
+      vertexShader: `
+        #include <common>
+        #include <logdepthbuf_pars_vertex>
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+          #include <logdepthbuf_vertex>
+        }
+      `,
+      fragmentShader: `
+        #include <common>
+        #include <logdepthbuf_pars_fragment>
+        uniform vec3 uPlayerPos;
+        uniform float uTime;
+        uniform float uNearDist;
+        uniform float uTouchBoost;
+        varying vec3 vWorldPos;
+
+        float hexDist(vec2 p) {
+          p = abs(p);
+          float c = dot(p, normalize(vec2(1.0, 1.7320508)));
+          return max(c, p.x);
+        }
+
+        float hexEdge(vec2 uv) {
+          vec2 r = vec2(1.0, 1.7320508);
+          vec2 h = r * 0.5;
+          vec2 a = mod(uv, r) - h;
+          vec2 b = mod(uv - h, r) - h;
+          vec2 gv = dot(a, a) < dot(b, b) ? a : b;
+          return 0.5 - hexDist(gv);
+        }
+
+        void main() {
+          vec3 delta = vWorldPos - uPlayerPos;
+          float dist3D = length(vec3(delta.x, delta.y * 0.8, delta.z));
+          float radius = mix(3.1, 4.2, uTouchBoost);
+          float radialFade = 1.0 - smoothstep(0.35, radius, dist3D);
+          if (radialFade <= 0.001) discard;
+
+          float groundFade = smoothstep(-1.35, -0.25, delta.y);
+          float topFade = 1.0 - smoothstep(1.6, 3.4, delta.y);
+          float proxStrength = 1.0 - smoothstep(0.55, 4.0, uNearDist);
+
+          float wallU = vWorldPos.x + vWorldPos.z;
+          float edge = hexEdge(vec2(wallU, vWorldPos.y) * 2.1);
+          float hexLine = smoothstep(0.095, 0.015, edge);
+          float scan = 0.85 + 0.15 * sin(vWorldPos.y * 5.0 - uTime * 3.6);
+          float ripple = smoothstep(0.45, 1.0, sin(dist3D * 9.0 - uTime * 9.0))
+            * uTouchBoost
+            * exp(-dist3D * 0.45);
+
+          float veil = (0.22 + hexLine * 0.78 + ripple * 0.9) * scan;
+          float alpha = clamp(
+            veil * radialFade * groundFade * topFade * (0.38 + 0.62 * proxStrength + 0.45 * uTouchBoost),
+            0.0,
+            0.88
+          );
+          if (alpha <= 0.006) discard;
+
+          // Paleta 100% azul (campo azul profundo, linhas azul-elétrico e ondas azul-claro ao encostar)
+          vec3 fieldCol = vec3(0.05, 0.28, 0.78);
+          vec3 lineCol = vec3(0.24, 0.68, 1.0);
+          vec3 touchCol = vec3(0.56, 0.88, 1.0);
+          vec3 col = mix(fieldCol, lineCol, clamp(hexLine * 0.88, 0.0, 1.0));
+          col = mix(col, touchCol, clamp(uTouchBoost * 0.55 + ripple * 0.85, 0.0, 1.0));
+
+          #include <logdepthbuf_fragment>
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
     });
-    const birdRoot = new THREE.Group();
-    for (let index = 0; index < 4; index++) {
-      const bird = new THREE.Group();
-      const bodyMat = new THREE.MeshBasicMaterial({ color: index % 2 ? 0x6b4937 : 0x72584a });
-      const wingMat = new THREE.MeshBasicMaterial({ color: index % 2 ? 0x4b392f : 0x584338, side: THREE.DoubleSide });
-      const body = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 6), bodyMat);
-      body.scale.set(1.35, 0.8, 0.72);
-      bird.add(body);
-      const wingGeo = new THREE.PlaneGeometry(0.14, 0.075);
-      const wings: THREE.Mesh[] = [];
-      for (const side of [-1, 1]) {
-        const wing = new THREE.Mesh(wingGeo, wingMat);
-        wing.position.set(side * 0.07, 0.035, 0);
-        bird.add(wing);
-        wings.push(wing);
-      }
-      const tail = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.12, 5), bodyMat);
-      tail.rotation.z = -Math.PI / 2;
-      tail.position.x = -0.13;
-      bird.add(tail);
-      bird.userData.wings = wings;
-      birdRoot.add(bird);
-      birds.push({ group: bird, phase: index * 1.55, radius: 1.1 + (index % 2) * 0.5, height: 2.6 + (index % 2) * 0.35 });
-    }
-    const fireflyRoot = new THREE.Group();
-    for (let index = 0; index < 8; index++) {
-      const glow = new THREE.Group();
-      const core = new THREE.Mesh(
-        new THREE.SphereGeometry(0.035, 8, 6),
-        new THREE.MeshBasicMaterial({ color: 0xd9ff70, transparent: true, opacity: 0.95 })
-      );
-      const halo = new THREE.Mesh(
-        new THREE.SphereGeometry(0.12, 8, 6),
-        new THREE.MeshBasicMaterial({ color: 0xbaff45, transparent: true, opacity: 0.16, depthWrite: false })
-      );
-      glow.add(halo, core);
-      fireflyRoot.add(glow);
-      fireflies.push({ group: glow, phase: index * 1.13, radius: 0.55 + (index % 3) * 0.24, height: 0.7 + (index % 4) * 0.38 });
-    }
-    const ambientCrittersRoot = new THREE.Group();
-    ambientCrittersRoot.add(butterflyRoot, birdRoot, fireflyRoot);
-    scene.add(tilesRoot, collisionOverlayRoot, minisRoot, annotationsRoot, attackEffectsRoot, raycastFloorPlane, ambientCrittersRoot);
+    const makeBoundaryWall = () => {
+      const mesh = new THREE.Mesh(boundaryWallGeo, boundaryWallMat);
+      mesh.renderOrder = 12;
+      mesh.frustumCulled = false;
+      mesh.raycast = () => {};
+      boundaryWallsGroup.add(mesh);
+      return mesh;
+    };
+    const boundaryWallNorth = makeBoundaryWall();
+    const boundaryWallSouth = makeBoundaryWall();
+    const boundaryWallWest = makeBoundaryWall();
+    const boundaryWallEast = makeBoundaryWall();
+    const syncBoundaryWalls = (cols: number, rows: number) => {
+      const cx = (cols - 1) / 2;
+      const cz = (rows - 1) / 2;
+      const yMid = 3.5;
+      boundaryWallNorth.position.set(cx, yMid, -0.5);
+      boundaryWallNorth.rotation.set(0, 0, 0);
+      boundaryWallNorth.scale.set(cols, BOUNDARY_WALL_HEIGHT, 1);
+
+      boundaryWallSouth.position.set(cx, yMid, rows - 0.5);
+      boundaryWallSouth.rotation.set(0, Math.PI, 0);
+      boundaryWallSouth.scale.set(cols, BOUNDARY_WALL_HEIGHT, 1);
+
+      boundaryWallWest.position.set(-0.5, yMid, cz);
+      boundaryWallWest.rotation.set(0, Math.PI / 2, 0);
+      boundaryWallWest.scale.set(rows, BOUNDARY_WALL_HEIGHT, 1);
+
+      boundaryWallEast.position.set(cols - 0.5, yMid, cz);
+      boundaryWallEast.rotation.set(0, -Math.PI / 2, 0);
+      boundaryWallEast.scale.set(rows, BOUNDARY_WALL_HEIGHT, 1);
+    };
+    syncBoundaryWalls(initialCols, initialRows);
+    scene.add(boundaryWallsGroup);
+    let boundaryTouchBoost = 0;
 
     let boardCols = initialCols;
     let boardRows = initialRows;
@@ -2725,6 +3180,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       boardRows = safeRows;
       controls.maxDistance = Math.max(36, Math.max(safeCols, safeRows) * 1.8);
       syncTableFrame(safeCols, safeRows);
+      syncBoundaryWalls(safeCols, safeRows);
       gridHelper.geometry.dispose();
       gridHelper.geometry = createBoardGridGeometry(safeCols, safeRows);
       gridHelper.position.set((safeCols - 1) / 2, 0.015, (safeRows - 1) / 2);
@@ -3224,26 +3680,161 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const outerTrunkMat = new THREE.MeshLambertMaterial({ color: 0x6b4226 });
     const outerCanopyGeo = new THREE.DodecahedronGeometry(1.18, 0);
     const outerCanopyMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    // Colina/montanha arredondada e orgânica (sem cones pontudos estilo PS1!)
-    const outerMountainGeo = new THREE.SphereGeometry(1, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.52);
-    {
-      const posAttr = outerMountainGeo.getAttribute('position');
-      for (let i = 0; i < posAttr.count; i++) {
-        const vx = posAttr.getX(i);
-        const vy = posAttr.getY(i);
-        const vz = posAttr.getZ(i);
-        // Ondulação orgânica suave de colina natural, mantendo a base nivelada em y = 0
-        const domeFactor = Math.sin(Math.min(1, vy) * Math.PI * 0.5);
-        const ridge =
-          1 +
-          (Math.sin(vx * 3.1 + vz * 2.4) * 0.12 + Math.cos(vz * 3.7 - vx * 2.1) * 0.1) *
-            domeFactor;
-        posAttr.setXYZ(i, vx * ridge, vy * (0.85 + ridge * 0.15), vz * ridge);
+    // Cordilheira estilizada com textura real de penhasco + grama + neve + névoa atmosférica
+    // (visual pintado à mão estilo Zelda: Breath of the Wild / Dragonwilds — zero cone PS1, zero bola redonda!)
+    const buildStylizedMountainGeo = (): THREE.BufferGeometry => {
+      const segU = 36;
+      const segV = 16;
+      const geo = new THREE.PlaneGeometry(2.0, 2.0, segU, segV);
+      geo.rotateX(-Math.PI / 2);
+      const pos = geo.getAttribute('position');
+      const normHeight = new Float32Array(pos.count);
+
+      // Multi-pico orgânico de cordilheira (cadeia alongada com cume principal + 2 ombros naturais)
+      const peakHeight = (x: number, z: number): number => {
+        const edgeDist = Math.max(Math.abs(x), Math.abs(z));
+        const borderMask = Math.max(0, 1 - Math.pow(Math.min(1, edgeDist), 2.2));
+        if (borderMask <= 0) return 0;
+
+        // Cume principal assimétrico + 2 picos secundários formando uma crista de cordilheira real
+        const d1 = Math.hypot((x - 0.05) * 1.15, (z + 0.04) * 1.65);
+        const d2 = Math.hypot((x + 0.42) * 1.35, (z - 0.12) * 1.75);
+        const d3 = Math.hypot((x - 0.44) * 1.4, (z + 0.14) * 1.8);
+        const p1 = Math.pow(Math.max(0, 1 - d1 * 1.05), 1.55);
+        const p2 = Math.pow(Math.max(0, 1 - d2 * 1.15), 1.6) * 0.72;
+        const p3 = Math.pow(Math.max(0, 1 - d3 * 1.2), 1.6) * 0.64;
+
+        // Dobras e sulcos geológicos suaves (ridged noise orgânico)
+        const f1 = 1 - Math.abs(Math.sin(x * 3.8 + z * 2.3 + 0.6));
+        const f2 = 1 - Math.abs(Math.cos(x * 6.4 - z * 5.1 - 0.4));
+        const f3 = Math.sin(x * 9.5 + z * 8.2) * 0.5 + 0.5;
+        const ridgeDetail = (f1 * 0.14 + f2 * 0.07 + f3 * 0.03) * Math.max(p1, p2, p3);
+
+        const combined = Math.min(1.0, (Math.max(p1, p2, p3) + ridgeDetail) * borderMask);
+        return combined;
+      };
+
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const z = pos.getZ(i);
+        const h = peakHeight(x, z);
+        pos.setY(i, h);
+        normHeight[i] = h;
       }
-      posAttr.needsUpdate = true;
-      outerMountainGeo.computeVertexNormals();
-    }
-    const outerMountainMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+      geo.setAttribute('aPeakH', new THREE.BufferAttribute(normHeight, 1));
+      geo.computeVertexNormals();
+      return geo;
+    };
+
+    const outerMountainGeo = buildStylizedMountainGeo();
+    const outerMountainUniforms = {
+      uCliffMap: { value: textures.cliffMap },
+      uGrassMap: { value: textures.grassMap },
+      uSnowMap: { value: textures.snowMap },
+      uHazeColor: { value: new THREE.Color(0xc2e0f4) },
+      uSunColor: { value: new THREE.Color(0xfffaf0) },
+      uShadowColor: { value: new THREE.Color(0x88a8c6) },
+      uSunDir: { value: new THREE.Vector3(0.48, 0.78, 0.40).normalize() },
+      uSnowLevel: { value: 0.78 },
+      uGrassTint: { value: new THREE.Color(0x82dc58) },
+      uRockTint: { value: new THREE.Color(0xc2c7cc) },
+    };
+    const outerMountainMat = new THREE.ShaderMaterial({
+      uniforms: outerMountainUniforms,
+      vertexShader: `
+        attribute float aPeakH;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNorm;
+        varying float vPeakH;
+        void main() {
+          vPeakH = aPeakH;
+          vec4 localPos = vec4(position, 1.0);
+          vec3 localNorm = normal;
+          #ifdef USE_INSTANCING
+            localPos = instanceMatrix * localPos;
+            vec3 c0 = instanceMatrix[0].xyz;
+            vec3 c1 = instanceMatrix[1].xyz;
+            vec3 c2 = instanceMatrix[2].xyz;
+            mat3 invTransInst = mat3(
+              c0 / max(1e-5, dot(c0, c0)),
+              c1 / max(1e-5, dot(c1, c1)),
+              c2 / max(1e-5, dot(c2, c2))
+            );
+            localNorm = normalize(invTransInst * localNorm);
+          #endif
+          vec4 wp = modelMatrix * localPos;
+          vWorldPos = wp.xyz;
+          vWorldNorm = normalize(mat3(modelMatrix) * localNorm);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uCliffMap;
+        uniform sampler2D uGrassMap;
+        uniform sampler2D uSnowMap;
+        uniform vec3 uHazeColor;
+        uniform vec3 uSunColor;
+        uniform vec3 uShadowColor;
+        uniform vec3 uSunDir;
+        uniform float uSnowLevel;
+        uniform vec3 uGrassTint;
+        uniform vec3 uRockTint;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNorm;
+        varying float vPeakH;
+
+        void main() {
+          vec3 n = normalize(vWorldNorm);
+          // Amostragem triplanar em coordenadas de mundo -> textura nítida de rocha e grama sem nenhum esticamento!
+          vec3 blend = abs(n);
+          blend = pow(blend, vec3(3.0));
+          blend /= max(0.0001, blend.x + blend.y + blend.z);
+
+          float rockScale = 0.20;
+          vec3 rockX = texture2D(uCliffMap, vWorldPos.zy * rockScale).rgb;
+          vec3 rockY = texture2D(uCliffMap, vWorldPos.xz * rockScale).rgb;
+          vec3 rockZ = texture2D(uCliffMap, vWorldPos.xy * rockScale).rgb;
+          vec3 rockTex = (rockX * blend.x + rockY * blend.y + rockZ * blend.z);
+          // Mantém textura clara e viva em espaço linear
+          rockTex = mix(vec3(0.45, 0.48, 0.50), rockTex * 1.45, 0.72) * uRockTint;
+
+          float grassScale = 0.24;
+          vec3 grassSample = texture2D(uGrassMap, vWorldPos.xz * grassScale).rgb;
+          vec3 grassTex = mix(vec3(0.32, 0.56, 0.16), grassSample * 1.55, 0.68) * uGrassTint;
+
+          vec3 snowSample = texture2D(uSnowMap, vWorldPos.xz * 0.18).rgb;
+          vec3 snowTex = mix(vec3(0.86, 0.91, 0.96), snowSample * 1.15, 0.45);
+
+          // Base e encostas mais suaves com grama viva; paredões íngremes com pedra clara texturizada
+          float slopeGrass = smoothstep(0.48, 0.78, n.y);
+          float lowGrass = 1.0 - smoothstep(0.18, 0.62, vPeakH);
+          float grassMask = clamp(max(lowGrass * 0.95, slopeGrass * (1.0 - smoothstep(0.45, 0.76, vPeakH))), 0.0, 1.0);
+
+          // Neve suave apenas nos cumes mais altos
+          float snowMask = smoothstep(uSnowLevel - 0.08, uSnowLevel + 0.14, vPeakH + n.y * 0.12);
+
+          vec3 albedo = mix(rockTex, grassTex, grassMask);
+          albedo = mix(albedo, snowTex, snowMask);
+
+          // Iluminação solar vibrante e arejada (sol claro + sombra azul-céu leve, nunca preto!)
+          float ndl = dot(n, normalize(uSunDir)) * 0.5 + 0.5;
+          float sunWrap = smoothstep(0.12, 0.84, ndl);
+          vec3 lightCol = mix(uShadowColor, uSunColor, sunWrap) * 1.35;
+          vec3 lit = albedo * lightCol;
+
+          // Perspectiva aérea leve (bruma azulada de distância casando com o céu!)
+          float camDist = length(vWorldPos - cameraPosition);
+          float distHaze = smoothstep(32.0, 118.0, camDist) * 0.52;
+          float valleyMist = (1.0 - smoothstep(0.0, 0.24, vPeakH)) * smoothstep(26.0, 72.0, camDist) * 0.22;
+          float haze = clamp(distHaze + valleyMist, 0.0, 0.65);
+
+          vec3 finalCol = mix(lit, uHazeColor, haze);
+          gl_FragColor = vec4(finalCol, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    });
     const outerOceanMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       side: THREE.DoubleSide,
@@ -3900,36 +4491,136 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         void spawnInstancedOuterGlb(sceneLandmarkUrls[0], landmarkSpots.slice(0, 12), 4.4, false);
       }
 
-      // 5. Montanhas e colinas distantes usando EXATAMENTE a mesma textura de terreno do cenário (grama, neve ou pedra!)
-      const mountainCount = 32;
+      // 5. Cordilheira estilizada com textura triplanar (rocha + grama + neve + névoa do horizonte)
       const env = state.environment || 'sunny';
-      const mountainTerrainMat =
-        env === 'snow'
-          ? gameTerrainMaterials.snow
-          : env === 'volcano'
-            ? gameTerrainMaterials.stone
-            : gameTerrainMaterials.grass;
-      const mountainsInst = new THREE.InstancedMesh(outerMountainGeo, mountainTerrainMat, mountainCount);
-      mountainsInst.frustumCulled = false;
+      if (env === 'sunset') {
+        outerMountainUniforms.uHazeColor.value.setHex(0xf2b58b);
+        outerMountainUniforms.uSunColor.value.setHex(0xffd8ab);
+        outerMountainUniforms.uShadowColor.value.setHex(0x886c82);
+        outerMountainUniforms.uSnowLevel.value = 0.78;
+        outerMountainUniforms.uGrassTint.value.setHex(0x8bb854);
+        outerMountainUniforms.uRockTint.value.setHex(0xc9b4ab);
+      } else if (env === 'starry' || env === 'sinister') {
+        outerMountainUniforms.uHazeColor.value.setHex(0x283a5c);
+        outerMountainUniforms.uSunColor.value.setHex(0x89a8d6);
+        outerMountainUniforms.uShadowColor.value.setHex(0x263552);
+        outerMountainUniforms.uSnowLevel.value = 0.78;
+        outerMountainUniforms.uGrassTint.value.setHex(0x4b7d5e);
+        outerMountainUniforms.uRockTint.value.setHex(0x7c90a8);
+      } else if (env === 'fog') {
+        outerMountainUniforms.uHazeColor.value.setHex(0xb8c8d6);
+        outerMountainUniforms.uSunColor.value.setHex(0xeaf2f7);
+        outerMountainUniforms.uShadowColor.value.setHex(0x8da0b0);
+        outerMountainUniforms.uSnowLevel.value = 0.8;
+        outerMountainUniforms.uGrassTint.value.setHex(0x74a368);
+        outerMountainUniforms.uRockTint.value.setHex(0xa8b4be);
+      } else if (env === 'volcano') {
+        outerMountainUniforms.uHazeColor.value.setHex(0x6e3528);
+        outerMountainUniforms.uSunColor.value.setHex(0xffa46b);
+        outerMountainUniforms.uShadowColor.value.setHex(0x472c2e);
+        outerMountainUniforms.uSnowLevel.value = 1.4;
+        outerMountainUniforms.uGrassTint.value.setHex(0x6e5442);
+        outerMountainUniforms.uRockTint.value.setHex(0x7a6868);
+      } else if (env === 'snow') {
+        outerMountainUniforms.uHazeColor.value.setHex(0xd6e6f2);
+        outerMountainUniforms.uSunColor.value.setHex(0xffffff);
+        outerMountainUniforms.uShadowColor.value.setHex(0x94aec4);
+        outerMountainUniforms.uSnowLevel.value = 0.34;
+        outerMountainUniforms.uGrassTint.value.setHex(0x8eb09b);
+        outerMountainUniforms.uRockTint.value.setHex(0xa6b5c2);
+      } else {
+        outerMountainUniforms.uHazeColor.value.setHex(0xc2e0f4);
+        outerMountainUniforms.uSunColor.value.setHex(0xfffaf0);
+        outerMountainUniforms.uShadowColor.value.setHex(0x88a8c6);
+        outerMountainUniforms.uSnowLevel.value = 0.78;
+        outerMountainUniforms.uGrassTint.value.setHex(0x82dc58);
+        outerMountainUniforms.uRockTint.value.setHex(0xc2c7cc);
+      }
+
       const cx = (minX + maxX) / 2;
       const cz = (minZ + maxZ) / 2;
       const halfDiag = Math.hypot(curCols, curRows) * 0.5;
-      for (let i = 0; i < mountainCount; i++) {
-        const ang = (i / mountainCount) * Math.PI * 2 + ((i % 3) - 1) * 0.05;
-        const mw = 12 + (i % 5) * 4.5;
-        // Garante matematicamente que a borda interna da montanha fique >= 18m FORA do cenário jogável
-        const dist = halfDiag + 18 + mw + (i % 4) * 8;
-        const mx = cx + Math.cos(ang) * dist;
-        const mz = cz + Math.sin(ang) * dist;
-        const mh = 6.5 + ((i * 7) % 9) * 1.35;
-        _grassDummy.position.set(mx, 0.0, mz);
-        _grassDummy.rotation.set(0, i * 1.1, 0);
-        _grassDummy.scale.set(mw, mh, mw * (0.78 + (i % 3) * 0.18));
-        _grassDummy.updateMatrix();
-        mountainsInst.setMatrixAt(i, _grassDummy.matrix);
+      const isWaterDirection = (ang: number): boolean => {
+        const sampleX = Math.max(0, Math.min(curCols - 1, Math.round(cx + Math.cos(ang) * (curCols * 0.49))));
+        const sampleZ = Math.max(0, Math.min(curRows - 1, Math.round(cz + Math.sin(ang) * (curRows * 0.49))));
+        const edgeCell = state.tiles?.[tileKey(sampleX, sampleZ)];
+        return edgeCell?.terrain === 'water';
+      };
+
+      const mountainPlacements: Array<{
+        x: number;
+        y: number;
+        z: number;
+        sx: number;
+        sy: number;
+        sz: number;
+        rotY: number;
+      }> = [];
+
+      // Camada A: Cadeia de montanhas alongadas e orgânicas no horizonte (orientadas tangentes ao mapa!)
+      const farCount = 20;
+      for (let i = 0; i < farCount; i++) {
+        const ang = (i / farCount) * Math.PI * 2 + ((i % 3) - 1) * 0.04;
+        const onOceanSide = isWaterDirection(ang);
+        if (onOceanSide && i % 3 !== 0) continue;
+        const ridgeLen = onOceanSide ? 18 + (i % 3) * 5 : 28 + (i % 4) * 7;
+        const ridgeDepth = onOceanSide ? 12 + (i % 2) * 4 : 18 + (i % 3) * 5;
+        const dist = onOceanSide
+          ? halfDiag + 60 + (i % 3) * 8
+          : halfDiag + 44 + ridgeDepth * 0.65 + (i % 3) * 8;
+        const mh = onOceanSide
+          ? 7.0 + (i % 3) * 2.5
+          : 15.0 + ((i * 7) % 6) * 2.6;
+        mountainPlacements.push({
+          x: cx + Math.cos(ang) * dist,
+          y: onOceanSide ? seaY - 0.6 : -0.5,
+          z: cz + Math.sin(ang) * dist,
+          sx: ridgeLen,
+          sy: mh,
+          sz: ridgeDepth,
+          // Orienta a crista da cordilheira tangente ao horizonte para formar cadeias naturais!
+          rotY: -ang + Math.PI / 2 + ((i % 3) - 1) * 0.22,
+        });
       }
-      mountainsInst.instanceMatrix.needsUpdate = true;
-      outerWorldGroup.add(mountainsInst);
+
+      // Camada B: Colinas rochosas suaves atrás das árvores nos lados de terra
+      const midCount = 14;
+      for (let i = 0; i < midCount; i++) {
+        const ang = ((i + 0.5) / midCount) * Math.PI * 2;
+        if (isWaterDirection(ang)) continue;
+        const ridgeLen = 19 + (i % 3) * 5;
+        const ridgeDepth = 13 + (i % 2) * 4;
+        const dist = halfDiag + 26 + ridgeDepth * 0.65 + (i % 3) * 5;
+        const mh = 6.5 + ((i * 5) % 5) * 1.6;
+        mountainPlacements.push({
+          x: cx + Math.cos(ang) * dist,
+          y: -0.4,
+          z: cz + Math.sin(ang) * dist,
+          sx: ridgeLen,
+          sy: mh,
+          sz: ridgeDepth,
+          rotY: -ang + Math.PI / 2 + ((i % 2) ? 0.18 : -0.18),
+        });
+      }
+
+      if (mountainPlacements.length > 0) {
+        const mountainsInst = new THREE.InstancedMesh(
+          outerMountainGeo,
+          outerMountainMat,
+          mountainPlacements.length
+        );
+        mountainsInst.frustumCulled = false;
+        for (let i = 0; i < mountainPlacements.length; i++) {
+          const mp = mountainPlacements[i];
+          _grassDummy.position.set(mp.x, mp.y, mp.z);
+          _grassDummy.rotation.set(0, mp.rotY, 0);
+          _grassDummy.scale.set(mp.sx, mp.sy, mp.sz);
+          _grassDummy.updateMatrix();
+          mountainsInst.setMatrixAt(i, _grassDummy.matrix);
+        }
+        mountainsInst.instanceMatrix.needsUpdate = true;
+        outerWorldGroup.add(mountainsInst);
+      }
     };
     let tileLookGame = false;
     const applyTileLook = (entry: TileVisualEntry, _game: boolean) => {
@@ -4030,21 +4721,40 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         cap.userData = { gridX: cell.x, gridZ: cell.z };
         if (!isVoid) group.add(cap);
 
-        let pointLight: THREE.PointLight | undefined;
-        let flameMesh: THREE.Mesh | undefined;
+        let tileLightSource: TileLightSource | undefined;
+        let flameMesh: THREE.Object3D | undefined;
 
         if (cell.prop && cell.prop !== 'none') {
           const propBuilt = createTerrainProp(cell.prop, {
             stoneMap: textures.stoneMap,
             woodMap: textures.woodMap,
           });
+          const propRotY = (cell.propRotation || 0) * (Math.PI / 2);
           propBuilt.group.position.y = elevHeight + BASE_THICKNESS;
-          propBuilt.group.rotation.y = (cell.propRotation || 0) * (Math.PI / 2);
+          propBuilt.group.rotation.y = propRotY;
           propBuilt.group.traverse((child) => {
             child.userData = { gridX: cell.x, gridZ: cell.z };
           });
+          if (propBuilt.pointLight) {
+            const pl = propBuilt.pointLight;
+            const cosR = Math.cos(propRotY);
+            const sinR = Math.sin(propRotY);
+            const lx = pl.position.x;
+            const ly = pl.position.y;
+            const lz = pl.position.z;
+            tileLightSource = {
+              x: cell.x + lx * cosR + lz * sinR,
+              y: elevHeight + BASE_THICKNESS + ly,
+              z: cell.z - lx * sinR + lz * cosR,
+              color: pl.color.getHex(),
+              baseIntensity: pl.intensity,
+              distance: pl.distance,
+              decay: pl.decay,
+              hasFlame: Boolean(propBuilt.flameMesh),
+            };
+            pl.parent?.remove(pl);
+          }
           group.add(propBuilt.group);
-          pointLight = propBuilt.pointLight;
           flameMesh = propBuilt.flameMesh;
         }
 
@@ -4052,7 +4762,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const tileEntry: TileVisualEntry = {
           group,
           signature: sig,
-          pointLight,
+          tileLightSource,
           flameMesh,
           cap: isVoid ? undefined : cap,
           cliff: cliffMesh,
@@ -4069,6 +4779,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
       }
 
+      syncTileLightPoolSize();
       rebuildStylizedGrass(state);
       rebuildTerrainSlopes(state);
       rebuildOuterWorld(state);
@@ -4138,6 +4849,128 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const rz = Math.round(gz);
       const cell = state.tiles[tileKey(rx, rz)];
       return getTileSurfaceY(cell);
+    };
+
+    // Altura contínua exata para personagens (acompanha as rampas de areia/grama/neve
+    // criadas em rebuildTerrainSlopes em vez de pular em degrau no Math.round).
+    const getCharacterGroundY = (state: RoomState | null, gx: number, gz: number) => {
+      if (!state) return BASE_THICKNESS;
+      const rx = Math.round(gx);
+      const rz = Math.round(gz);
+      const tiles = state.tiles;
+      const baseCell = tiles?.[tileKey(rx, rz)];
+      const waterSink =
+        baseCell?.terrain === 'water' && baseCell.prop !== 'bridge' ? -0.62 : 0;
+      const baseY = getTileSurfaceY(baseCell) + waterSink;
+      if (baseCell?.prop === 'bridge') return baseY;
+
+      const h = 0.501;
+      const landRun = 0.78;
+      const waterRun = 0.88;
+      let bestY = baseY;
+
+      const getLowerSlope = (
+        cell: TileCell,
+        nx: number,
+        nz: number
+      ): { y: number; run: number } | null => {
+        const nc = tiles?.[tileKey(nx, nz)];
+        if (!nc || nc.terrain === 'void') return null;
+        if (
+          nc.terrain === 'water' &&
+          nc.elevation <= cell.elevation &&
+          cell.elevation - nc.elevation <= 1
+        ) {
+          return { y: nc.elevation * ELEVATION_STEP - 0.56, run: waterRun };
+        }
+        if (cell.elevation > 0 && nc.elevation === cell.elevation - 1) {
+          return { y: nc.elevation * ELEVATION_STEP + BASE_THICKNESS, run: landRun };
+        }
+        return null;
+      };
+
+      for (let ox = -1; ox <= 1; ox += 1) {
+        for (let oz = -1; oz <= 1; oz += 1) {
+          const cell = tiles?.[tileKey(rx + ox, rz + oz)];
+          if (!cell) continue;
+          if (cell.terrain !== 'grass' && cell.terrain !== 'sand' && cell.terrain !== 'snow') {
+            continue;
+          }
+          const yTop = cell.elevation * ELEVATION_STEP + BASE_THICKNESS;
+          if (yTop <= bestY) continue;
+
+          const dx = gx - cell.x;
+          const dz = gz - cell.z;
+          if (Math.abs(dx) <= h && Math.abs(dz) <= h) {
+            if (yTop > bestY) bestY = yTop;
+            continue;
+          }
+
+          const sE = dx > h ? getLowerSlope(cell, cell.x + 1, cell.z) : null;
+          const sW = dx < -h ? getLowerSlope(cell, cell.x - 1, cell.z) : null;
+          const sS = dz > h ? getLowerSlope(cell, cell.x, cell.z + 1) : null;
+          const sN = dz < -h ? getLowerSlope(cell, cell.x, cell.z - 1) : null;
+
+          // Rampas laterais (quads)
+          if (sE && Math.abs(dz) <= h && dx <= h + sE.run) {
+            const t = (dx - h) / sE.run;
+            const sy = yTop + (sE.y - yTop) * t;
+            if (sy > bestY) bestY = sy;
+          } else if (sW && Math.abs(dz) <= h && dx >= -(h + sW.run)) {
+            const t = (-h - dx) / sW.run;
+            const sy = yTop + (sW.y - yTop) * t;
+            if (sy > bestY) bestY = sy;
+          } else if (sS && Math.abs(dx) <= h && dz <= h + sS.run) {
+            const t = (dz - h) / sS.run;
+            const sy = yTop + (sS.y - yTop) * t;
+            if (sy > bestY) bestY = sy;
+          } else if (sN && Math.abs(dx) <= h && dz >= -(h + sN.run)) {
+            const t = (-h - dz) / sN.run;
+            const sy = yTop + (sN.y - yTop) * t;
+            if (sy > bestY) bestY = sy;
+          }
+
+          // Cantos externos (triângulos arredondados)
+          if (sE && sS) {
+            const u = (dx - h) / sE.run;
+            const v = (dz - h) / sS.run;
+            if (u >= 0 && v >= 0 && u + v <= 1) {
+              const yc = Math.min(sE.y, sS.y);
+              const sy = yTop + (yc - yTop) * (u + v);
+              if (sy > bestY) bestY = sy;
+            }
+          }
+          if (sS && sW) {
+            const u = (-h - dx) / sW.run;
+            const v = (dz - h) / sS.run;
+            if (u >= 0 && v >= 0 && u + v <= 1) {
+              const yc = Math.min(sS.y, sW.y);
+              const sy = yTop + (yc - yTop) * (u + v);
+              if (sy > bestY) bestY = sy;
+            }
+          }
+          if (sW && sN) {
+            const u = (-h - dx) / sW.run;
+            const v = (-h - dz) / sN.run;
+            if (u >= 0 && v >= 0 && u + v <= 1) {
+              const yc = Math.min(sW.y, sN.y);
+              const sy = yTop + (yc - yTop) * (u + v);
+              if (sy > bestY) bestY = sy;
+            }
+          }
+          if (sN && sE) {
+            const u = (dx - h) / sE.run;
+            const v = (-h - dz) / sN.run;
+            if (u >= 0 && v >= 0 && u + v <= 1) {
+              const yc = Math.min(sN.y, sE.y);
+              const sy = yTop + (yc - yTop) * (u + v);
+              if (sy > bestY) bestY = sy;
+            }
+          }
+        }
+      }
+
+      return bestY;
     };
 
     const getElevationForCoord = (state: RoomState | null, gx: number, gz: number) => {
@@ -4275,6 +5108,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           : typeof catOverride?.autoRig === 'boolean'
             ? catOverride.autoRig
             : shouldUseHumanoidRig(mini);
+      const isWallBanner =
+        mini.assetId === 'cat:q-tavern-banner' ||
+        (mini.remoteUrl || '').includes('props/banner.glb');
+      const isCeilingChandelier =
+        mini.assetId === 'cat:q-tavern-chandelier' ||
+        (mini.remoteUrl || '').includes('props/chandelier.glb');
       const { normalizedRoot } = normalizeAndDimensionModel(rawObj, {
         footprint: mini.footprint,
         scaleMultiplier: mini.scaleMultiplier,
@@ -4291,6 +5130,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         rigConfig: effectiveRigConfig,
         walkClipName: mini.walkClipName,
         runClipName: mini.runClipName,
+        wallMountOffsetY: isWallBanner ? 1.45 : isCeilingChandelier ? 2.02 : 0,
         resinBump: textures.resinBump,
         stoneMap: textures.chessStoneMap,
         stoneBump: textures.chessStoneBump,
@@ -4456,7 +5296,167 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         normalizedRoot.add(auraMesh);
       }
 
+      // 🪟 Janela medieval com moldura de madeira texturizada, grades e vidro âmbar quente
+      if (
+        mini.assetId === 'cat:q-home-wall-window' ||
+        (mini.remoteUrl || '').includes('wall_plaster_window.glb')
+      ) {
+        const winGroup = new THREE.Group();
+        const woodFrameMat = new THREE.MeshStandardMaterial({
+          map: textures.woodMap,
+          color: 0x7c4a24,
+          roughness: 0.82,
+          metalness: 0.04,
+        });
+        const glassShape = new THREE.Shape();
+        glassShape.moveTo(-0.62, 0.92);
+        glassShape.lineTo(0.62, 0.92);
+        glassShape.lineTo(0.62, 2.04);
+        glassShape.absarc(0, 2.04, 0.62, 0, Math.PI, false);
+        glassShape.lineTo(-0.62, 0.92);
+        const glassGeo = new THREE.ShapeGeometry(glassShape, 18);
+        const glassMat = new THREE.MeshStandardMaterial({
+          color: 0xf4c97e,
+          emissive: 0xd9842c,
+          emissiveIntensity: 0.36,
+          roughness: 0.32,
+          metalness: 0.08,
+          side: THREE.DoubleSide,
+        });
+        const glassMesh = new THREE.Mesh(glassGeo, glassMat);
+        glassMesh.position.z = 0.0;
+        winGroup.add(glassMesh);
+
+        const addFramePart = (w: number, h: number, d: number, x: number, y: number, z = 0) => {
+          const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), woodFrameMat);
+          m.position.set(x, y, z);
+          winGroup.add(m);
+        };
+        // Peitoril de madeira + batentes laterais + cruzeta medieval
+        addFramePart(1.44, 0.11, 0.38, 0, 0.91, 0);
+        addFramePart(0.09, 1.18, 0.26, -0.59, 1.48, 0);
+        addFramePart(0.09, 1.18, 0.26, 0.59, 1.48, 0);
+        addFramePart(0.065, 1.72, 0.12, 0, 1.78, 0);
+        addFramePart(1.22, 0.06, 0.12, 0, 1.46, 0);
+        addFramePart(1.22, 0.06, 0.12, 0, 2.02, 0);
+
+        const archTrimGeo = new THREE.RingGeometry(0.55, 0.66, 18, 1, 0, Math.PI);
+        const archTrimMat = new THREE.MeshStandardMaterial({
+          map: textures.woodMap,
+          color: 0x7c4a24,
+          roughness: 0.82,
+          side: THREE.DoubleSide,
+        });
+        for (const zOff of [-0.08, 0.08]) {
+          const archTrim = new THREE.Mesh(archTrimGeo, archTrimMat);
+          archTrim.position.set(0, 2.04, zOff);
+          winGroup.add(archTrim);
+        }
+        normalizedRoot.add(winGroup);
+      }
+
+      // 🚪 Porta medieval Quaternius real (door_round.glb) encaixada rente ao vão arqueado!
+      if (
+        mini.assetId === 'cat:q-home-wall-door' ||
+        (mini.remoteUrl || '').includes('wall_plaster_door.glb')
+      ) {
+        const doorSlot = new THREE.Group();
+        normalizedRoot.add(doorSlot);
+        void loadAndParseAsset(
+          'glb',
+          'cat:q-home-door-round',
+          '/models/quaternius/village/door_round.glb'
+        )
+          .then((doorRaw) => {
+            const doorModel = doorRaw.clone(true);
+            // Encaixe exato no vão de wall_plaster_door (1.48w x 2.50h) sem frestas nem invadir o portal!
+            doorModel.scale.set(1.33, 1.095, 1.25);
+            doorModel.position.set(-0.678, -0.03, 0.0);
+            const doorGlass = new THREE.Mesh(
+              new THREE.PlaneGeometry(0.72, 0.56),
+              new THREE.MeshStandardMaterial({
+                color: 0xf4c97e,
+                emissive: 0xd9842c,
+                emissiveIntensity: 0.38,
+                roughness: 0.34,
+                side: THREE.DoubleSide,
+              })
+            );
+            doorGlass.position.set(0.51, 1.54, 0.0);
+            doorModel.add(doorGlass);
+            doorModel.traverse((child) => {
+              child.userData.miniId = mini.id;
+            });
+            doorSlot.add(doorModel);
+          })
+          .catch(() => {
+            // fallback silencioso caso falhe
+          });
+      }
+
       return { normalizedRoot, loadedLevel };
+    };
+
+    const collectHouseRoofAndDoors = (
+      root: THREE.Object3D,
+      entry: MiniVisualEntry,
+      mini?: MiniatureData
+    ) => {
+      const roofs: THREE.Object3D[] = [];
+      const doors: THREE.Object3D[] = [];
+      root.traverse((obj) => {
+        if (!obj.name) return;
+        if (/^(piv_)?(Roof_|Prop_Chimney)/i.test(obj.name)) {
+          roofs.push(obj);
+        } else if (/^piv_Door_1_Round/i.test(obj.name)) {
+          doors.push(obj);
+          // Veda folgas laterais e superiores da porta redonda nos modelos de casas Quaternius
+          if (!obj.userData.__doorSealed) {
+            obj.userData.__doorSealed = true;
+            obj.scale.set(obj.scale.x * 1.33, obj.scale.y * 1.095, obj.scale.z * 1.2);
+            obj.position.x -= 0.158;
+            obj.position.y -= 0.03;
+            const doorGlass = new THREE.Mesh(
+              new THREE.PlaneGeometry(0.72, 0.56),
+              new THREE.MeshStandardMaterial({
+                color: 0xf4c97e,
+                emissive: 0xd9842c,
+                emissiveIntensity: 0.35,
+                roughness: 0.35,
+                side: THREE.DoubleSide,
+              })
+            );
+            doorGlass.position.set(0.51, 1.54, -0.02);
+            obj.add(doorGlass);
+          }
+        } else if (/^Door_1_Round/i.test(obj.name)) {
+          doors.push(obj);
+        }
+      });
+      entry.roofObjects = roofs.length > 0 ? roofs : undefined;
+      entry.doorObjects = doors.length > 0 ? doors : undefined;
+      entry.roofHidden = false;
+      entry.doorHidden = false;
+      const isChandelier = Boolean(
+        mini &&
+          (mini.assetId === 'cat:q-tavern-chandelier' ||
+            (mini.remoteUrl || '').includes('props/chandelier.glb'))
+      );
+      entry.isCeilingMounted = isChandelier;
+      if (isChandelier && mini) {
+        entry.ceilingLightSource = {
+          x: mini.x,
+          y: BASE_THICKNESS + 2.38,
+          z: mini.z,
+          color: 0xffa84c,
+          baseIntensity: 2.9,
+          distance: 12.5,
+          decay: 1.5,
+        };
+        syncTileLightPoolSize();
+      } else {
+        entry.ceilingLightSource = undefined;
+      }
     };
 
     const swapMiniLod = async (
@@ -4489,6 +5489,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         entry.animVisual = normalizedRoot;
         entry.animControl = undefined;
         entry.lodLevel = loadedLevel;
+        collectHouseRoofAndDoors(normalizedRoot, entry, mini);
+        entry.shoulderBox = undefined;
+        entry.shoulderBoxKey = undefined;
+        entry.camOccBox = undefined;
+        entry.camOccBoxKey = undefined;
+        perfLodSwapsCount += 1;
+        if (perfLodSwapNames.length < 4) {
+          perfLodSwapNames.push(`${mini.name}:${loadedLevel}`);
+        }
         if (previousVisual) entry.group.remove(previousVisual);
 
         const isCurrentlySelected =
@@ -4541,19 +5550,57 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       if (mini.format === 'builtin') {
-        const fig = createBuiltinMiniature(
-          mini.builtinKind || 'paladin',
-          mini.finish,
-          mini.color,
-          mini.footprint,
-          textures.resinBump
-        );
-        fig.scale.multiplyScalar(mini.scaleMultiplier || 1);
-        containerGroup.add(fig);
-        const builtEntry = miniEntries.get(mini.id);
-        if (builtEntry) {
-          builtEntry.animVisual = fig;
-          builtEntry.animControl = undefined;
+        const procMatch = (mini.remoteUrl || '').match(/^proc:([a-z0-9_-]+)$/i);
+        if (procMatch) {
+          const propKind = procMatch[1] as PropKind;
+          const built = createTerrainProp(propKind, textures);
+          const builtGroup = built.group;
+          const scaleMul = mini.scaleMultiplier || 1;
+          builtGroup.scale.multiplyScalar(scaleMul);
+          // Remove PointLight embutida e usa o pool estável de luzes (zero recompilação de shader!)
+          if (built.pointLight) {
+            builtGroup.remove(built.pointLight);
+          }
+          builtGroup.traverse((child) => {
+            child.userData.miniId = mini.id;
+          });
+          containerGroup.add(builtGroup);
+          const builtEntry = miniEntries.get(mini.id);
+          if (builtEntry) {
+            builtEntry.animVisual = builtGroup;
+            builtEntry.animControl = undefined;
+            builtEntry.flameMesh = built.flameMesh;
+            if (built.pointLight) {
+              builtEntry.ceilingLightSource = {
+                x: mini.x,
+                y: BASE_THICKNESS + (built.pointLight.position.y || 0.6) * scaleMul,
+                z: mini.z,
+                color: built.pointLight.color.getHex(),
+                baseIntensity: propKind === 'fireplace' ? 3.8 : 2.9,
+                distance: propKind === 'fireplace' ? 11.5 : 8.5,
+                decay: 1.6,
+              };
+              syncTileLightPoolSize();
+            }
+          }
+        } else {
+          const fig = createBuiltinMiniature(
+            mini.builtinKind || 'paladin',
+            mini.finish,
+            mini.color,
+            mini.footprint,
+            textures.resinBump
+          );
+          fig.scale.multiplyScalar(mini.scaleMultiplier || 1);
+          fig.traverse((child) => {
+            child.userData.miniId = mini.id;
+          });
+          containerGroup.add(fig);
+          const builtEntry = miniEntries.get(mini.id);
+          if (builtEntry) {
+            builtEntry.animVisual = fig;
+            builtEntry.animControl = undefined;
+          }
         }
       } else if (mini.format === 'image' && (mini.assetId || mini.remoteUrl)) {
         const loadingDisc = new THREE.Mesh(
@@ -4638,6 +5685,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 : 0
             );
             modelEntry.lodLevel = loadedLevel;
+            collectHouseRoofAndDoors(normalizedRoot, modelEntry, mini);
           }
           containerGroup.traverse((child) => {
             child.userData.miniId = mini.id;
@@ -4683,15 +5731,26 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
 
     const syncMinis = (state: RoomState) => {
-      rebuildAmbientWildlife(state);
-      rebuildOuterWorld(state);
+      const syncStart = performance.now();
       const seen = new Set<string>();
+      let needsEnvSync = false;
       for (const [id, mini] of Object.entries(state.miniatures)) {
         seen.add(id);
+        const existing = miniEntries.get(id);
         // Todo ser vivo participa das animacoes, inclusive monstros e atores do Mestre.
         const isCharacter = !mini.isPropOnly;
-        const rigSig = mini.rigConfig ? JSON.stringify(mini.rigConfig) : '';
-        const modularSig = mini.modularEquipment ? JSON.stringify(mini.modularEquipment) : '';
+        let rigSig: string;
+        if (existing && existing.lastRigRef === mini.rigConfig) {
+          rigSig = existing.lastRigSig || '';
+        } else {
+          rigSig = mini.rigConfig ? JSON.stringify(mini.rigConfig) : '';
+        }
+        let modularSig: string;
+        if (existing && existing.lastModularRef === mini.modularEquipment) {
+          modularSig = existing.lastModularSig || '';
+        } else {
+          modularSig = mini.modularEquipment ? JSON.stringify(mini.modularEquipment) : '';
+        }
         const humanoidRigEnabled = shouldUseHumanoidRig(mini);
         const visualSig = `${mini.format}:${mini.builtinKind}:${mini.assetId}:${mini.remoteUrl || ''}:${mini.footprint}:${mini.scaleMultiplier}:${mini.fixZUp}:${mini.modelRotX || 0}:${mini.modelRotY || 0}:${mini.modelRotZ || 0}:${mini.showBase}:${mini.baseStyle || 'rune'}:${mini.color}:${mini.finish}:${mini.isPropOnly}:${Boolean(mini.sheet?.isMonster)}:${humanoidRigEnabled}:${rigSig}:${modularSig}`;
         // Micro-deslocamento determinístico invisível (~1-3mm) para props evitarem Z-fighting em cantos/paredes encostadas
@@ -4704,50 +5763,67 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const zfZ = mini.isPropOnly ? (((idHash >> 9) & 15) - 8) * 0.00025 : 0;
         const targetX = mini.x + zfX;
         const targetZ = mini.z + zfZ;
-        const cellAtMini = state.tiles[tileKey(Math.round(mini.x), Math.round(mini.z))];
-        const waterSink =
-          !mini.isPropOnly && cellAtMini?.terrain === 'water' && cellAtMini.prop !== 'bridge'
-            ? -0.62
-            : 0;
-        const targetY = getSurfaceYForCoord(state, mini.x, mini.z) + zfY + waterSink;
+        const stackOffsetY = !isCharacter
+          ? getStackedSurfaceOffsetY(state, mini, mini.x, mini.z)
+          : 0;
+        const targetY = isCharacter
+          ? getCharacterGroundY(state, mini.x, mini.z)
+          : getSurfaceYForCoord(state, mini.x, mini.z) + stackOffsetY + zfY;
 
-        const existing = miniEntries.get(id);
         if (existing) {
+          existing.lastRigRef = mini.rigConfig;
+          existing.lastRigSig = rigSig;
+          existing.lastModularRef = mini.modularEquipment;
+          existing.lastModularSig = modularSig;
+          const staleImperative =
+            (existing.imperativeUntil ?? 0) > performance.now() &&
+            Math.hypot(targetX - existing.targetX, targetZ - existing.targetZ) <= 2.2;
           const moved =
-            Math.abs(existing.targetX - targetX) > 0.01 ||
-            Math.abs(existing.targetZ - targetZ) > 0.01;
-          let rotationChange = mini.rotationY - existing.targetRotY;
-          while (rotationChange > Math.PI) rotationChange -= Math.PI * 2;
-          while (rotationChange < -Math.PI) rotationChange += Math.PI * 2;
-          if (Math.abs(rotationChange) > 0.01) {
-            // Q/E (ou qualquer rotacao enviada pela sala) sempre vence a
-            // orientacao ambiente e permanece livre ate o ator se mover.
-            existing.manualFacingOverride = true;
-            existing.conversationPartnerId = undefined;
-            existing.ambientFacingY = undefined;
+            !staleImperative &&
+            (Math.abs(existing.targetX - targetX) > 0.01 ||
+              Math.abs(existing.targetZ - targetZ) > 0.01);
+          if (moved && mini.isPropOnly) {
+            needsEnvSync = true;
+            existing.shoulderBox = undefined;
+            existing.shoulderBoxKey = undefined;
           }
-          if (moved && isCharacter) {
-            const nowT = performance.now();
-            const stepDist = Math.hypot(targetX - existing.targetX, targetZ - existing.targetZ);
-            const gap = nowT - (existing.lastTargetAt ?? 0);
-            existing.lastTargetAt = nowT;
-            if (existing.drivenSpeed && (existing.drivenUntil ?? 0) > nowT && stepDist <= 1.6) {
-              // Personagem pilotado aqui: usa a velocidade exata, não a medida
-              // pelo intervalo entre pacotes (que oscila e dava trancos).
-              existing.moveSpeed = existing.drivenSpeed;
-            } else if (stepDist <= 1.6 && gap >= 40 && gap <= 1200) {
-              const measured = Math.min(9, Math.max(1.5, (stepDist / gap) * 1000));
-              existing.moveSpeed = existing.moveSpeed
-                ? existing.moveSpeed * 0.4 + measured * 0.6
-                : measured;
-            } else if (stepDist > 2.2) {
-              existing.moveSpeed = undefined; // teleporte / portal
+          if (!staleImperative) {
+            let rotationChange = mini.rotationY - existing.targetRotY;
+            while (rotationChange > Math.PI) rotationChange -= Math.PI * 2;
+            while (rotationChange < -Math.PI) rotationChange += Math.PI * 2;
+            if (Math.abs(rotationChange) > 0.01) {
+              // Q/E (ou qualquer rotacao enviada pela sala) sempre vence a
+              // orientacao ambiente e permanece livre ate o ator se mover.
+              existing.manualFacingOverride = true;
+              existing.conversationPartnerId = undefined;
+              existing.ambientFacingY = undefined;
             }
+            if (moved && isCharacter) {
+              const nowT = performance.now();
+              const stepDist = Math.hypot(targetX - existing.targetX, targetZ - existing.targetZ);
+              const gap = nowT - (existing.lastTargetAt ?? 0);
+              existing.lastTargetAt = nowT;
+              if (existing.drivenSpeed && (existing.drivenUntil ?? 0) > nowT && stepDist <= 1.6) {
+                // Personagem pilotado aqui: usa a velocidade exata, não a medida
+                // pelo intervalo entre pacotes (que oscila e dava trancos).
+                existing.moveSpeed = existing.drivenSpeed;
+              } else if (stepDist <= 1.6 && gap >= 40 && gap <= 1200) {
+                const measured = Math.min(9, Math.max(1.5, (stepDist / gap) * 1000));
+                existing.moveSpeed = existing.moveSpeed
+                  ? existing.moveSpeed * 0.4 + measured * 0.6
+                  : measured;
+              } else if (stepDist > 2.2) {
+                existing.moveSpeed = undefined; // teleporte / portal
+              }
+            }
+            if (Math.hypot(targetX - existing.targetX, targetZ - existing.targetZ) > 2.2) {
+              existing.imperativeUntil = 0;
+            }
+            existing.targetX = targetX;
+            existing.targetZ = targetZ;
+            existing.targetY = targetY;
+            existing.targetRotY = mini.rotationY;
           }
-          existing.targetX = targetX;
-          existing.targetZ = targetZ;
-          existing.targetY = targetY;
-          existing.targetRotY = mini.rotationY;
           existing.isCharacter = isCharacter;
           existing.pose =
             mini.pose === 'lying' || mini.pose === 'sitting' || mini.pose === 'crouching'
@@ -4774,6 +5850,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
           if (existing.signature !== visualSig) {
             existing.signature = visualSig;
+            existing.shoulderBox = undefined;
+            existing.shoulderBoxKey = undefined;
+            needsEnvSync = true;
+            layerVisualsDirty = true;
             existing.group.remove(existing.selectionRing);
             const isProp = Boolean(mini.isPropOnly);
             const selectionRing = createYugiohCornerFrame(mini.footprint * TILE_SIZE, isProp ? 0x10b981 : 0xfbbf24);
@@ -4784,6 +5864,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             buildMiniGroup(mini, existing.group);
           }
         } else {
+          needsEnvSync = true;
+          layerVisualsDirty = true;
           const group = new THREE.Group();
           group.position.set(targetX, targetY, targetZ);
           group.rotation.y = mini.rotationY;
@@ -4817,6 +5899,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 : 'standing',
             lastActionSeq: mini.actionAnim?.seq,
             manualFacingOverride: false,
+            lastRigRef: mini.rigConfig,
+            lastRigSig: rigSig,
+            lastModularRef: mini.modularEquipment,
+            lastModularSig: modularSig,
             signature: visualSig,
             selectionRing,
           };
@@ -4827,6 +5913,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       for (const [id, entry] of miniEntries.entries()) {
         if (!seen.has(id)) {
+          needsEnvSync = true;
           entry.group.traverse((obj) => {
             if (obj instanceof THREE.Mesh && obj.userData.__glowMaterialCloned) {
               const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -4842,6 +5929,21 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           markShadowsDirty();
         }
       }
+
+      if (needsEnvSync || !didInitialEnvSync) {
+        didInitialEnvSync = true;
+        rebuildAmbientWildlife(state);
+        rebuildOuterWorld(state);
+        cachedTreeAnchors = Object.values(state.miniatures || {})
+          .filter(
+            (mini) =>
+              mini.isPropOnly &&
+              /q-nature-(tree|pine)/i.test(`${mini.assetId || ''} ${mini.assetName || ''} ${mini.name || ''}`)
+          )
+          .map((mini) => ({ x: mini.x, z: mini.z }));
+      }
+      perfSyncMinisCount += 1;
+      perfSyncMinisMs += performance.now() - syncStart;
     };
 
     const syncAnnotations = (
@@ -4854,11 +5956,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       for (const [id, ann] of Object.entries(state.annotations || {})) {
         if (activeRole === 'player' && ann.gmOnly) continue;
-        // Portais de transferência ficam invisíveis para personagens (jogadores e Modo Game):
-        // aparecem só para o Mestre no modo Tabuleiro para edição; ao se aproximar o prompt [Enter] surge naturalmente!
-        if (ann.kind === 'portal' && (activeRole === 'player' || propsRef.current.toolMode === 'game')) {
-          continue;
-        }
         seen.add(id);
 
         const isSel = activeAnnId === id;
@@ -4886,6 +5983,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           group: built.group,
           signature: sig,
           crystalMesh: built.crystalMesh,
+          ringMesh: built.ringMesh,
+          portalBeamMesh: built.portalBeamMesh,
+          portalWispsGroup: built.portalWispsGroup,
         });
       }
 
@@ -5396,6 +6496,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const updateLayerVisuals = (layer: 'all' | 'characters' | 'props') => {
       const rs = propsRef.current.roomState;
       if (!rs) return;
+      if (layer === 'all' && lastAppliedGmLayer === 'all') return;
+      if (layer === lastAppliedGmLayer && !layerVisualsDirty) return;
+      lastAppliedGmLayer = layer;
+      layerVisualsDirty = false;
 
       for (const [id, entry] of miniEntries.entries()) {
         const mini = rs.miniatures[id];
@@ -5626,34 +6730,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         return mini.ownerName.toLowerCase() === u.toLowerCase();
       }
       return !mini.sheet?.isMonster && (mini.name.toLowerCase() === u.toLowerCase() || mini.ownerName === '');
-    };
-
-    const canGameOccupy = (
-      state: RoomState,
-      mini: MiniatureData,
-      x: number,
-      z: number,
-      rotationY: number
-    ) => {
-      const { width, depth } = getMiniCollisionDimensions(mini);
-      const bounds = getMiniGridBounds(x, z, width, depth, rotationY);
-      const cols = state.cols || 20;
-      const rows = state.rows || 20;
-      for (let cellX = bounds.minX; cellX <= bounds.maxX; cellX += 1) {
-        for (let cellZ = bounds.minZ; cellZ <= bounds.maxZ; cellZ += 1) {
-          if (cellX < 0 || cellZ < 0 || cellX >= cols || cellZ >= rows) return false;
-          const tileAtCell = state.tiles[tileKey(cellX, cellZ)];
-          if (tileAtCell?.collision === true && tileAtCell.terrain !== 'water') return false;
-          const blocked = Object.values(state.miniatures).some(
-            (obstacle) =>
-              obstacle.id !== mini.id &&
-              (hasMiniCollision(obstacle) || (!obstacle.isPropOnly && hasMiniCollision(mini))) &&
-              miniCoversCell(obstacle, cellX, cellZ)
-          );
-          if (blocked) return false;
-        }
-      }
-      return true;
     };
 
     const handlePointerMove = (e: PointerEvent) => {
@@ -6902,27 +7978,183 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const resizeObserver = new ResizeObserver(handleResize);
     resizeObserver.observe(container);
 
-    // 60fps Animation & Damped Simulation Loop
+    // 120fps Animation & Damped Simulation Loop (acompanha telas 60/120/144 Hz nativamente)
     let frameId = 0;
     let disposed = false;
     const clock = new THREE.Clock();
-    const maxFrameInterval = 1000 / 60;
+    const maxFrameInterval = 1000 / 120;
     let lastRenderedAt = 0;
-    // Intervalo real da tela (média) e quantas atualizações pular: em 120/144 Hz
-    // desenha sempre a cada N quadros (intervalos iguais), em vez de alternar
-    // 14/21 ms para segurar 60 fps, o que dava trepidação.
-    let vsyncIntervalEst = 1000 / 60;
+    let vsyncIntervalEst = 1000 / 120;
     let lastVsyncAt = 0;
     let vsyncCount = 0;
+    let gameMoveDirty = false;
+    let gameMoveDirtyId: string | null = null;
     // Tempo da simulação pelo carimbo do quadro (rAF), não pelo relógio na hora
     // em que o código roda: um render pesado do React logo antes atrasava o
     // tick, um quadro andava o dobro e o seguinte quase nada (tremor).
     let lastTickAt = 0;
     let fpsSampleStartedAt = 0;
     let fpsSampleFrames = 0;
+    let currentMeasuredFps = 60;
     let lastQualityChangeAt = 0;
-    let adaptiveShadowsEnabled = renderer.shadowMap.enabled;
+    let lowFpsStreak = 0;
+    let highFpsStreak = 0;
+    let adaptiveShadowInterval = 0;
     let lodCheckAccum = 0;
+
+    const applyImperativeMiniMove = (
+      id: string,
+      x: number,
+      z: number,
+      rotationY: number,
+      drivenSpeed?: number
+    ) => {
+      const existing = miniEntries.get(id);
+      if (!existing) return;
+      const state = propsRef.current.roomState;
+      const nowT = performance.now();
+      const moved =
+        Math.abs(existing.targetX - x) > 0.005 || Math.abs(existing.targetZ - z) > 0.005;
+      let rotChange = rotationY - existing.targetRotY;
+      while (rotChange > Math.PI) rotChange -= Math.PI * 2;
+      while (rotChange < -Math.PI) rotChange += Math.PI * 2;
+      if (Math.abs(rotChange) > 0.01) {
+        existing.manualFacingOverride = true;
+        existing.conversationPartnerId = undefined;
+        existing.ambientFacingY = undefined;
+      }
+      if (moved && existing.isCharacter) {
+        const stepDist = Math.hypot(x - existing.targetX, z - existing.targetZ);
+        const gap = nowT - (existing.lastTargetAt ?? 0);
+        existing.lastTargetAt = nowT;
+        if (typeof drivenSpeed === 'number' && drivenSpeed > 0 && stepDist <= 1.6) {
+          existing.drivenSpeed = drivenSpeed;
+          existing.drivenUntil = nowT + 300;
+          existing.moveSpeed = drivenSpeed;
+        } else if (existing.drivenSpeed && (existing.drivenUntil ?? 0) > nowT && stepDist <= 1.6) {
+          existing.moveSpeed = existing.drivenSpeed;
+        } else if (stepDist <= 1.6 && gap >= 40 && gap <= 1200) {
+          const measured = Math.min(9, Math.max(1.5, (stepDist / gap) * 1000));
+          existing.moveSpeed = existing.moveSpeed
+            ? existing.moveSpeed * 0.4 + measured * 0.6
+            : measured;
+        } else if (stepDist > 2.2) {
+          existing.moveSpeed = undefined;
+        }
+        existing.manualFacingOverride = false;
+        existing.hopProgress = 0;
+        existing.walkHoldTimer = 0.26;
+      }
+      existing.targetX = x;
+      existing.targetZ = z;
+      existing.targetY = existing.isCharacter
+        ? getCharacterGroundY(state, x, z)
+        : getSurfaceYForCoord(state, x, z);
+      existing.targetRotY = rotationY;
+      existing.imperativeUntil = nowT + 650;
+    };
+    if (imperativeMoveRef) {
+      imperativeMoveRef.current = applyImperativeMiniMove;
+    }
+
+    // Monitor leve de travadas (> 38 ms entre quadros ou > 20 ms no tick)
+    const perfBootAt = performance.now();
+    let perfLastLogAt = 0;
+    let perfPrevRenderedAt = 0;
+    let perfLongTaskMs = 0;
+    let perfLongTaskCount = 0;
+    let perfLongTaskObserver: PerformanceObserver | null = null;
+    if (typeof PerformanceObserver !== 'undefined') {
+      try {
+        perfLongTaskObserver = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            perfLongTaskMs += entry.duration;
+            perfLongTaskCount += 1;
+          }
+        });
+        perfLongTaskObserver.observe({ entryTypes: ['longtask'] });
+      } catch {
+        perfLongTaskObserver = null;
+      }
+    }
+    type PerfSpikeEntry = {
+      t: number;
+      gapMs: number;
+      tickMs: number;
+      rafDelayMs: number;
+      outsideMs: number;
+      longTaskMs: number;
+      longTaskCount: number;
+      vsyncDiv: number;
+      renderMs: number;
+      animMs: number;
+      rayMs: number;
+      syncMinisMs: number;
+      syncMinisCount: number;
+      lodSwaps: number;
+      lodNames: string[];
+      shadow: boolean;
+      resized: boolean;
+      moving: boolean;
+      looking: boolean;
+    };
+    const perfSpikes: PerfSpikeEntry[] = [];
+    const perfRecentGaps: number[] = [];
+    if (typeof window !== 'undefined') {
+      (window as unknown as Record<string, unknown>).__rpgPerf = {
+        spikes: perfSpikes,
+        clear: () => {
+          perfSpikes.length = 0;
+          perfRecentGaps.length = 0;
+        },
+        stats: () => ({
+          fps: Number(currentMeasuredFps.toFixed(1)),
+          vsyncEstMs: Number(vsyncIntervalEst.toFixed(2)),
+          pixelRatio: Number(adaptivePixelRatio.toFixed(2)),
+          canvasW: renderer.domElement.width,
+          canvasH: renderer.domElement.height,
+          calls: renderer.info.render.calls,
+          triangles: renderer.info.render.triangles,
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures,
+          programs: renderer.info.programs?.length ?? 0,
+          shadowEnabled: renderer.shadowMap.enabled,
+          isSoftwareGl,
+          cssFilter: renderer.domElement.style.filter,
+          miniCount: miniEntries.size,
+          tileCount: tileEntries.size,
+          recentGapsMs: perfRecentGaps.slice(-24),
+        }),
+        summary: () => {
+          const n = perfSpikes.length;
+          if (!n) return 'Nenhuma travada registrada ainda (>38ms gap ou >20ms tick).';
+          const avg = (fn: (s: PerfSpikeEntry) => number) =>
+            Number((perfSpikes.reduce((acc, s) => acc + fn(s), 0) / n).toFixed(1));
+          const max = (fn: (s: PerfSpikeEntry) => number) =>
+            Number(Math.max(...perfSpikes.map(fn)).toFixed(1));
+          return {
+            fps: Math.round(currentMeasuredFps),
+            count: n,
+            maxGapMs: max((s) => s.gapMs),
+            avgGapMs: avg((s) => s.gapMs),
+            maxTickMs: max((s) => s.tickMs),
+            maxRafDelayMs: max((s) => s.rafDelayMs),
+            avgRafDelayMs: avg((s) => s.rafDelayMs),
+            maxLongTaskMs: max((s) => s.longTaskMs),
+            withLongTask: perfSpikes.filter((s) => s.longTaskCount > 0).length,
+            maxRenderMs: max((s) => s.renderMs),
+            maxOutsideMs: max((s) => s.outsideMs),
+            maxAnimMs: max((s) => s.animMs),
+            maxRayMs: max((s) => s.rayMs),
+            maxSyncMinisMs: max((s) => s.syncMinisMs),
+            withLodSwaps: perfSpikes.filter((s) => s.lodSwaps > 0).length,
+            withResize: perfSpikes.filter((s) => s.resized).length,
+            whileMoving: perfSpikes.filter((s) => s.moving).length,
+            whileLooking: perfSpikes.filter((s) => s.looking).length,
+          };
+        },
+      };
+    }
 
     const scheduleNextFrame = (cb: FrameRequestCallback) => {
       frameId = requestAnimationFrame(cb);
@@ -6932,18 +8164,43 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (fpsSampleStartedAt === 0) fpsSampleStartedAt = now;
       fpsSampleFrames += 1;
       const sampleDuration = now - fpsSampleStartedAt;
-      if (sampleDuration < 1800) return;
+      if (sampleDuration < 3000) return;
 
       const measuredFps = (fpsSampleFrames * 1000) / sampleDuration;
-      const canChangeQuality = now - lastQualityChangeAt >= 1800;
+      currentMeasuredFps = measuredFps;
+      fpsSampleStartedAt = now;
+      fpsSampleFrames = 0;
+
+      if (measuredFps < 28) {
+        lowFpsStreak += 1;
+        highFpsStreak = 0;
+      } else if (measuredFps > 55) {
+        highFpsStreak += 1;
+        lowFpsStreak = 0;
+      } else {
+        lowFpsStreak = 0;
+        highFpsStreak = 0;
+      }
+
+      // Nunca redimensiona o canvas WebGL enquanto o jogador está correndo ou
+      // girando a câmera (realocar o backbuffer causa engasgo perceptível).
+      const isUserBusy =
+        gameMoveKeys.size > 0 || isGameLooking || isFpLooking || cameraPanKeys.size > 0;
+      const canChangeQuality = !isUserBusy && now - lastQualityChangeAt >= 6000;
       let nextPixelRatio = adaptivePixelRatio;
 
-      // React quickly below the 30 FPS floor, recover quality more cautiously.
-      if (canChangeQuality && measuredFps < 31 && adaptivePixelRatio > minPixelRatio) {
-        const reduction = measuredFps < 24 ? 0.25 : 0.15;
+      if (canChangeQuality && lowFpsStreak >= 2 && adaptivePixelRatio > minPixelRatio) {
+        const reduction = measuredFps < 22 ? 0.25 : 0.15;
         nextPixelRatio = Math.max(minPixelRatio, adaptivePixelRatio - reduction);
-      } else if (canChangeQuality && measuredFps > 56 && adaptivePixelRatio < maxPixelRatio) {
-        nextPixelRatio = Math.min(maxPixelRatio, adaptivePixelRatio + 0.05);
+        lowFpsStreak = 0;
+      } else if (
+        canChangeQuality &&
+        highFpsStreak >= 2 &&
+        now - lastQualityChangeAt >= 10000 &&
+        adaptivePixelRatio < maxPixelRatio
+      ) {
+        nextPixelRatio = Math.min(maxPixelRatio, adaptivePixelRatio + 0.15);
+        highFpsStreak = 0;
       }
 
       if (Math.abs(nextPixelRatio - adaptivePixelRatio) > 0.001) {
@@ -6954,35 +8211,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           container.clientHeight || window.innerHeight
         );
         lastQualityChangeAt = now;
+        perfResizedThisFrame = true;
       }
 
-      // Shadow rendering is the next largest GPU cost after resolution. Use it
-      // as a last-resort quality tier, and only restore it with ample headroom.
-      if (
-        canChangeQuality &&
-        adaptiveShadowsEnabled &&
-        measuredFps < 27 &&
-        adaptivePixelRatio <= minPixelRatio + 0.001
-      ) {
-        adaptiveShadowsEnabled = false;
-        renderer.shadowMap.enabled = false;
-        lastQualityChangeAt = now;
-      } else if (
-        canChangeQuality &&
-        !adaptiveShadowsEnabled &&
-        !isSoftwareGl &&
-        measuredFps > 58 &&
-        adaptivePixelRatio >= maxPixelRatio - 0.001
-      ) {
-        adaptiveShadowsEnabled = true;
-        renderer.shadowMap.enabled = true;
-        renderer.shadowMap.needsUpdate = true;
-        shadowsDirty = true;
-        lastQualityChangeAt = now;
+      // Em vez de ligar/desligar renderer.shadowMap.enabled (o que recompila todos os
+      // shaders da cena), apenas reduz a frequência do shadow map sob carga extrema.
+      if (measuredFps < 26 && adaptivePixelRatio <= minPixelRatio + 0.001) {
+        adaptiveShadowInterval = 0.066;
+      } else if (measuredFps > 52) {
+        adaptiveShadowInterval = 0;
       }
-
-      fpsSampleStartedAt = now;
-      fpsSampleFrames = 0;
     };
 
     function afterDraw(cb: () => void) {
@@ -7009,6 +8247,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (typeof document !== 'undefined' && document.hidden) {
         lastRenderedAt = 0;
         lastTickAt = 0;
+        perfPrevRenderedAt = 0;
         fpsSampleStartedAt = 0;
         fpsSampleFrames = 0;
         clock.getDelta();
@@ -7016,49 +8255,70 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         return;
       }
 
-      // requestAnimationFrame follows the display refresh rate. Explicitly cap
-      // high-refresh monitors at 60 FPS so 120/144 Hz screens do not double the
-      // GPU cost for no gameplay benefit.
+      // requestAnimationFrame segue a taxa nativa do monitor até 120 FPS
+      // (60 Hz -> 60 FPS, 120/144 Hz -> 120/144 FPS, 240 Hz -> 120 FPS).
       if (lastVsyncAt > 0) {
         const gap = now - lastVsyncAt;
-        if (gap > 2 && gap < 40) vsyncIntervalEst += (gap - vsyncIntervalEst) * 0.05;
+        if (gap > 2 && gap < 25) {
+          vsyncIntervalEst += (gap - vsyncIntervalEst) * 0.05;
+        }
       }
       lastVsyncAt = now;
       const vsyncDivisor = Math.max(1, Math.floor(maxFrameInterval / vsyncIntervalEst + 0.25));
       vsyncCount += 1;
-      if (lastRenderedAt > 0 && vsyncCount < vsyncDivisor) {
+      if (
+        lastRenderedAt > 0 &&
+        vsyncCount < vsyncDivisor &&
+        now - lastRenderedAt < maxFrameInterval - 1.0
+      ) {
         scheduleNextFrame(tick);
         return;
       }
       vsyncCount = 0;
+      const tickStart = performance.now();
+      const perfRafDelayMs = Math.max(0, tickStart - now);
+      const perfGapMs = perfPrevRenderedAt > 0 ? tickStart - perfPrevRenderedAt : 0;
+      perfPrevRenderedAt = tickStart;
+      if (perfGapMs > 0 && perfGapMs < 1000) {
+        perfRecentGaps.push(Number(perfGapMs.toFixed(1)));
+        if (perfRecentGaps.length > 60) perfRecentGaps.shift();
+      }
+      let perfRayMs = 0;
+      let perfAnimMs = 0;
+      let perfShadowUpdated = false;
+      perfResizedThisFrame = false;
+
       lastRenderedAt = now;
       updateAdaptiveResolution(now);
       clock.getDelta();
-      const rawDt = lastTickAt > 0 ? Math.max(0, (now - lastTickAt) / 1000) : 1 / 60;
+      const rawDt = lastTickAt > 0 ? Math.max(0, (now - lastTickAt) / 1000) : 1 / 120;
       lastTickAt = now;
       const dt = Math.min(rawDt, 0.05);
       const elapsed = clock.elapsedTime;
       grassUniforms.uTime.value = elapsed;
       const curEnv = propsRef.current.roomState?.environment || 'sunny';
       const isNightEnv = curEnv === 'starry' || curEnv === 'sinister';
+      const isTwilightEnv = curEnv === 'sunset';
       const isDayOutdoor =
         curEnv === 'sunny' || curEnv === 'sunset' || curEnv === 'fog' || curEnv === 'snow';
       dayWildlifeGroup.visible = isDayOutdoor;
-      nightFirefliesGroup.visible = isNightEnv;
+      nightFirefliesGroup.visible = isNightEnv || isTwilightEnv;
 
-      // De manhã/dia: borboletas perto das árvores + pássaros pequenos planando
+      // De manhã/dia: borboletas pintadas perto das flores/árvores + pássaros esculpidos planando
       if (isDayOutdoor) {
         for (let i = 0; i < ambientButterflies.length; i++) {
           const bf = ambientButterflies[i];
           const t = elapsed * bf.speed + bf.phase;
           const nx = bf.cx + Math.sin(t) * bf.radiusX;
           const nz = bf.cz + Math.sin(t * 2) * bf.radiusZ * 0.65;
-          const ny = bf.cy + Math.sin(t * 2.7 + bf.phase) * 0.32;
+          const ny = bf.cy + Math.sin(t * 2.5 + bf.phase) * 0.28;
           const vx = Math.cos(t) * bf.radiusX * bf.speed;
           const vz = Math.cos(t * 2) * 2 * bf.radiusZ * 0.65 * bf.speed;
+          const vy = Math.cos(t * 2.5 + bf.phase) * 0.28 * bf.speed * 2.5;
           bf.group.position.set(nx, ny, nz);
           bf.group.rotation.y = Math.atan2(vx, vz);
-          const flap = Math.sin(elapsed * bf.flapSpeed + bf.phase) * 0.95 + 0.15;
+          bf.group.rotation.x = THREE.MathUtils.clamp(-vy * 0.35, -0.32, 0.32);
+          const flap = Math.sin(elapsed * bf.flapSpeed + bf.phase) * 0.92 + 0.12;
           bf.wingL.rotation.z = -flap;
           bf.wingR.rotation.z = flap;
         }
@@ -7067,87 +8327,40 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const t = (elapsed * bd.speed + bd.phase) * bd.dir;
           const nx = bd.cx + Math.cos(t) * bd.radiusX;
           const nz = bd.cz + Math.sin(t) * bd.radiusZ;
-          const ny = bd.cy + Math.sin(elapsed * 0.85 + bd.phase) * 0.45;
+          const ny = bd.cy + Math.sin(elapsed * 0.8 + bd.phase) * 0.42;
           const vx = -Math.sin(t) * bd.radiusX * bd.dir;
           const vz = Math.cos(t) * bd.radiusZ * bd.dir;
+          const vy = Math.cos(elapsed * 0.8 + bd.phase) * 0.42 * 0.8;
           bd.group.position.set(nx, ny, nz);
           bd.group.rotation.y = Math.atan2(vx, vz);
-          bd.group.rotation.z = -0.22 * bd.dir;
-          // Ciclo natural: bate asas por ~2s e plana suave por ~2.5s
-          const glideCycle = Math.sin(elapsed * 1.1 + bd.phase);
-          const wingAngle = glideCycle > 0.1
-            ? Math.sin(elapsed * 9.5 + bd.phase) * 0.58
-            : 0.12;
+          bd.group.rotation.x = THREE.MathUtils.clamp(-vy * 0.35, -0.22, 0.22);
+          bd.group.rotation.z = -0.24 * bd.dir;
+          // Ciclo natural: bate asas por ~2s e plana suave com leve arco nas asas
+          const glideCycle = Math.sin(elapsed * 1.15 + bd.phase);
+          const wingAngle = glideCycle > 0.05
+            ? Math.sin(elapsed * 9.2 + bd.phase) * 0.62
+            : 0.14;
           bd.wingL.rotation.z = -wingAngle;
           bd.wingR.rotation.z = wingAngle;
         }
       }
 
-      // À noite: vagalumes flutuando e piscando suavemente perto das árvores e flores
-      if (isNightEnv) {
+      // À noite / pôr do sol: vagalumes delicados piscando como pequenas lanternas douradas
+      if (isNightEnv || isTwilightEnv) {
+        const duskMul = isTwilightEnv ? 0.55 : 1.0;
         for (let i = 0; i < ambientFireflies.length; i++) {
           const ff = ambientFireflies[i];
           const t = elapsed * ff.speed + ff.phase;
           ff.sprite.position.set(
             ff.cx + Math.sin(t) * ff.rx,
-            ff.cy + Math.sin(t * 1.6 + ff.phase) * 0.42,
-            ff.cz + Math.cos(t * 0.85) * ff.rz
+            ff.cy + Math.sin(t * 1.45 + ff.phase) * 0.36,
+            ff.cz + Math.cos(t * 0.82) * ff.rz
           );
-          const pulse = Math.pow(0.5 + 0.5 * Math.sin(elapsed * ff.blinkSpeed + ff.phase), 2.4);
-          ff.mat.opacity = 0.12 + pulse * 0.88;
-          ff.sprite.scale.setScalar(ff.baseScale * (0.65 + pulse * 0.65));
+          const pulse = Math.pow(0.5 + 0.5 * Math.sin(elapsed * ff.blinkSpeed + ff.phase), 3.0);
+          ff.mat.opacity = (0.08 + pulse * 0.92) * duskMul;
+          ff.sprite.scale.setScalar(ff.baseScale * (0.62 + pulse * 0.68));
         }
       }
-      const treeAnchors = Object.values(propsRef.current.roomState?.miniatures || {}).filter((mini) =>
-        mini.isPropOnly && /q-nature-(tree|pine)/i.test(`${mini.assetId || ''} ${mini.assetName || ''} ${mini.name || ''}`)
-      );
-      const isDaylight = activeEnvironment === 'sunny';
-      const isNight = activeEnvironment === 'starry' || activeEnvironment === 'sinister';
-      butterflies.forEach((butterfly, index) => {
-        const tree = treeAnchors[index % Math.max(1, treeAnchors.length)];
-        butterfly.group.visible = Boolean(tree && isDaylight);
-        if (!tree) return;
-        const angle = elapsed * (0.48 + (index % 3) * 0.11) + butterfly.phase;
-        butterfly.group.position.set(
-          tree.x + Math.cos(angle) * butterfly.radius,
-          butterfly.height + Math.sin(elapsed * 2.4 + butterfly.phase) * 0.22,
-          tree.z + Math.sin(angle) * butterfly.radius
-        );
-        butterfly.group.rotation.y = -angle + Math.PI / 2;
-        const flap = Math.sin(elapsed * 13 + butterfly.phase) * 0.8;
-        (butterfly.group.userData.wings as THREE.Mesh[]).forEach((wing, wingIndex) => {
-          wing.rotation.y = (wingIndex === 0 ? -1 : 1) * flap;
-        });
-      });
-      birds.forEach((bird, index) => {
-        const tree = treeAnchors[index % Math.max(1, treeAnchors.length)];
-        bird.group.visible = Boolean(tree && isDaylight);
-        if (!tree) return;
-        const angle = elapsed * (0.3 + (index % 2) * 0.08) + bird.phase;
-        bird.group.position.set(
-          tree.x + Math.cos(angle) * bird.radius,
-          bird.height + Math.sin(elapsed * 1.8 + bird.phase) * 0.18,
-          tree.z + Math.sin(angle) * bird.radius
-        );
-        bird.group.rotation.y = -angle + Math.PI / 2;
-        const flap = Math.sin(elapsed * 9 + bird.phase) * 0.55;
-        (bird.group.userData.wings as THREE.Mesh[]).forEach((wing, wingIndex) => {
-          wing.rotation.y = (wingIndex === 0 ? -1 : 1) * flap;
-        });
-      });
-      fireflies.forEach((firefly, index) => {
-        const tree = treeAnchors[index % Math.max(1, treeAnchors.length)];
-        firefly.group.visible = Boolean(tree && isNight);
-        if (!tree) return;
-        const angle = elapsed * (0.38 + (index % 3) * 0.07) + firefly.phase;
-        firefly.group.position.set(
-          tree.x + Math.cos(angle) * firefly.radius,
-          firefly.height + Math.sin(elapsed * 1.7 + firefly.phase) * 0.18,
-          tree.z + Math.sin(angle) * firefly.radius
-        );
-        const glow = 0.5 + (Math.sin(elapsed * 3.2 + firefly.phase) + 1) * 0.25;
-        firefly.group.scale.setScalar(glow);
-      });
       const isGameMode = propsRef.current.toolMode === 'game';
       if (isGameMode !== tileLookGame) {
         tileLookGame = isGameMode;
@@ -7196,7 +8409,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       // Movimentação estilo Resident Evil 5 ("tanque" com câmera no ombro):
       // A/D e o mouse giram o personagem, W anda para onde ele olha, S recua
       // devagar sem virar, Shift corre e Shift+S dá o giro rápido de 180°.
-      // O envio é limitado a ~14 Hz; a interpolação visual mantém o movimento suave.
+      // O corpo integra continuamente a cada quadro (60/120 Hz) ANTES da câmera
+      // para eliminar trepidação; o envio de rede continua leve em ~14 Hz.
+      let directMovedId: string | null = null;
+      let directMovedDist = 0;
+      let boundaryBumpedThisFrame = false;
       if (isGameMode && (gameMoveKeys.size > 0 || gameQuickTurnLeft > 0)) {
         const state = propsRef.current.roomState;
         const selectedId = propsRef.current.selectedMiniId;
@@ -7237,82 +8454,228 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           if (Math.abs(gameFreeLookYaw) < 0.002) gameFreeLookYaw = 0;
           if (Math.abs(gameFreeLookPitch) < 0.002) gameFreeLookPitch = 0;
         }
-        if (actor && actor.pose !== 'lying' && actor.pose !== 'sitting') {
+        const drivenEntry = actor ? miniEntries.get(actor.id) : undefined;
+        const isRestingPose = Boolean(actor && (actor.pose === 'lying' || actor.pose === 'sitting'));
+        const isStandingUpNow = Boolean(drivenEntry?.animControl?.isStandingUp?.());
+        if (actor && drivenEntry && !isRestingPose) {
           // O corpo gira junto com a tecla a cada quadro; o pacote para a sala
           // só sai a cada ~70-100 ms (girar por ele dava giro em degraus).
-          const drivenEntry = miniEntries.get(actor.id);
-          if (drivenEntry) {
-            drivenEntry.drivenRotY = gameCameraYaw;
-            drivenEntry.drivenRotUntil = performance.now() + 250;
-          }
+          drivenEntry.drivenRotY = gameCameraYaw;
+          drivenEntry.drivenRotUntil = performance.now() + 250;
         }
 
         gameMoveAccum += dt;
         gameRotSendAccum += dt;
         if (moveForward !== 0) gameFootstepAccum += dt;
 
-        if (state && actor && gameMoveAccum >= 0.07) {
+        const isCombatPlayerLocked = Boolean(
+          state?.combat?.active && propsRef.current.role !== 'gm'
+        );
+
+        if (
+          state &&
+          actor &&
+          drivenEntry &&
+          !isRestingPose &&
+          !isStandingUpNow &&
+          !isCombatPlayerLocked
+        ) {
+          // Integração direta por frame (120 FPS nativo, sem perseguir alvo de 70ms)
+          const rotationY = gameCameraYaw;
+          const curX = drivenEntry.group.position.x;
+          const curZ = drivenEntry.group.position.z;
+          let nextX = curX;
+          let nextZ = curZ;
+          const speed =
+            moveForward > 0 ? (sprinting ? 4.6 : 2.35) : moveForward < 0 ? 1.35 : 0;
+
+          if (moveForward !== 0 && speed > 0) {
+            const distance = speed * dt * Math.sign(moveForward);
+            const dirX = Math.sin(rotationY);
+            const dirZ = Math.cos(rotationY);
+            const colsLim = state.cols || boardCols;
+            const rowsLim = state.rows || boardRows;
+            const minBoundX = -0.32;
+            const maxBoundX = colsLim - 0.68;
+            const minBoundZ = -0.32;
+            const maxBoundZ = rowsLim - 0.68;
+
+            const rawUnclampedX = curX + dirX * distance;
+            const rawUnclampedZ = curZ + dirZ * distance;
+            if (
+              rawUnclampedX < minBoundX ||
+              rawUnclampedX > maxBoundX ||
+              rawUnclampedZ < minBoundZ ||
+              rawUnclampedZ > maxBoundZ
+            ) {
+              boundaryBumpedThisFrame = true;
+            }
+            const rawX = THREE.MathUtils.clamp(rawUnclampedX, minBoundX, maxBoundX);
+            const rawZ = THREE.MathUtils.clamp(rawUnclampedZ, minBoundZ, maxBoundZ);
+            nextX = rawX;
+            nextZ = rawZ;
+
+            const curPen = getContinuousCollisionPenetration(state, actor, curX, curZ);
+            const rawPen = getContinuousCollisionPenetration(state, actor, rawX, rawZ);
+            const allowed = curPen <= 1e-4 ? rawPen <= 1e-4 : rawPen < curPen - 1e-4;
+            if (!allowed) {
+              const xPen = getContinuousCollisionPenetration(state, actor, rawX, curZ);
+              const zPen = getContinuousCollisionPenetration(state, actor, curX, rawZ);
+              const canX = curPen <= 1e-4 ? xPen <= 1e-4 : xPen < curPen - 1e-4;
+              const canZ = curPen <= 1e-4 ? zPen <= 1e-4 : zPen < curPen - 1e-4;
+              if (canX && (!canZ || xPen <= zPen)) nextZ = curZ;
+              else if (canZ) nextX = curX;
+              else {
+                nextX = curX;
+                nextZ = curZ;
+              }
+            }
+            // Garantia absoluta: nunca atravessa paredes nem os limites do tabuleiro
+            nextX = THREE.MathUtils.clamp(nextX, minBoundX, maxBoundX);
+            nextZ = THREE.MathUtils.clamp(nextZ, minBoundZ, maxBoundZ);
+          }
+
+          const stepDist = Math.hypot(nextX - curX, nextZ - curZ);
+          const nowT = performance.now();
+          if (stepDist > 1e-6) {
+            drivenEntry.group.position.x = nextX;
+            drivenEntry.group.position.z = nextZ;
+            const groundY = getCharacterGroundY(state, nextX, nextZ);
+            const deltaY = groundY - drivenEntry.group.position.y;
+            if (Math.abs(deltaY) <= 0.22) {
+              drivenEntry.group.position.y = groundY;
+            } else {
+              drivenEntry.group.position.y = THREE.MathUtils.damp(
+                drivenEntry.group.position.y,
+                groundY,
+                deltaY > 0 ? 28 : 18,
+                dt
+              );
+            }
+            drivenEntry.targetX = nextX;
+            drivenEntry.targetZ = nextZ;
+            drivenEntry.targetY = groundY;
+            drivenEntry.targetRotY = rotationY;
+            drivenEntry.imperativeUntil = nowT + 650;
+            drivenEntry.moveSpeed = speed;
+            drivenEntry.drivenSpeed = speed;
+            drivenEntry.drivenUntil = nowT + 300;
+            drivenEntry.manualFacingOverride = false;
+            drivenEntry.walkHoldTimer = Math.max(drivenEntry.walkHoldTimer, 0.14);
+            directMovedId = actor.id;
+            directMovedDist = stepDist;
+            gameMoveDirty = true;
+            gameMoveDirtyId = actor.id;
+          }
+
+          let rotDiff = rotationY - drivenEntry.targetRotY;
+          while (rotDiff > Math.PI) rotDiff -= Math.PI * 2;
+          while (rotDiff < -Math.PI) rotDiff += Math.PI * 2;
+          const shouldSendMove = gameMoveDirty && gameMoveAccum >= 0.07;
+          const shouldSendTurn = Math.abs(rotDiff) > 0.03 && gameRotSendAccum >= 0.1;
+
+          if (shouldSendMove || shouldSendTurn) {
+            if (shouldSendMove) {
+              gameMoveAccum = 0;
+              gameMoveDirty = false;
+            }
+            gameRotSendAccum = 0;
+            drivenEntry.targetRotY = rotationY;
+            drivenEntry.imperativeUntil = nowT + 650;
+            propsRef.current.onMoveMini(
+              actor.id,
+              Number(drivenEntry.group.position.x.toFixed(3)),
+              Number(drivenEntry.group.position.z.toFixed(3)),
+              rotationY
+            );
+          }
+        } else if (state && actor && gameMoveAccum >= 0.07) {
+          // Fallback para levantar de cama/cadeira ou limites de movimento em combate por turnos
           const stepDt = Math.min(0.12, gameMoveAccum);
           gameMoveAccum = 0;
           const rotationY = gameCameraYaw;
-          let nextX = actor.x;
-          let nextZ = actor.z;
+          const curX = drivenEntry ? drivenEntry.targetX : actor.x;
+          const curZ = drivenEntry ? drivenEntry.targetZ : actor.z;
+          const curRotY = drivenEntry ? drivenEntry.targetRotY : actor.rotationY;
+          let nextX = curX;
+          let nextZ = curZ;
 
           if (moveForward !== 0) {
-            // Recuar é sempre andando e mais lento; correr só para frente.
             const speed = moveForward > 0 ? (sprinting ? 4.6 : 2.35) : 1.35;
             const distance = speed * stepDt * Math.sign(moveForward);
             const dirX = Math.sin(rotationY);
             const dirZ = Math.cos(rotationY);
-            const rawX = actor.x + dirX * distance;
-            const rawZ = actor.z + dirZ * distance;
+            const colsLim = state.cols || boardCols;
+            const rowsLim = state.rows || boardRows;
+            const minBoundX = -0.32;
+            const maxBoundX = colsLim - 0.68;
+            const minBoundZ = -0.32;
+            const maxBoundZ = rowsLim - 0.68;
+            const rawUnclampedX = curX + dirX * distance;
+            const rawUnclampedZ = curZ + dirZ * distance;
+            if (
+              rawUnclampedX < minBoundX ||
+              rawUnclampedX > maxBoundX ||
+              rawUnclampedZ < minBoundZ ||
+              rawUnclampedZ > maxBoundZ
+            ) {
+              boundaryBumpedThisFrame = true;
+            }
+            const rawX = THREE.MathUtils.clamp(rawUnclampedX, minBoundX, maxBoundX);
+            const rawZ = THREE.MathUtils.clamp(rawUnclampedZ, minBoundZ, maxBoundZ);
             nextX = rawX;
             nextZ = rawZ;
 
-            // Se já está dentro de algo sólido (ex.: chegou em cima de uma
-            // porta), deixa sair andando em vez de travar no lugar.
-            const alreadyStuck = !canGameOccupy(state, actor, actor.x, actor.z, rotationY);
-            // Desliza pela parede quando apenas um dos eixos está livre.
-            if (!alreadyStuck && !canGameOccupy(state, actor, rawX, rawZ, rotationY)) {
-              const canX = canGameOccupy(state, actor, rawX, actor.z, rotationY);
-              const canZ = canGameOccupy(state, actor, actor.x, rawZ, rotationY);
-              if (canX) nextZ = actor.z;
-              else if (canZ) nextX = actor.x;
+            const curPen = getContinuousCollisionPenetration(state, actor, curX, curZ);
+            const rawPen = getContinuousCollisionPenetration(state, actor, rawX, rawZ);
+            const allowed = curPen <= 1e-4 ? rawPen <= 1e-4 : rawPen < curPen - 1e-4;
+            if (!allowed) {
+              const xPen = getContinuousCollisionPenetration(state, actor, rawX, curZ);
+              const zPen = getContinuousCollisionPenetration(state, actor, curX, rawZ);
+              const canX = curPen <= 1e-4 ? xPen <= 1e-4 : xPen < curPen - 1e-4;
+              const canZ = curPen <= 1e-4 ? zPen <= 1e-4 : zPen < curPen - 1e-4;
+              if (canX && (!canZ || xPen <= zPen)) nextZ = curZ;
+              else if (canZ) nextX = curX;
               else {
-                nextX = actor.x;
-                nextZ = actor.z;
+                nextX = curX;
+                nextZ = curZ;
               }
             }
+            nextX = THREE.MathUtils.clamp(nextX, minBoundX, maxBoundX);
+            nextZ = THREE.MathUtils.clamp(nextZ, minBoundZ, maxBoundZ);
           }
 
-          let rotDiff = rotationY - actor.rotationY;
+          let rotDiff = rotationY - curRotY;
           while (rotDiff > Math.PI) rotDiff -= Math.PI * 2;
           while (rotDiff < -Math.PI) rotDiff += Math.PI * 2;
-          const isRestingPose = actor.pose === 'lying' || actor.pose === 'sitting';
-          const moved = nextX !== actor.x || nextZ !== actor.z;
+          const moved = nextX !== curX || nextZ !== curZ;
           const turned = !isRestingPose && Math.abs(rotDiff) > 0.03 && gameRotSendAccum >= 0.1;
 
           if (moved || turned) {
             gameRotSendAccum = 0;
-            if (moved) {
-              const drivenEntry = miniEntries.get(actor.id);
-              if (drivenEntry) {
-                drivenEntry.drivenSpeed = Math.hypot(nextX - actor.x, nextZ - actor.z) / stepDt;
-                drivenEntry.drivenUntil = performance.now() + 300;
-              }
-            }
-            propsRef.current.onMoveMini(
-              actor.id,
-              moved ? Number(nextX.toFixed(3)) : actor.x,
-              moved ? Number(nextZ.toFixed(3)) : actor.z,
-              rotationY
-            );
-            // Passos: gerados no loop de animação pela distância percorrida
-            // (de todos os personagens, cada um na sua posição).
+            const finalX = moved ? Number(nextX.toFixed(3)) : curX;
+            const finalZ = moved ? Number(nextZ.toFixed(3)) : curZ;
+            const drivenSpd = moved ? Math.hypot(finalX - curX, finalZ - curZ) / stepDt : undefined;
+            applyImperativeMiniMove(actor.id, finalX, finalZ, rotationY, drivenSpd);
+            propsRef.current.onMoveMini(actor.id, finalX, finalZ, rotationY);
           }
         }
         if (moveForward === 0) gameFootstepAccum = 0;
       } else {
+        // Ao soltar WASD após movimento contínuo, envia a posição exata final para a sala
+        if (gameMoveDirty && gameMoveDirtyId) {
+          const stoppedEntry = miniEntries.get(gameMoveDirtyId);
+          gameMoveDirty = false;
+          if (stoppedEntry) {
+            propsRef.current.onMoveMini(
+              gameMoveDirtyId,
+              Number(stoppedEntry.group.position.x.toFixed(3)),
+              Number(stoppedEntry.group.position.z.toFixed(3)),
+              gameCameraYaw
+            );
+          }
+          gameMoveDirtyId = null;
+        }
         gameMoveAccum = 0;
         gameFootstepAccum = 0;
         // Mouse parado e teclas soltas: envia a última rotação feita pelo mouse,
@@ -7329,10 +8692,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             canUserControlMini(actor) &&
             gameRotSendAccum >= 0.12
           ) {
-            let rotDiff = gameCameraYaw - actor.rotationY;
+            const followEntry = miniEntries.get(actor.id);
+            const curRotY = followEntry ? followEntry.targetRotY : actor.rotationY;
+            const curX = followEntry ? followEntry.targetX : actor.x;
+            const curZ = followEntry ? followEntry.targetZ : actor.z;
+            let rotDiff = gameCameraYaw - curRotY;
             while (rotDiff > Math.PI) rotDiff -= Math.PI * 2;
             while (rotDiff < -Math.PI) rotDiff += Math.PI * 2;
-            const followEntry = miniEntries.get(actor.id);
             const walkingByOrder =
               followEntry &&
               Math.hypot(
@@ -7347,7 +8713,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             }
             if (!walkingByOrder && Math.abs(rotDiff) > 0.03) {
               gameRotSendAccum = 0;
-              propsRef.current.onMoveMini(actor.id, actor.x, actor.z, gameCameraYaw);
+              applyImperativeMiniMove(actor.id, curX, curZ, gameCameraYaw);
+              propsRef.current.onMoveMini(actor.id, curX, curZ, gameCameraYaw);
             }
           }
         }
@@ -7376,6 +8743,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       // Follow camera modes: Expedition 33 Cinematic Combat Camera, Over-the-shoulder & First-Person
       const followMode: FollowCameraMode = propsRef.current.followCameraMode || 'none';
       let isFirstPersonActive = false;
+      let isShoulderFollowActive = false;
       let isCinematicCombatActive = false;
       const rsNow = propsRef.current.roomState;
       const combatNow = rsNow?.combat;
@@ -7606,6 +8974,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           controls.target.copy(fpLookTarget);
           camera.lookAt(fpLookTarget);
         } else if (followEntry && followMode === 'shoulder') {
+          isShoulderFollowActive = true;
           restoreHiddenFirstPersonMini();
           if (wasFirstPerson) {
             controls.enabled = true;
@@ -7628,9 +8997,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const armBack = (isGameCamera ? 2.6 : 3.1) * Math.cos(pitchRad * 0.65);
           const armSide = isGameCamera ? 0.8 : 0.65;
           const armUp = (isGameCamera ? 2.0 : 2.35) + pitchRad * 2.1;
+          const desiredCamY = isInteriorEnvironment(activeEnvironment)
+            ? Math.min(pos.y + armUp, BASE_THICKNESS + 2.92)
+            : pos.y + armUp;
           _shoulderDesired.set(
             pos.x - sinY * armBack - cosY * armSide,
-            pos.y + armUp,
+            desiredCamY,
             pos.z - cosY * armBack + sinY * armSide
           );
           _shoulderRayDir.subVectors(_shoulderDesired, _shoulderPivot);
@@ -7641,6 +9013,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             shoulderRayAccum += dt;
             if (shoulderRayAccum >= 0.05) {
               shoulderRayAccum = 0;
+              const rayStart = performance.now();
               let nextTargetDist = fullDist;
               _shoulderRaycaster.set(_shoulderPivot, _shoulderRayDir);
               _shoulderRaycaster.near = 0.2;
@@ -7648,6 +9021,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
               const occluders: THREE.Object3D[] = [];
               const rsMinis = rs?.miniatures;
+              const maxRayDistSq = (fullDist + 0.25) * (fullDist + 0.25);
               miniEntries.forEach((mEntry, mId) => {
                 if (mId === followId || !mEntry.group.visible) return;
                 const mData = rsMinis?.[mId];
@@ -7655,15 +9029,34 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 const mdx = mEntry.group.position.x - pos.x;
                 const mdz = mEntry.group.position.z - pos.z;
                 const maxReach = 5.5 + (mData.footprint || 1) * (mData.scaleMultiplier || 1);
-                if (mdx * mdx + mdz * mdz <= maxReach * maxReach) {
-                  occluders.push(mEntry.group);
+                if (mdx * mdx + mdz * mdz > maxReach * maxReach) return;
+
+                const targetObj = mEntry.animVisual || mEntry.group;
+                const boxKey = `${mEntry.group.position.x.toFixed(2)},${mEntry.group.position.y.toFixed(2)},${mEntry.group.position.z.toFixed(2)},${mEntry.group.rotation.y.toFixed(2)}`;
+                if (!mEntry.shoulderBox || mEntry.shoulderBoxKey !== boxKey) {
+                  targetObj.updateWorldMatrix(true, true);
+                  mEntry.shoulderBox = new THREE.Box3().setFromObject(targetObj);
+                  mEntry.shoulderBoxKey = boxKey;
+                }
+                if (
+                  !mEntry.shoulderBox.isEmpty() &&
+                  _shoulderRaycaster.ray.intersectBox(mEntry.shoulderBox, _shoulderBoxHit) &&
+                  _shoulderBoxHit.distanceToSquared(_shoulderPivot) <= maxRayDistSq
+                ) {
+                  occluders.push(targetObj);
                 }
               });
 
               if (occluders.length > 0) {
                 const hits = _shoulderRaycaster.intersectObjects(occluders, true);
                 for (const hit of hits) {
-                  if (hit.object.userData?.isShadow || hit.object.userData?.isSelectionRing) continue;
+                  if (
+                    hit.object.userData?.isShadow ||
+                    hit.object.userData?.isSelectionRing ||
+                    hit.object.userData?.isHitbox
+                  ) {
+                    continue;
+                  }
                   if (hit.distance < fullDist) {
                     nextTargetDist = Math.max(0.6, hit.distance - 0.35);
                   }
@@ -7671,6 +9064,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 }
               }
               shoulderTargetDist = nextTargetDist;
+              perfRayMs += performance.now() - rayStart;
             }
           } else {
             shoulderTargetDist = fullDist;
@@ -7749,7 +9143,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         camera.updateProjectionMatrix();
       }
 
-      if (!isFirstPersonActive) {
+      if (!isFirstPersonActive && !isShoulderFollowActive && !isCinematicCombatActive) {
         // Câmera 100% livre para o Mestre ou Jogador em Modo Câmera (sem trava de ângulo, apenas trava de piso)
         const isGmFreeCam =
           propsRef.current.role === 'gm' || Boolean(propsRef.current.playerPhotoMode);
@@ -7808,6 +9202,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             controls.target.z = clampedZ;
           }
         }
+      } else if (isShoulderFollowActive || isCinematicCombatActive) {
+        // Evita chamar OrbitControls.update() durante câmera no ombro / combate:
+        // OrbitControls aplicava minDistance/maxPolarAngle/damping brigando com a câmera a cada frame.
+        if (camera.position.y < 0.35) {
+          camera.position.y = 0.35;
+        }
+        camera.lookAt(controls.target);
       }
 
       // Ouvidos do jogador (áudio 3D): no modo Game ficam na cabeça do
@@ -7967,9 +9368,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       // Smooth damped miniature movement + skeletal/procedural walking animation
+      const animLoopStart = performance.now();
       const propMoveFactor = 1 - Math.exp(-12 * dt);
       const charMoveFactor = 1 - Math.exp(-9.5 * dt);
       let anyMiniMoved = false;
+      let pendingLodSwap:
+        | { miniData: MiniatureData; entry: MiniVisualEntry; desiredLod: ModelLodLevel; distSq: number }
+        | null = null;
       miniEntries.forEach((entry, miniId) => {
         const miniModeData = roomMinisMap?.[miniId];
         const selectedInTable =
@@ -7992,10 +9397,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             applyFadeOpacity(entry.group, nextOpacity);
           }
         }
+        const isDirectDriven = miniId === directMovedId && directMovedDist > 1e-6;
         const dx = entry.targetX - entry.group.position.x;
         const dz = entry.targetZ - entry.group.position.z;
         const dist = Math.hypot(dx, dz);
-        if (dist > 0.015) anyMiniMoved = true;
+        if (dist > 0.015 || isDirectDriven) anyMiniMoved = true;
 
         // Modo Tabuleiro: personagens se movem como peças de jogo (desliza com
         // um pulinho de casa em casa, sem animação de caminhada). A caminhada
@@ -8004,7 +9410,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const finishingRestPose = Boolean(entry.animControl?.isStandingUp?.());
         const prevPosX = entry.group.position.x;
         const prevPosZ = entry.group.position.z;
-        if (finishingRestPose) {
+        if (isDirectDriven) {
+          // Posição já integrada diretamente neste frame (120 FPS) antes da câmera.
+          entry.pieceAxisKey = undefined;
+        } else if (finishingRestPose) {
           // Primeiro termina de sair da cama/cadeira; depois anda até o destino.
           entry.pieceAxisKey = undefined;
         } else if (entry.isCharacter && !movesLikePiece && entry.moveSpeed && dist > 0.0005 && dist < 2.6) {
@@ -8047,7 +9456,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         // Passos com som 3D: cada personagem andando (jogador, NPC, monstro)
         // pisa na sua posição e no seu chão; de longe soa baixinho e abafado.
         if (entry.isCharacter && !movesLikePiece && entry.pose !== 'lying') {
-          const traveled = Math.hypot(entry.group.position.x - prevPosX, entry.group.position.z - prevPosZ);
+          const traveled =
+            (isDirectDriven ? directMovedDist : 0) +
+            Math.hypot(entry.group.position.x - prevPosX, entry.group.position.z - prevPosZ);
           const md = roomMinisMap?.[miniId];
           const sizeK = Math.max(0.6, Math.min(3, (md?.footprint || 1) * (md?.scaleMultiplier || 1)));
           const speedNow = dt > 0 ? traveled / dt : 0;
@@ -8094,10 +9505,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
         if (shouldCheckLod) {
           const miniData = roomMinisMap?.[miniId];
-          if (miniData?.isPropOnly && miniData.format === 'glb') {
+          if (miniData?.isPropOnly && miniData.format === 'glb' && !entry.lodSwapPending) {
             const desiredLod = getDesiredModelLod(miniData, entry.group, entry.lodLevel);
             if (desiredLod !== entry.lodLevel) {
-              void swapMiniLod(miniData, entry, desiredLod);
+              const distSq = camera.position.distanceToSquared(entry.group.position);
+              if (!pendingLodSwap || distSq < pendingLodSwap.distSq) {
+                pendingLodSwap = { miniData, entry, desiredLod, distSq };
+              }
             }
           }
         }
@@ -8128,13 +9542,34 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             }
             pieceArc = Math.sin(entry.hopProgress * Math.PI) * 0.34 * Math.min(1, dist + 0.3);
           }
-          // Keep character feet grounded smoothly while walking across elevations
-          entry.group.position.y = THREE.MathUtils.damp(
-            entry.group.position.y,
-            entry.targetY + pieceArc,
-            14,
-            dt
-          );
+          // Keep character feet grounded smoothly along continuous slopes & elevations
+          if (movesLikePiece) {
+            entry.group.position.y = THREE.MathUtils.damp(
+              entry.group.position.y,
+              entry.targetY + pieceArc,
+              14,
+              dt
+            );
+          } else if (!isDirectDriven) {
+            const groundY = getCharacterGroundY(
+              propsRef.current.roomState,
+              entry.group.position.x,
+              entry.group.position.z
+            );
+            const deltaY = groundY - entry.group.position.y;
+            if (Math.abs(deltaY) <= 0.22) {
+              // Rampa contínua: segue a superfície exata sob os pés sem afundar no bloco
+              entry.group.position.y = groundY;
+            } else {
+              // Degrau seco / teleporte: sobe rápido (sem atravessar) e desce suave
+              entry.group.position.y = THREE.MathUtils.damp(
+                entry.group.position.y,
+                groundY,
+                deltaY > 0 ? 28 : 18,
+                dt
+              );
+            }
+          }
 
           if (movesLikePiece) {
             entry.walkHoldTimer = 0;
@@ -8414,14 +9849,26 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           );
         }
       });
+      if (pendingLodSwap) {
+        const chosenLod = pendingLodSwap as {
+          miniData: MiniatureData;
+          entry: MiniVisualEntry;
+          desiredLod: ModelLodLevel;
+          distSq: number;
+        };
+        void swapMiniLod(chosenLod.miniData, chosenLod.entry, chosenLod.desiredLod);
+      }
+      perfAnimMs = performance.now() - animLoopStart;
 
-      // Atualiza o mapa de sombras apenas quando houver mudança na cena ou movimento (limitado a ~15fps durante movimento)
+      // Atualiza o mapa de sombras apenas quando houver mudança na cena ou movimento
+      // (a 120 FPS, limita o shadow map a ~60 Hz para dobrar a folga da GPU sem perder fluidez).
       if (!isSoftwareGl && renderer.shadowMap.enabled) {
         if (anyMiniMoved) {
           shadowRefreshAccum += dt;
-          // Modo Game: sombra a cada quadro (a 15 fps a sombra do corpo e das
-          // pernas ia aos pulinhos e parecia tremor). Tabuleiro: ~30 fps.
-          if (isGameMode || shadowRefreshAccum >= 0.033) {
+          const shadowInterval = isGameMode
+            ? Math.max(0.016, adaptiveShadowInterval)
+            : Math.max(0.033, adaptiveShadowInterval);
+          if (shadowInterval <= 0 || shadowRefreshAccum >= shadowInterval) {
             shadowRefreshAccum = 0;
             shadowsDirty = true;
           }
@@ -8429,6 +9876,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         if (shadowsDirty) {
           renderer.shadowMap.needsUpdate = true;
           shadowsDirty = false;
+          perfShadowUpdated = true;
         }
       }
 
@@ -8442,8 +9890,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         tilesCullDirty = false;
       }
 
-      // Subtle brazier flame flicker & tile frustum/distance culling (só recalcula visibilidade quando a câmera/mapa muda)
+      // Subtle brazier flame flicker & tile frustum/distance culling + pool estável de PointLights
       let idx = 0;
+      activeTileLightCandidates.length = 0;
+      updateStylizedFlameTime(elapsed);
       tileEntries.forEach((t) => {
         idx++;
         if (camMovedForCull) {
@@ -8453,17 +9903,73 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const tileVisible =
             distToCam <= tileCullDist && _cullFrustum.intersectsSphere(_cullSphere);
           t.group.visible = tileVisible;
-
-          if (t.pointLight) {
-            t.pointLight.visible = tileVisible && distToCam <= 18;
+        }
+        if (t.group.visible && t.flameMesh) {
+          const wave = Math.sin(elapsed * 9.5 + idx * 1.7) * 0.06 + Math.cos(elapsed * 14 + idx) * 0.04;
+          t.flameMesh.scale.set(1 + wave * 0.3, 1 + wave * 0.6, 1 + wave * 0.3);
+        }
+        if (t.group.visible && t.tileLightSource && tileLightPool.length > 0) {
+          const ls = t.tileLightSource;
+          const ldx = ls.x - camera.position.x;
+          const ldy = ls.y - camera.position.y;
+          const ldz = ls.z - camera.position.z;
+          const distSq = ldx * ldx + ldy * ldy + ldz * ldz;
+          if (distSq <= 18 * 18) {
+            activeTileLightCandidates.push({ ls, distSq, idx });
           }
         }
-        if (t.group.visible && t.flameMesh && t.pointLight) {
-          const wave = Math.sin(elapsed * 9.5 + idx * 1.7) * 0.12 + Math.cos(elapsed * 14 + idx) * 0.08;
-          t.flameMesh.scale.set(1 + wave * 0.4, 1 + wave, 1 + wave * 0.4);
-          t.pointLight.intensity = 3.1 + wave * 1.8;
-        }
       });
+      if (tileLightPool.length > 0) {
+        miniEntries.forEach((mEntry) => {
+          idx++;
+          if (mEntry.group.visible && mEntry.flameMesh) {
+            const wave =
+              Math.sin(elapsed * 9.5 + idx * 1.7) * 0.06 +
+              Math.cos(elapsed * 14 + idx) * 0.04;
+            mEntry.flameMesh.scale.set(1 + wave * 0.3, 1 + wave * 0.6, 1 + wave * 0.3);
+          }
+          const cls = mEntry.ceilingLightSource;
+          if (!cls) return;
+          const liveX = mEntry.group.position.x;
+          const liveZ = mEntry.group.position.z;
+          const liveY = mEntry.group.position.y + Math.max(0.5, cls.y - BASE_THICKNESS);
+          const ldx = liveX - camera.position.x;
+          const ldy = liveY - camera.position.y;
+          const ldz = liveZ - camera.position.z;
+          const distSq = ldx * ldx + ldy * ldy + ldz * ldz;
+          if (distSq <= 22 * 22) {
+            activeTileLightCandidates.push({
+              ls: { ...cls, x: liveX, y: liveY, z: liveZ, hasFlame: true },
+              distSq,
+              idx,
+            });
+          }
+        });
+        if (activeTileLightCandidates.length > tileLightPool.length) {
+          activeTileLightCandidates.sort((a, b) => a.distSq - b.distSq);
+        }
+        const activeCount = Math.min(tileLightPool.length, activeTileLightCandidates.length);
+        for (let i = 0; i < activeCount; i++) {
+          const cand = activeTileLightCandidates[i];
+          const ls = cand.ls;
+          const light = tileLightPool[i];
+          light.position.set(ls.x, ls.y, ls.z);
+          light.color.setHex(ls.color);
+          light.distance = ls.distance;
+          light.decay = ls.decay;
+          if (ls.hasFlame) {
+            const wave =
+              Math.sin(elapsed * 9.5 + cand.idx * 1.7) * 0.12 +
+              Math.cos(elapsed * 14 + cand.idx) * 0.08;
+            light.intensity = (ls.baseIntensity || 3.1) + wave * 1.1;
+          } else {
+            light.intensity = ls.baseIntensity;
+          }
+        }
+        for (let i = activeCount; i < tileLightPool.length; i++) {
+          tileLightPool[i].intensity = 0;
+        }
+      }
 
       let annIdx = 0;
       annotationEntries.forEach((a) => {
@@ -8478,6 +9984,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const baseY = typeof a.crystalMesh.userData.baseY === 'number' ? a.crystalMesh.userData.baseY : 0.82;
           a.crystalMesh.position.y = baseY + Math.sin(elapsed * 2.4 + annIdx) * 0.065;
           a.crystalMesh.rotation.y = elapsed * 1.1 + annIdx;
+        }
+        if (annVisible && a.portalBeamMesh) {
+          if (a.ringMesh) a.ringMesh.rotation.y = elapsed * 0.55 + annIdx;
+          const beamPulse = 0.56 + Math.sin(elapsed * 2.6 + annIdx) * 0.14;
+          (a.portalBeamMesh.material as THREE.MeshBasicMaterial).opacity = beamPulse;
+          a.portalBeamMesh.rotation.y = -elapsed * 0.32 + annIdx;
+        }
+        if (annVisible && a.portalWispsGroup) {
+          a.portalWispsGroup.rotation.y = elapsed * 1.15 + annIdx;
+          a.portalWispsGroup.position.y = Math.sin(elapsed * 2.1 + annIdx) * 0.12;
         }
       });
 
@@ -8930,146 +10446,337 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       // 🏠 Transparência automática de casas/estruturas que ficam na frente da câmera (somente durante batalha)
       const combatActiveNow = Boolean(propsRef.current.roomState?.combat?.active);
       const shouldFadeOccluding = combatActiveNow;
-      const _occCamPos = camera.position;
-      const _occFocus = controls.target.clone();
-      if (combatActiveNow && propsRef.current.roomState?.combat) {
-        const cbt = propsRef.current.roomState.combat;
-        const activeCombatEntry = cbt.entries?.[cbt.turnIndex];
-        const activeMiniEntry = activeCombatEntry ? miniEntries.get(activeCombatEntry.miniId) : null;
-        if (activeMiniEntry) {
-          _occFocus.set(
-            activeMiniEntry.group.position.x,
-            activeMiniEntry.group.position.y + 1.15,
-            activeMiniEntry.group.position.z
-          );
+      if (shouldFadeOccluding || anyCamFadedActive) {
+        const _occCamPos = camera.position;
+        _occFocus.copy(controls.target);
+        if (combatActiveNow && propsRef.current.roomState?.combat) {
+          const cbt = propsRef.current.roomState.combat;
+          const activeCombatEntry = cbt.entries?.[cbt.turnIndex];
+          const activeMiniEntry = activeCombatEntry ? miniEntries.get(activeCombatEntry.miniId) : null;
+          if (activeMiniEntry) {
+            _occFocus.set(
+              activeMiniEntry.group.position.x,
+              activeMiniEntry.group.position.y + 1.15,
+              activeMiniEntry.group.position.z
+            );
+          }
+        } else if (isGameMode) {
+          const selId = propsRef.current.selectedMiniId;
+          const selEntry = selId ? miniEntries.get(selId) : null;
+          if (selEntry && selEntry.isCharacter) {
+            _occFocus.set(
+              selEntry.group.position.x,
+              selEntry.group.position.y + 1.15,
+              selEntry.group.position.z
+            );
+          }
         }
-      } else if (isGameMode) {
-        const selId = propsRef.current.selectedMiniId;
-        const selEntry = selId ? miniEntries.get(selId) : null;
-        if (selEntry && selEntry.isCharacter) {
-          _occFocus.set(
-            selEntry.group.position.x,
-            selEntry.group.position.y + 1.15,
-            selEntry.group.position.z
+        _occDir.copy(_occFocus).sub(_occCamPos);
+        const _occDist = _occDir.length();
+        if (_occDist > 0.001) _occDir.divideScalar(_occDist);
+        _occRay.set(_occCamPos, _occDir);
+
+        let stillFaded = false;
+        miniEntries.forEach((entry) => {
+          if (entry.isCharacter) return;
+          // Se foi ocultado pelo culling de distância (não pela câmera), ignora
+          if (!entry.group.visible && !entry.camHidden) return;
+
+          let occluded = false;
+          if (shouldFadeOccluding && _occDist > 0.3) {
+            const boxKey = `${entry.group.position.x.toFixed(2)},${entry.group.position.y.toFixed(2)},${entry.group.position.z.toFixed(2)},${entry.group.children.length}`;
+            if (!entry.camOccBox || entry.camOccBoxKey !== boxKey) {
+              const wasVis = entry.group.visible;
+              entry.group.visible = true;
+              entry.group.updateMatrixWorld(true);
+              entry.camOccBox = new THREE.Box3().setFromObject(entry.group);
+              entry.group.visible = wasVis;
+              entry.camOccBoxKey = boxKey;
+            }
+            const box = entry.camOccBox;
+            if (!box.isEmpty()) {
+              box.getSize(_occSize);
+              // Apenas estruturas/casas/paredes/árvores altas (>= 1.15m) que realmente tampam a câmera
+              if (_occSize.y >= 1.15) {
+                _occExpanded.copy(box).expandByVector(_occPadVec);
+                if (_occExpanded.containsPoint(_occCamPos)) {
+                  occluded = true;
+                } else if (_occRay.intersectBox(box, _occHit)) {
+                  const hitDist = _occCamPos.distanceTo(_occHit);
+                  if (hitDist < _occDist - 0.35) {
+                    occluded = true;
+                  }
+                }
+              }
+            }
+          }
+
+          const curFade = entry.camFade ?? 1;
+          const targetFade = occluded ? 0 : 1;
+          if (!occluded && curFade >= 0.995 && !entry.camFadedActive) return;
+
+          const nextFade = THREE.MathUtils.damp(curFade, targetFade, occluded ? 18 : 10, dt);
+          entry.camFade = nextFade;
+
+          if (nextFade <= 0.03) {
+            entry.group.visible = false;
+            entry.camHidden = true;
+            entry.camFadedActive = true;
+            stillFaded = true;
+            return;
+          }
+
+          if (entry.camHidden) {
+            entry.group.visible = true;
+            entry.camHidden = false;
+          }
+
+          if (nextFade >= 0.995) {
+            entry.camFade = 1;
+            if (entry.camFadedActive) {
+              entry.group.traverse((child) => {
+                if (!(child instanceof THREE.Mesh) || !child.material) return;
+                const mats = Array.isArray(child.material) ? child.material : [child.material];
+                for (const mat of mats) {
+                  if (mat.userData && mat.userData._camOccOrig !== undefined) {
+                    const orig = mat.userData._camOccOrig as { opacity: number; transparent: boolean; depthWrite: boolean };
+                    mat.opacity = orig.opacity;
+                    mat.transparent = orig.transparent;
+                    mat.depthWrite = orig.depthWrite;
+                    mat.needsUpdate = true;
+                  }
+                }
+              });
+              entry.camFadedActive = false;
+            }
+          } else {
+            entry.camFadedActive = true;
+            stillFaded = true;
+            entry.group.traverse((child) => {
+              if (!(child instanceof THREE.Mesh) || !child.material) return;
+              const applyFade = (mat: THREE.Material, idx: number, list: THREE.Material[] | null) => {
+                let m = mat;
+                if (!m.userData?._camOccCloned) {
+                  m = m.clone();
+                  m.userData = {
+                    ...m.userData,
+                    _camOccCloned: true,
+                    _camOccOrig: {
+                      opacity: m.opacity,
+                      transparent: m.transparent,
+                      depthWrite: m.depthWrite,
+                    },
+                  };
+                  if (list) list[idx] = m;
+                  else child.material = m;
+                }
+                const orig = m.userData._camOccOrig as { opacity: number; transparent: boolean; depthWrite: boolean };
+                m.transparent = true;
+                m.depthWrite = false;
+                m.opacity = orig.opacity * nextFade;
+              };
+              if (Array.isArray(child.material)) {
+                for (let mi = 0; mi < child.material.length; mi++) {
+                  applyFade(child.material[mi], mi, child.material);
+                }
+              } else {
+                applyFade(child.material, 0, null);
+              }
+            });
+          }
+        });
+        anyCamFadedActive = stillFaded;
+      }
+
+      // 🛡️ Parede invisível no limite do tabuleiro: aparece suavemente quando o jogador
+      // se aproxima ou encosta em qualquer uma das 4 bordas no Modo Game.
+      {
+        let boundaryPlayerEntry: MiniVisualEntry | undefined;
+        if (isGameMode && !propsRef.current.isLobby) {
+          const rsNowBound = propsRef.current.roomState;
+          const followCandidateId =
+            gameCameraFollowId ||
+            (propsRef.current.selectedMiniId &&
+            !rsNowBound?.miniatures?.[propsRef.current.selectedMiniId]?.isPropOnly
+              ? propsRef.current.selectedMiniId
+              : null);
+          if (followCandidateId) {
+            boundaryPlayerEntry = miniEntries.get(followCandidateId);
+          }
+          if (!boundaryPlayerEntry && rsNowBound) {
+            for (const [mId, mData] of Object.entries(rsNowBound.miniatures || {})) {
+              if (!mData.isPropOnly && canUserControlMini(mData)) {
+                boundaryPlayerEntry = miniEntries.get(mId);
+                if (boundaryPlayerEntry) break;
+              }
+            }
+          }
+        }
+        if (boundaryPlayerEntry) {
+          const activeCols = propsRef.current.roomState?.cols || boardCols;
+          const activeRows = propsRef.current.roomState?.rows || boardRows;
+          if (
+            boundaryWallEast.position.x !== activeCols - 0.5 ||
+            boundaryWallSouth.position.z !== activeRows - 0.5
+          ) {
+            syncBoundaryWalls(activeCols, activeRows);
+          }
+          const bp = boundaryPlayerEntry.group.position;
+          const dWest = Math.abs(bp.x - -0.5);
+          const dEast = Math.abs(activeCols - 0.5 - bp.x);
+          const dNorth = Math.abs(bp.z - -0.5);
+          const dSouth = Math.abs(activeRows - 0.5 - bp.z);
+          const minBorderDist = Math.min(dWest, dEast, dNorth, dSouth);
+          const revealDist = 4.2;
+          if (minBorderDist < revealDist) {
+            boundaryWallsGroup.visible = true;
+            boundaryWallWest.visible = dWest < revealDist;
+            boundaryWallEast.visible = dEast < revealDist;
+            boundaryWallNorth.visible = dNorth < revealDist;
+            boundaryWallSouth.visible = dSouth < revealDist;
+            const targetTouch = boundaryBumpedThisFrame || minBorderDist < 1.05 ? 1.0 : 0.0;
+            if (boundaryBumpedThisFrame) {
+              boundaryTouchBoost = 1.0;
+            } else {
+              boundaryTouchBoost = THREE.MathUtils.damp(
+                boundaryTouchBoost,
+                targetTouch,
+                targetTouch > boundaryTouchBoost ? 14 : 6,
+                dt
+              );
+            }
+            boundaryWallMat.uniforms.uPlayerPos.value.set(bp.x, bp.y + 1.05, bp.z);
+            boundaryWallMat.uniforms.uTime.value = elapsed;
+            boundaryWallMat.uniforms.uNearDist.value = minBorderDist;
+            boundaryWallMat.uniforms.uTouchBoost.value = boundaryTouchBoost;
+          } else {
+            boundaryWallsGroup.visible = false;
+            boundaryTouchBoost = 0;
+          }
+        } else {
+          boundaryWallsGroup.visible = false;
+          boundaryTouchBoost = 0;
+        }
+        // 🏠 Corte automático de telhado, teto de madeira e lustres na visão de cima ou quando a câmera sobe!
+        camera.getWorldDirection(_camPanForward);
+        const isTopDownView = _camPanForward.y < -0.58;
+        const isInteriorNow = isInteriorEnvironment(activeEnvironment);
+        const showInteriorCeiling =
+          isInteriorNow && !isTopDownView && camera.position.y < BASE_THICKNESS + 3.06;
+        interiorCeilingGroup.visible = showInteriorCeiling;
+        if (isInteriorNow) {
+          interiorRoomMesh.visible = showInteriorCeiling;
+          if (Array.isArray(interiorRoomMesh.material)) {
+            const ceilingMat = interiorRoomMesh.material[2];
+            if (ceilingMat) ceilingMat.visible = showInteriorCeiling;
+          }
+        }
+        const activeCharEntry =
+          boundaryPlayerEntry ||
+          (propsRef.current.selectedMiniId ? miniEntries.get(propsRef.current.selectedMiniId) : undefined);
+        const activeCharPos =
+          activeCharEntry && activeCharEntry.isCharacter ? activeCharEntry.group.position : null;
+        const rsHouses = propsRef.current.roomState?.miniatures;
+        let roofVisibilityChanged = false;
+        miniEntries.forEach((mEntry, mId) => {
+          if (mEntry.isCeilingMounted && isInteriorNow) {
+            mEntry.group.visible = showInteriorCeiling;
+          }
+          if (!mEntry.roofObjects && !mEntry.doorObjects) return;
+          const mData = rsHouses?.[mId];
+          const halfSpan = Math.max(
+            1.8,
+            (mData?.footprint || 3) * (mData?.scaleMultiplier || 1) * 0.56
+          );
+          const playerInside = Boolean(
+            activeCharPos &&
+              Math.abs(activeCharPos.x - mEntry.group.position.x) <= halfSpan &&
+              Math.abs(activeCharPos.z - mEntry.group.position.z) <= halfSpan
+          );
+          if (mEntry.roofObjects) {
+            const shouldHideRoof = isTopDownView || playerInside;
+            if (Boolean(mEntry.roofHidden) !== shouldHideRoof) {
+              mEntry.roofHidden = shouldHideRoof;
+              for (const ro of mEntry.roofObjects) {
+                ro.visible = !shouldHideRoof;
+              }
+              roofVisibilityChanged = true;
+            }
+          }
+          if (mEntry.doorObjects && mData?.collision === false) {
+            const distToDoor = activeCharPos
+              ? Math.hypot(
+                  activeCharPos.x - mEntry.group.position.x,
+                  activeCharPos.z - mEntry.group.position.z
+                )
+              : Infinity;
+            const shouldOpenDoor = isTopDownView || distToDoor <= halfSpan + 1.4;
+            if (Boolean(mEntry.doorHidden) !== shouldOpenDoor) {
+              mEntry.doorHidden = shouldOpenDoor;
+              for (const doorObj of mEntry.doorObjects) {
+                doorObj.visible = !shouldOpenDoor;
+              }
+            }
+          }
+        });
+        if (roofVisibilityChanged) {
+          markShadowsDirty();
+        }
+      }
+
+      const renderStart = performance.now();
+      renderer.render(scene, camera);
+      const perfRenderMs = performance.now() - renderStart;
+      const perfTickMs = performance.now() - tickStart;
+
+      // Registra apenas picos reais após aquecimento inicial (zero custo nos quadros normais)
+      if (tickStart - perfBootAt > 3500 && (perfGapMs >= 38 || perfTickMs >= 20)) {
+        const outsideMs = Math.max(0, perfGapMs - perfTickMs);
+        const spike: PerfSpikeEntry = {
+          t: Math.round(tickStart - perfBootAt),
+          gapMs: Number(perfGapMs.toFixed(1)),
+          tickMs: Number(perfTickMs.toFixed(1)),
+          rafDelayMs: Number(perfRafDelayMs.toFixed(1)),
+          outsideMs: Number(outsideMs.toFixed(1)),
+          longTaskMs: Number(perfLongTaskMs.toFixed(1)),
+          longTaskCount: perfLongTaskCount,
+          vsyncDiv: vsyncDivisor,
+          renderMs: Number(perfRenderMs.toFixed(1)),
+          animMs: Number(perfAnimMs.toFixed(1)),
+          rayMs: Number(perfRayMs.toFixed(1)),
+          syncMinisMs: Number(perfSyncMinisMs.toFixed(1)),
+          syncMinisCount: perfSyncMinisCount,
+          lodSwaps: perfLodSwapsCount,
+          lodNames: perfLodSwapNames.length > 0 ? [...perfLodSwapNames] : [],
+          shadow: perfShadowUpdated,
+          resized: perfResizedThisFrame,
+          moving: gameMoveKeys.size > 0,
+          looking: isGameLooking || isFpLooking,
+        };
+        perfSpikes.push(spike);
+        if (perfSpikes.length > 80) perfSpikes.shift();
+
+        if (tickStart - perfLastLogAt >= 350) {
+          perfLastLogAt = tickStart;
+          const tags: string[] = [];
+          if (spike.moving) tags.push('correndo');
+          if (spike.looking) tags.push('camera');
+          if (spike.lodSwaps > 0) tags.push(`LOD(${spike.lodNames.join(',')})`);
+          if (spike.resized) tags.push('resize');
+          if (spike.shadow) tags.push('shadow');
+          if (spike.syncMinisCount > 0) tags.push(`syncMinis=${spike.syncMinisMs}ms(x${spike.syncMinisCount})`);
+          if (spike.longTaskCount > 0) tags.push(`longTask=${spike.longTaskMs}ms(x${spike.longTaskCount})`);
+          console.warn(
+            `[PerfSpike] gap=${spike.gapMs}ms tick=${spike.tickMs}ms rafDelay=${spike.rafDelayMs}ms div=${spike.vsyncDiv} (render=${spike.renderMs}ms anim=${spike.animMs}ms ray=${spike.rayMs}ms foraTick=${spike.outsideMs}ms) ${tags.join(' ')}`
           );
         }
       }
-      const _occDir = _occFocus.clone().sub(_occCamPos);
-      const _occDist = _occDir.length();
-      if (_occDist > 0.001) _occDir.divideScalar(_occDist);
-      const _occRay = new THREE.Ray(_occCamPos, _occDir);
-      const _occHit = new THREE.Vector3();
-      const _occExpanded = new THREE.Box3();
-      const _occSize = new THREE.Vector3();
-
-      miniEntries.forEach((entry) => {
-        if (entry.isCharacter) return;
-        // Se foi ocultado pelo culling de distância (não pela câmera), ignora
-        if (!entry.group.visible && !entry.camHidden) return;
-
-        let occluded = false;
-        if (shouldFadeOccluding && _occDist > 0.3) {
-          const boxKey = `${entry.group.position.x.toFixed(2)},${entry.group.position.y.toFixed(2)},${entry.group.position.z.toFixed(2)},${entry.group.children.length}`;
-          if (!entry.camOccBox || entry.camOccBoxKey !== boxKey) {
-            const wasVis = entry.group.visible;
-            entry.group.visible = true;
-            entry.group.updateMatrixWorld(true);
-            entry.camOccBox = new THREE.Box3().setFromObject(entry.group);
-            entry.group.visible = wasVis;
-            entry.camOccBoxKey = boxKey;
-          }
-          const box = entry.camOccBox;
-          if (!box.isEmpty()) {
-            box.getSize(_occSize);
-            // Apenas estruturas/casas/paredes/árvores altas (>= 1.15m) que realmente tampam a câmera
-            if (_occSize.y >= 1.15) {
-              _occExpanded.copy(box).expandByVector(new THREE.Vector3(0.85, 0.45, 0.85));
-              if (_occExpanded.containsPoint(_occCamPos)) {
-                occluded = true;
-              } else if (_occRay.intersectBox(box, _occHit)) {
-                const hitDist = _occCamPos.distanceTo(_occHit);
-                if (hitDist < _occDist - 0.35) {
-                  occluded = true;
-                }
-              }
-            }
-          }
-        }
-
-        const curFade = entry.camFade ?? 1;
-        const targetFade = occluded ? 0 : 1;
-        if (!occluded && curFade >= 0.995 && !entry.camFadedActive) return;
-
-        const nextFade = THREE.MathUtils.damp(curFade, targetFade, occluded ? 18 : 10, dt);
-        entry.camFade = nextFade;
-
-        if (nextFade <= 0.03) {
-          entry.group.visible = false;
-          entry.camHidden = true;
-          entry.camFadedActive = true;
-          return;
-        }
-
-        if (entry.camHidden) {
-          entry.group.visible = true;
-          entry.camHidden = false;
-        }
-
-        if (nextFade >= 0.995) {
-          entry.camFade = 1;
-          if (entry.camFadedActive) {
-            entry.group.traverse((child) => {
-              if (!(child instanceof THREE.Mesh) || !child.material) return;
-              const mats = Array.isArray(child.material) ? child.material : [child.material];
-              for (const mat of mats) {
-                if (mat.userData && mat.userData._camOccOrig !== undefined) {
-                  const orig = mat.userData._camOccOrig as { opacity: number; transparent: boolean; depthWrite: boolean };
-                  mat.opacity = orig.opacity;
-                  mat.transparent = orig.transparent;
-                  mat.depthWrite = orig.depthWrite;
-                  mat.needsUpdate = true;
-                }
-              }
-            });
-            entry.camFadedActive = false;
-          }
-        } else {
-          entry.camFadedActive = true;
-          entry.group.traverse((child) => {
-            if (!(child instanceof THREE.Mesh) || !child.material) return;
-            const applyFade = (mat: THREE.Material, idx: number, list: THREE.Material[] | null) => {
-              let m = mat;
-              if (!m.userData?._camOccCloned) {
-                m = m.clone();
-                m.userData = {
-                  ...m.userData,
-                  _camOccCloned: true,
-                  _camOccOrig: {
-                    opacity: m.opacity,
-                    transparent: m.transparent,
-                    depthWrite: m.depthWrite,
-                  },
-                };
-                if (list) list[idx] = m;
-                else child.material = m;
-              }
-              const orig = m.userData._camOccOrig as { opacity: number; transparent: boolean; depthWrite: boolean };
-              m.transparent = true;
-              m.depthWrite = false;
-              m.opacity = orig.opacity * nextFade;
-            };
-            if (Array.isArray(child.material)) {
-              for (let mi = 0; mi < child.material.length; mi++) {
-                applyFade(child.material[mi], mi, child.material);
-              }
-            } else {
-              applyFade(child.material, 0, null);
-            }
-          });
-        }
-      });
-
-      renderer.render(scene, camera);
+      perfSyncMinisCount = 0;
+      perfSyncMinisMs = 0;
+      perfLodSwapsCount = 0;
+      perfLodSwapNames.length = 0;
+      perfLongTaskMs = 0;
+      perfLongTaskCount = 0;
 
       if (isSoftwareGl) {
         afterDraw(tick);
@@ -9082,6 +10789,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     return () => {
       disposed = true;
+      perfLongTaskObserver?.disconnect();
+      if (imperativeMoveRef && imperativeMoveRef.current === applyImperativeMiniMove) {
+        imperativeMoveRef.current = null;
+      }
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       resizeObserver.disconnect();
@@ -9102,6 +10813,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       cloudDomeGeo.dispose();
       cloudDomeMat.dispose();
       interiorBoxGeo.dispose();
+      interiorBackdropMat.dispose();
+      while (interiorCeilingDisposables.length > 0) {
+        interiorCeilingDisposables.pop()?.dispose();
+      }
       controls.dispose();
       textures.dispose();
       envTex.dispose();
@@ -9185,15 +10900,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
       });
       ambientWildlifeRoot.clear();
-      fireflyTex.dispose();
-      fireflyBaseMat.dispose();
-      butterflyWingLGeo.dispose();
-      butterflyWingRGeo.dispose();
-      birdBodyGeo.dispose();
-      birdWingLGeo.dispose();
-      birdWingRGeo.dispose();
-      butterflyMats.forEach((m) => m.dispose());
-      birdMats.forEach((m) => m.dispose());
       grassTuftGeo.dispose();
       grassMaterial.dispose();
       sandPebbleGeo.dispose();
@@ -9219,20 +10925,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         if (object instanceof THREE.Mesh) tableGeometries.add(object.geometry);
       });
       tableGeometries.forEach((geometry) => geometry.dispose());
-      const butterflyGeometries = new Set<THREE.BufferGeometry>();
-      const butterflyMaterials = new Set<THREE.Material>();
-      ambientCrittersRoot.traverse((object) => {
-        if (object instanceof THREE.Mesh) {
-          butterflyGeometries.add(object.geometry);
-          const materials = Array.isArray(object.material) ? object.material : [object.material];
-          materials.forEach((material) => butterflyMaterials.add(material));
-        }
-      });
-      butterflyGeometries.forEach((geometry) => geometry.dispose());
-      butterflyMaterials.forEach((material) => material.dispose());
+      while (wildlifeDisposables.length > 0) {
+        wildlifeDisposables.pop()?.dispose();
+      }
       frameMat.dispose();
       brassFrameMat.dispose();
       innerBedMat.dispose();
+      boundaryWallGeo.dispose();
+      boundaryWallMat.dispose();
       renderer.dispose();
       gridHelper.geometry.dispose();
       (gridHelper.material as THREE.Material).dispose();

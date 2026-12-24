@@ -791,13 +791,274 @@ export function createBuiltinMiniature(
   return root;
 }
 
+const sharedStylizedFlameTime = { value: 0 };
+
+/** Atualiza o relógio global de todas as chamas 3D estilizadas (O(1) por quadro). */
+export function updateStylizedFlameTime(elapsedSeconds: number): void {
+  sharedStylizedFlameTime.value = elapsedSeconds;
+}
+
+let cachedFlameTeardropGeo: THREE.LatheGeometry | null = null;
+function getFlameTeardropGeo(): THREE.LatheGeometry {
+  if (cachedFlameTeardropGeo) return cachedFlameTeardropGeo;
+  const pts = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.62, 0.05),
+    new THREE.Vector2(0.95, 0.16),
+    new THREE.Vector2(1.0, 0.28),
+    new THREE.Vector2(0.86, 0.45),
+    new THREE.Vector2(0.60, 0.64),
+    new THREE.Vector2(0.32, 0.82),
+    new THREE.Vector2(0.10, 0.94),
+    new THREE.Vector2(0.0, 1.0),
+  ];
+  cachedFlameTeardropGeo = new THREE.LatheGeometry(pts, 14);
+  return cachedFlameTeardropGeo;
+}
+
+function createStylizedFlameMaterial(opts: {
+  phase: number;
+  speed: number;
+  isCore?: boolean;
+  swayScale?: number;
+}): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: sharedStylizedFlameTime,
+      uPhase: { value: opts.phase },
+      uSpeed: { value: opts.speed },
+      uIsCore: { value: opts.isCore ? 1.0 : 0.0 },
+      uSwayScale: { value: opts.swayScale ?? 1.0 },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+    blending: opts.isCore ? THREE.AdditiveBlending : THREE.NormalBlending,
+    vertexShader: `
+      uniform float uTime;
+      uniform float uPhase;
+      uniform float uSpeed;
+      uniform float uSwayScale;
+      varying float vH;
+      varying float vAngle;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+
+      void main() {
+        vec3 p = position;
+        float h = clamp(p.y, 0.0, 1.0);
+        vH = h;
+        vAngle = atan(p.z, p.x);
+
+        float t = uTime * uSpeed + uPhase;
+        float swayPow = pow(h, 1.35) * uSwayScale;
+        float swayX = (sin(t * 2.1 + h * 5.6) * 0.19 + sin(t * 3.9 - h * 9.0 + 1.3) * 0.08) * swayPow;
+        float swayZ = (cos(t * 1.8 + h * 4.9 + 0.7) * 0.17 + cos(t * 3.3 - h * 7.8) * 0.07) * swayPow;
+        float breathe = 1.0 + sin(t * 4.6 - h * 4.2) * 0.09 * (1.0 - h * 0.4);
+        float stretch = 1.0 + sin(t * 3.4 + uPhase * 0.7) * 0.08 * h;
+
+        p.x = p.x * breathe + swayX;
+        p.z = p.z * breathe + swayZ;
+        p.y = p.y * stretch;
+
+        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+        vNormalView = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uPhase;
+      uniform float uSpeed;
+      uniform float uIsCore;
+      varying float vH;
+      varying float vAngle;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+
+      void main() {
+        float t = uTime * uSpeed + uPhase;
+        // Turbulência orgânica subindo pela chama (recorta línguas vivas de fogo!)
+        float w1 = sin(vAngle * 3.0 + vH * 8.5 - t * 4.6);
+        float w2 = sin(vAngle * 5.0 - vH * 12.0 - t * 6.2 + 1.7);
+        float w3 = cos(vAngle * 2.0 + vH * 6.0 - t * 3.5 + 0.9);
+        float turb = (w1 * 0.5 + w2 * 0.3 + w3 * 0.2) * 0.5 + 0.5;
+
+        float ndv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+        float fresnel = pow(1.0 - clamp(ndv, 0.0, 1.0), 1.4);
+
+        // Recorte estilizado das pontas lambendo para cima
+        float tipMask = 1.0 - smoothstep(0.58 + turb * 0.34, 0.96, vH);
+        float baseMask = smoothstep(0.0, 0.08, vH);
+
+        // Paleta quente vibrante estilo Zelda / RPG (amarelo vivo -> laranja fogo -> vermelho carmesim)
+        vec3 colYellow = vec3(1.00, 0.93, 0.24);
+        vec3 colGold   = vec3(1.00, 0.68, 0.06);
+        vec3 colOrange = vec3(1.00, 0.33, 0.02);
+        vec3 colRed    = vec3(0.84, 0.06, 0.01);
+        vec3 colDeepR  = vec3(0.55, 0.02, 0.00);
+
+        float heat = clamp(1.0 - vH * 0.92 + (turb - 0.5) * 0.28 - fresnel * 0.38, 0.0, 1.0);
+        vec3 col;
+        if (uIsCore > 0.5) {
+          col = mix(colGold, colYellow, smoothstep(0.18, 0.78, heat));
+          float coreAlpha = tipMask * baseMask * (0.55 + 0.35 * ndv);
+          if (coreAlpha < 0.03) discard;
+          gl_FragColor = vec4(col, coreAlpha);
+          return;
+        } else {
+          col = mix(colDeepR, colRed, smoothstep(0.00, 0.22, heat));
+          col = mix(col, colOrange, smoothstep(0.20, 0.52, heat));
+          col = mix(col, colGold, smoothstep(0.50, 0.78, heat));
+          col = mix(col, colYellow, smoothstep(0.76, 0.96, heat));
+        }
+
+        float alpha = tipMask * baseMask * (0.88 - fresnel * 0.18);
+        if (alpha < 0.04) discard;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+}
+
+function createRisingSparksMesh(count: number, radius: number, riseHeight: number, seed: number): THREE.Points {
+  const positions = new Float32Array(count * 3);
+  const seeds = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const a = ((i * 2.39996 + seed) % (Math.PI * 2));
+    const r = radius * (0.25 + ((i * 37) % 100) / 130);
+    positions[i * 3] = Math.cos(a) * r;
+    positions[i * 3 + 1] = 0.08;
+    positions[i * 3 + 2] = Math.sin(a) * r;
+    seeds[i * 3] = (i / count) + seed * 0.13;
+    seeds[i * 3 + 1] = 0.7 + ((i * 19) % 10) * 0.06;
+    seeds[i * 3 + 2] = a;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 3));
+
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: sharedStylizedFlameTime,
+      uRise: { value: riseHeight },
+    },
+    transparent: true,
+    depthWrite: false,
+    toneMapped: false,
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      attribute vec3 aSeed;
+      uniform float uTime;
+      uniform float uRise;
+      varying float vLife;
+      void main() {
+        float life = fract(uTime * 0.52 * aSeed.y + aSeed.x);
+        vLife = life;
+        vec3 p = position;
+        float swirl = uTime * 2.4 + aSeed.z + life * 4.5;
+        p.x += sin(swirl) * (0.04 + life * 0.10);
+        p.z += cos(swirl * 0.9) * (0.04 + life * 0.10);
+        p.y += life * uRise;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = clamp((1.0 - life * 0.7) * (44.0 / max(1.0, -mv.z)), 2.5, 9.0);
+      }
+    `,
+    fragmentShader: `
+      varying float vLife;
+      void main() {
+        vec2 d = gl_PointCoord - 0.5;
+        float dist = length(d);
+        if (dist > 0.5) discard;
+        float glow = smoothstep(0.5, 0.05, dist);
+        vec3 col = mix(vec3(1.0, 0.90, 0.25), vec3(0.95, 0.18, 0.02), vLife);
+        float alpha = glow * smoothstep(0.0, 0.12, vLife) * (1.0 - smoothstep(0.65, 1.0, vLife));
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+  const pts = new THREE.Points(geo, mat);
+  pts.frustumCulled = false;
+  return pts;
+}
+
+/**
+ * Monta um conjunto 3D estilizado de chamas (núcleo amarelo vivo, corpo laranja intenso,
+ * pontas vermelho carmesim dançando em GLSL + faíscas subindo).
+ */
+function createStylizedFlameGroup(opts: {
+  radius: number;
+  height: number;
+  tongues: number;
+  sparks: number;
+  seed: number;
+}): THREE.Group {
+  const flameGroup = new THREE.Group();
+  const geo = getFlameTeardropGeo();
+
+  // 1) Chama central alta (vermelho/laranja/amarelo)
+  const mainMat = createStylizedFlameMaterial({
+    phase: opts.seed,
+    speed: 1.55,
+    isCore: false,
+    swayScale: 1.0,
+  });
+  const mainMesh = new THREE.Mesh(geo, mainMat);
+  mainMesh.scale.set(opts.radius, opts.height, opts.radius);
+  flameGroup.add(mainMesh);
+
+  // 2) Núcleo interno amarelo dourado brilhante
+  const coreMat = createStylizedFlameMaterial({
+    phase: opts.seed + 2.3,
+    speed: 2.05,
+    isCore: true,
+    swayScale: 0.72,
+  });
+  const coreMesh = new THREE.Mesh(geo, coreMat);
+  coreMesh.scale.set(opts.radius * 0.56, opts.height * 0.62, opts.radius * 0.56);
+  coreMesh.position.y = opts.height * 0.04;
+  flameGroup.add(coreMesh);
+
+  // 3) Línguas secundárias laterais em torno da base (volume 3D real em todos os ângulos!)
+  for (let i = 0; i < opts.tongues; i++) {
+    const angle = (i / opts.tongues) * Math.PI * 2 + opts.seed * 0.4;
+    const dist = opts.radius * 0.48;
+    const subH = opts.height * (0.62 + ((i * 29) % 30) / 100);
+    const subR = opts.radius * (0.58 + ((i * 17) % 18) / 100);
+    const subMat = createStylizedFlameMaterial({
+      phase: opts.seed + (i + 1) * 1.9,
+      speed: 1.7 + (i % 3) * 0.25,
+      isCore: false,
+      swayScale: 1.18,
+    });
+    const subMesh = new THREE.Mesh(geo, subMat);
+    subMesh.scale.set(subR, subH, subR);
+    subMesh.position.set(Math.cos(angle) * dist, 0.0, Math.sin(angle) * dist);
+    subMesh.rotation.z = -Math.cos(angle) * 0.16;
+    subMesh.rotation.x = Math.sin(angle) * 0.16;
+    flameGroup.add(subMesh);
+  }
+
+  // 4) Faíscas/brasas luminosas subindo
+  if (opts.sparks > 0) {
+    flameGroup.add(
+      createRisingSparksMesh(opts.sparks, opts.radius * 0.9, opts.height * 1.85, opts.seed)
+    );
+  }
+
+  return flameGroup;
+}
+
 export function createTerrainProp(
   kind: PropKind,
   textures: { stoneMap: THREE.Texture; woodMap: THREE.Texture }
-): { group: THREE.Group; pointLight?: THREE.PointLight; flameMesh?: THREE.Mesh } {
+): { group: THREE.Group; pointLight?: THREE.PointLight; flameMesh?: THREE.Object3D } {
   const group = new THREE.Group();
   let pointLight: THREE.PointLight | undefined;
-  let flameMesh: THREE.Mesh | undefined;
+  let flameMesh: THREE.Object3D | undefined;
 
   const stoneMat = new THREE.MeshStandardMaterial({
     map: textures.stoneMap,
@@ -864,18 +1125,15 @@ export function createTerrainProp(
       const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.022, 0.28, 8), woodMat);
       stick.position.set(0, 0.85, 0.29);
       stick.rotation.x = 0.35;
-      flameMesh = new THREE.Mesh(
-        new THREE.ConeGeometry(0.065, 0.2, 8),
-        new THREE.MeshStandardMaterial({
-          color: 0xffc15e,
-          emissive: 0xff7b1a,
-          emissiveIntensity: 2.4,
-          transparent: true,
-          opacity: 0.92,
-        })
-      );
-      flameMesh.position.set(0, 1.03, 0.34);
-      pointLight = new THREE.PointLight(0xff8c32, 2.9, 5.4, 1.8);
+      flameMesh = createStylizedFlameGroup({
+        radius: 0.07,
+        height: 0.26,
+        tongues: 2,
+        sparks: 3,
+        seed: 1.1,
+      });
+      flameMesh.position.set(0, 0.95, 0.34);
+      pointLight = new THREE.PointLight(0xff7b1f, 2.9, 5.4, 1.8);
       pointLight.position.set(0, 1.08, 0.42);
       group.add(sconceRing, stick, flameMesh, pointLight);
     }
@@ -921,29 +1179,25 @@ export function createTerrainProp(
     bowlRim.rotation.x = Math.PI / 2;
     bowlRim.position.y = 0.56;
     const coals = new THREE.Mesh(
-      new THREE.DodecahedronGeometry(0.18, 1),
+      new THREE.DodecahedronGeometry(0.20, 1),
       new THREE.MeshStandardMaterial({
-        color: 0x3b1206,
-        emissive: 0xff5a1f,
-        emissiveIntensity: 1.5,
+        color: 0x3b0c02,
+        emissive: 0xff3b00,
+        emissiveIntensity: 1.25,
         roughness: 0.88,
       })
     );
-    coals.scale.set(1, 0.38, 1);
-    coals.position.y = 0.49;
-    flameMesh = new THREE.Mesh(
-      new THREE.ConeGeometry(0.135, 0.36, 8),
-      new THREE.MeshStandardMaterial({
-        color: 0xffbe55,
-        emissive: 0xff7b1a,
-        emissiveIntensity: 2.3,
-        transparent: true,
-        opacity: 0.9,
-        roughness: 0.2,
-      })
-    );
-    flameMesh.position.y = 0.67;
-    pointLight = new THREE.PointLight(0xff8c32, 3.2, 5.6, 1.8);
+    coals.scale.set(1.05, 0.36, 1.05);
+    coals.position.y = 0.50;
+    flameMesh = createStylizedFlameGroup({
+      radius: 0.14,
+      height: 0.46,
+      tongues: 4,
+      sparks: 7,
+      seed: 2.7,
+    });
+    flameMesh.position.y = 0.51;
+    pointLight = new THREE.PointLight(0xff7a1a, 3.2, 6.2, 1.7);
     pointLight.position.set(0, 0.88, 0);
     group.add(baseFoot, stand, bowl, bowlRim, coals, flameMesh, pointLight);
   } else if (kind === 'chest') {
@@ -1185,23 +1439,50 @@ export function createTerrainProp(
     back.position.set(0, 0.62, -0.22);
     const mantle = new THREE.Mesh(createBeveledRectGeo(0.98, 0.14, 0.52, 0.016), woodMat);
     mantle.position.set(0, 1.02, -0.04);
-    const log = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.4, 8), woodMat);
-    log.rotation.z = Math.PI / 2;
-    log.position.set(0, 0.16, 0.02);
-    flameMesh = new THREE.Mesh(
-      new THREE.ConeGeometry(0.18, 0.38, 8),
+    const charredWood = new THREE.MeshStandardMaterial({
+      color: 0x3b2112,
+      emissive: 0x4a1000,
+      emissiveIntensity: 0.45,
+      roughness: 0.92,
+    });
+    const emberBed = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.22, 1),
       new THREE.MeshStandardMaterial({
-        color: 0xffb347,
-        emissive: 0xff6a1a,
-        emissiveIntensity: 2.3,
-        transparent: true,
-        opacity: 0.9,
+        color: 0x3b0800,
+        emissive: 0xff3200,
+        emissiveIntensity: 1.35,
+        roughness: 0.9,
       })
     );
-    flameMesh.position.set(0, 0.34, 0.02);
-    pointLight = new THREE.PointLight(0xff8c32, 3.4, 6.2, 1.8);
+    emberBed.scale.set(1.25, 0.28, 0.82);
+    emberBed.position.set(0, 0.14, 0.02);
+
+    const log1 = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.44, 8), charredWood);
+    log1.rotation.z = Math.PI / 2;
+    log1.rotation.y = 0.18;
+    log1.position.set(0, 0.17, 0.04);
+
+    const log2 = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.055, 0.38, 8), charredWood);
+    log2.rotation.z = Math.PI / 2 - 0.18;
+    log2.rotation.y = -0.35;
+    log2.position.set(-0.04, 0.20, 0.0);
+
+    const log3 = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.052, 0.36, 8), charredWood);
+    log3.rotation.z = Math.PI / 2 + 0.15;
+    log3.rotation.y = 0.42;
+    log3.position.set(0.05, 0.20, -0.02);
+
+    flameMesh = createStylizedFlameGroup({
+      radius: 0.17,
+      height: 0.56,
+      tongues: 5,
+      sparks: 9,
+      seed: 4.3,
+    });
+    flameMesh.position.set(0, 0.17, 0.02);
+    pointLight = new THREE.PointLight(0xff7718, 3.8, 7.2, 1.7);
     pointLight.position.set(0, 0.54, 0.28);
-    group.add(hearth, sideL, sideR, back, mantle, log, flameMesh, pointLight);
+    group.add(hearth, sideL, sideR, back, mantle, emberBed, log1, log2, log3, flameMesh, pointLight);
   } else if (kind === 'crystal') {
     const rockBase = new THREE.Mesh(new THREE.DodecahedronGeometry(0.27, 1), darkStone);
     rockBase.scale.set(1.2, 0.45, 1.2);

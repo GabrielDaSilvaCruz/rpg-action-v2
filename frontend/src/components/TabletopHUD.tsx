@@ -2638,120 +2638,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         </div>
       </div>
 
-      {/* Painel transparente de atalhos na lateral esquerda (não bloqueia cliques no mapa) */}
-      {!inActiveCombatTurns && (
-      <div className="fixed left-3 top-28 z-20 hidden sm:flex flex-col items-start pointer-events-none select-none">
-        {shortcutsCollapsed ? (
-          <button
-            type="button"
-            onClick={() => setShortcutsCollapsed(false)}
-            title="Mostrar guia de atalhos"
-            className="pointer-events-auto flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0a0e16]/45 hover:bg-[#0a0e16]/75 backdrop-blur-[2px] border border-white/10 text-[11px] font-medium text-stone-300/90 hover:text-amber-300 transition-colors cursor-pointer"
-          >
-            <span>⌨ Atalhos</span>
-          </button>
-        ) : (
-          <div className="w-[214px] rounded-xl bg-[#0a0e16]/40 backdrop-blur-[2px] border border-white/10 px-2.5 py-2 text-[11px] text-stone-200/85 shadow-md">
-            <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-white/10">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300/90">
-                ⌨ Atalhos
-              </span>
-              <button
-                type="button"
-                onClick={() => setShortcutsCollapsed(true)}
-                title="Ocultar atalhos"
-                className="pointer-events-auto px-1.5 py-0.5 rounded text-[10px] text-stone-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-              >
-                −
-              </button>
-            </div>
-            <div className="space-y-1 leading-tight">
-              <div className="flex items-center justify-between gap-2">
-                <kbd className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/35 font-mono text-[10px] font-bold text-amber-300">
-                  F
-                </kbd>
-                <span className="text-stone-200/90">Ficha do personagem</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <kbd className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/35 font-mono text-[10px] font-bold text-amber-300">
-                  I
-                </kbd>
-                <span className="text-stone-200/90">Bolsa / Inventário 3D</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
-                  R
-                </kbd>
-                <span className="text-stone-300/85">Sacar / guardar armas</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
-                  WASD
-                </kbd>
-                <span className="text-stone-300/85">Mover miniatura</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
-                  Q / E
-                </kbd>
-                <span className="text-stone-300/85">Girar 90°</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
-                  Espaço
-                </kbd>
-                <span className="text-stone-300/85">Pegar / soltar</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
-                  M
-                </kbd>
-                <span className="text-stone-300/85">Régua de distância</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
-                  H
-                </kbd>
-                <span className="text-stone-300/85">Ocultar painel</span>
-              </div>
-              {role === 'gm' && (
-                <>
-                  <div className="pt-1 mt-1 border-t border-white/10 flex items-center justify-between gap-2">
-                    <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
-                      Ctrl+C/V
-                    </kbd>
-                    <span className="text-stone-300/85">Copiar / colar</span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
-                      Ctrl+Z
-                    </kbd>
-                    <span className="text-stone-300/85">Desfazer</span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <kbd className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-stone-200">
-                      Del
-                    </kbd>
-                    <span className="text-stone-300/85">Remover item</span>
-                  </div>
-                </>
-              )}
-              <div className="pt-1 mt-1 border-t border-white/10 text-[10px] text-stone-400/90 space-y-0.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span>Botão dir.</span>
-                  <span>Girar câmera</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span>Scroll</span>
-                  <span>Aproximar zoom</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-      )}
-
       {/* Modal / Painel Flutuante do Histórico de Rolagens */}
       {showDiceLog && (
         <div className="fixed top-14 right-4 w-88 max-w-[calc(100vw-2rem)] max-h-[75vh] bg-[#0e121a]/98 backdrop-blur-md border border-stone-700/80 rounded-2xl shadow-2xl z-50 flex flex-col pointer-events-auto animate-fade-in text-stone-200">
@@ -3438,13 +3324,13 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         type="button"
                         onClick={() => {
                           onChangePreset('demo_world');
-                          showToast('Mundo Completo carregado: 5 cenários interligados por portas e portais!');
+                          showToast('Mundo Completo carregado: 3 cenários interligados (Vila, Interior da Casa e Área Costeira)!');
                         }}
-                        title="Carregar todos os 5 cenários juntos (Vila, Taverna, Floresta, Masmorra e Dragão) já conectados por portas e portais!"
+                        title="Carregar os 3 cenários narrativos interligados (Vila de Arne, Casa & Taverna Interior e Área Costeira)!"
                         className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold rounded-lg shadow cursor-pointer transition-colors"
                       >
                         <Globe className="w-3.5 h-3.5" />
-                        <span>Mundo Demo (5 Cenários + Portas)</span>
+                        <span>Mundo Completo (3 Cenários)</span>
                       </button>
 
                       <select

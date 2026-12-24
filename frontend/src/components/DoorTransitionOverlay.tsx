@@ -497,9 +497,8 @@ export const DoorTransitionOverlay: React.FC<DoorTransitionOverlayProps> = ({
 
   if (isCarousel) {
     const activeSlide = CAROUSEL_SLIDES[slideIdx % CAROUSEL_SLIDES.length];
-    const timePct = Math.min(100, Math.round((carouselElapsedMs / 30000) * 100));
+    const timePct = Math.min(100, Math.round((carouselElapsedMs / 3500) * 100));
     const carouselPct = isOpening ? 100 : Math.min(progressPct, timePct);
-    const assetsReady = totalCount === 0 || loadedCount >= totalCount;
     return (
       <div
         className={`fixed inset-0 z-[200] flex flex-col items-center justify-end overflow-hidden bg-[#0e1213] transition-opacity duration-500 ${
@@ -567,7 +566,7 @@ export const DoorTransitionOverlay: React.FC<DoorTransitionOverlayProps> = ({
             </span>
           </div>
 
-          {/* Indicadores do carrossel + botão opcional para pular quando já carregou */}
+          {/* Indicadores do carrossel (entrada automática ao completar) */}
           <div className="mt-3 flex items-center justify-center gap-3">
             <div className="flex items-center gap-2">
               {CAROUSEL_SLIDES.map((s, idx) => (
@@ -581,15 +580,6 @@ export const DoorTransitionOverlay: React.FC<DoorTransitionOverlayProps> = ({
                 />
               ))}
             </div>
-            {assetsReady && onSkipCarousel && carouselElapsedMs >= 2000 && (
-              <button
-                type="button"
-                onClick={onSkipCarousel}
-                className="rafael-btn px-2.5 py-0.5 text-[10px] cursor-pointer"
-              >
-                Continuar →
-              </button>
-            )}
           </div>
         </div>
       </div>

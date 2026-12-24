@@ -30,7 +30,7 @@ const sharedTextureCache = new Map<
   { texture: THREE.Texture; canonicalAssetKey: string }
 >();
 const MAX_MODEL_TEXTURE_DIM = 512;
-const MAX_PARSED_MODEL_CACHE = 36;
+const MAX_PARSED_MODEL_CACHE = 96;
 const MAX_CONCURRENT_MODEL_LOADS = 2;
 let activeModelLoads = 0;
 const pendingModelLoadSlots: Array<() => void> = [];
@@ -480,7 +480,10 @@ export async function parseRawModel(
   resourcePath?: string
 ): Promise<THREE.Object3D> {
   if (cacheKey && parsedModelCache.has(cacheKey)) {
-    return parsedModelCache.get(cacheKey)!;
+    const hit = parsedModelCache.get(cacheKey)!;
+    parsedModelCache.delete(cacheKey);
+    parsedModelCache.set(cacheKey, hit);
+    return hit;
   }
   if (cacheKey && inFlightModelParses.has(cacheKey)) {
     return inFlightModelParses.get(cacheKey)!;
@@ -615,7 +618,11 @@ export async function loadAndParseAsset(
   }
 
   const cached = parsedModelCache.get(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    parsedModelCache.delete(cacheKey);
+    parsedModelCache.set(cacheKey, cached);
+    return cached;
+  }
 
   const existingLoad = inFlightModelLoads.get(cacheKey);
   if (existingLoad) return existingLoad;
@@ -731,6 +738,8 @@ export function normalizeAndDimensionModel(
     walkClipName?: string;
     /** Nome exato do clip de corrida (substitui o matching por regex). */
     runClipName?: string;
+    /** Elevação vertical para props fixados no alto da parede (ex.: estandartes). */
+    wallMountOffsetY?: number;
     resinBump?: THREE.Texture;
     stoneMap?: THREE.Texture;
     stoneBump?: THREE.Texture;
@@ -1421,9 +1430,10 @@ export function normalizeAndDimensionModel(
   scaledBox.getSize(scaledSize);
 
   const baseOffsetY = options.showBase && !options.isPropOnly ? BASE_PEDESTAL_HEIGHT : 0;
+  const wallMountOffsetY = options.wallMountOffsetY || 0;
   inner.position.x -= scaledCenter.x;
   inner.position.z -= scaledCenter.z;
-  inner.position.y += baseOffsetY - scaledBox.min.y;
+  inner.position.y += baseOffsetY - scaledBox.min.y + wallMountOffsetY;
 
   // Restaura a visibilidade das armas acopladas apos centralizar o corpo
   for (const w of hiddenWeaponNodes) {
