@@ -24,11 +24,17 @@ const CHAIR_RANGE = 1.55;
 const BED_RANGE = 1.75;
 const DRINK_RANGE = 1.65;
 
-const identityOf = (mini: MiniatureData) =>
-  `${mini.name || ''} ${mini.assetId || ''} ${mini.assetName || ''} ${mini.aiDescription || ''}`
+const _identityCache = new WeakMap<MiniatureData, string>();
+const identityOf = (mini: MiniatureData) => {
+  const cached = _identityCache.get(mini);
+  if (cached !== undefined) return cached;
+  const val = `${mini.name || ''} ${mini.assetId || ''} ${mini.assetName || ''} ${mini.aiDescription || ''}`
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
+  _identityCache.set(mini, val);
+  return val;
+};
 
 export const isBedProp = (mini: MiniatureData) =>
   /(^|[^a-z])(cama|bed|leito)([^a-z]|$)/.test(identityOf(mini));

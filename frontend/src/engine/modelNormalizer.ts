@@ -1101,7 +1101,11 @@ export function normalizeAndDimensionModel(
             walkScale = Math.min(1.5, Math.max(0.65, cellsPerSec / 2.2));
             runScale = Math.min(1.35, Math.max(0.75, cellsPerSec / 3.4));
             sprintScale = Math.min(1.3, Math.max(0.8, cellsPerSec / 4.5));
-            const nextSprint = runningState && cellsPerSec > 3.9 && Boolean(sprintAction);
+            // Histerese larga (4.1 para entrar, 3.4 para sair) evita tremer alternando Jog ↔ Sprint
+            const nextSprint =
+              runningState &&
+              Boolean(sprintAction) &&
+              (sprintingState ? cellsPerSec > 3.4 : cellsPerSec > 4.1);
             if (nextSprint !== sprintingState) {
               sprintingState = nextSprint;
               if (walkingState) transition(0.24);
@@ -1170,9 +1174,10 @@ export function normalizeAndDimensionModel(
             }
             if (!spineBone) return;
             turnRateSmooth += (targetTurnRate - turnRateSmooth) * (1 - Math.exp(-9 * dt));
-            const yawLook = THREE.MathUtils.clamp(turnRateSmooth * 0.14, -0.34, 0.34);
+            const cleanTurnRate = Math.abs(turnRateSmooth) < 0.12 ? 0 : turnRateSmooth;
+            const yawLook = THREE.MathUtils.clamp(cleanTurnRate * 0.14, -0.34, 0.34);
             const lean = walkingState && sprintingState ? 0.11 : walkingState && runningState ? 0.055 : 0;
-            const bank = walkingState ? THREE.MathUtils.clamp(-turnRateSmooth * 0.045, -0.11, 0.11) : 0;
+            const bank = walkingState ? THREE.MathUtils.clamp(-cleanTurnRate * 0.045, -0.11, 0.11) : 0;
             procEuler.set(lean, yawLook * 0.25, bank);
             spineBone.quaternion.multiply(procQ.setFromEuler(procEuler));
             if (neckBone) {
@@ -1396,8 +1401,13 @@ export function normalizeAndDimensionModel(
   inner.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {
       const mesh = child as THREE.Mesh;
-      mesh.castShadow = true;
+      // Props miúdos (canecas, pratos, velas, flores) não precisam renderizar shadow pass
+      const shouldCastShadow = !(options.isPropOnly && options.footprint <= 0.65);
+      mesh.castShadow = shouldCastShadow;
       mesh.receiveShadow = true;
+      if ((mesh as THREE.SkinnedMesh).isSkinnedMesh || !options.isPropOnly) {
+        mesh.frustumCulled = false;
+      }
       if (mesh.geometry && !mesh.geometry.attributes.uv) {
         ensureProjectedUVs(mesh.geometry);
       }

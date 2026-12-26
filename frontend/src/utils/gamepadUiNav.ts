@@ -17,8 +17,43 @@ const FOCUSABLE_SELECTOR = [
 ].join(',');
 
 let currentFocusedEl: HTMLElement | null = null;
+let hasFocusInDom = false;
+let _blockingObserverInstalled = false;
+let _blockingDirty = true;
+let _blockingCacheVal = false;
+let _blockingCacheLobby = false;
+let _blockingCheckedAt = 0;
+
+function ensureBlockingObserver(): void {
+  if (_blockingObserverInstalled || typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
+    return;
+  }
+  _blockingObserverInstalled = true;
+  // Observa apenas montagem/desmontagem de modais (sem attributes para nunca disparar por hover/animação CSS)
+  const obs = new MutationObserver(() => {
+    _blockingDirty = true;
+  });
+  obs.observe(document.body, {
+    childList: true,
+    subtree: true,
+  });
+}
+
+function isModalContainerActive(el: HTMLElement): boolean {
+  if (
+    el.classList.contains('pointer-events-none') ||
+    el.classList.contains('hidden') ||
+    el.style.display === 'none' ||
+    el.style.visibility === 'hidden' ||
+    el.getAttribute('aria-hidden') === 'true'
+  ) {
+    return false;
+  }
+  return true;
+}
 
 function isElementVisible(el: HTMLElement): boolean {
+  if (!isModalContainerActive(el)) return false;
   const style = window.getComputedStyle(el);
   if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') {
     return false;
@@ -63,19 +98,39 @@ export function findActiveGamepadUiRoot(inLobby: boolean): HTMLElement | null {
   return null;
 }
 
-let _blockingCacheVal = false;
-let _blockingCacheAt = 0;
-let _blockingCacheLobby = false;
-
 export function hasBlockingGamepadUi(inLobby: boolean): boolean {
+  if (inLobby) return true;
+  ensureBlockingObserver();
   const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  if (inLobby === _blockingCacheLobby && now - _blockingCacheAt < 120) {
+  if (!_blockingDirty && _blockingCacheLobby === inLobby) {
+    return _blockingCacheVal;
+  }
+  // Limita reavaliação mesmo durante rajadas de atualização de UI
+  if (now - _blockingCheckedAt < 180 && _blockingCacheLobby === inLobby) {
     return _blockingCacheVal;
   }
   _blockingCacheLobby = inLobby;
-  _blockingCacheAt = now;
-  _blockingCacheVal = findActiveGamepadUiRoot(inLobby) !== null;
-  return _blockingCacheVal;
+  _blockingCheckedAt = now;
+  _blockingDirty = false;
+  if (typeof document === 'undefined') {
+    _blockingCacheVal = false;
+    return false;
+  }
+  // Checagem rápida sem getComputedStyle / getBoundingClientRect (zero layout reflow a 120 FPS!)
+  const candidates = document.querySelectorAll<HTMLElement>(
+    '[role="dialog"], [aria-modal="true"], .fixed.inset-0, [data-gp-modal="true"]'
+  );
+  let open = false;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const el = candidates[i];
+    if (!isModalContainerActive(el)) continue;
+    if (el.querySelector(FOCUSABLE_SELECTOR)) {
+      open = true;
+      break;
+    }
+  }
+  _blockingCacheVal = open;
+  return open;
 }
 
 function getFocusableElements(root: HTMLElement): HTMLElement[] {
@@ -85,15 +140,17 @@ function getFocusableElements(root: HTMLElement): HTMLElement[] {
 }
 
 export function clearGamepadFocus(): void {
+  if (!currentFocusedEl && !hasFocusInDom) return;
   if (currentFocusedEl) {
     currentFocusedEl.removeAttribute('data-gp-focus');
     currentFocusedEl = null;
   }
-  if (typeof document !== 'undefined') {
+  if (hasFocusInDom && typeof document !== 'undefined') {
     document.querySelectorAll<HTMLElement>('[data-gp-focus="true"]').forEach((el) => {
       el.removeAttribute('data-gp-focus');
     });
   }
+  hasFocusInDom = false;
 }
 
 function applyGamepadFocus(el: HTMLElement | null): HTMLElement | null {
@@ -103,6 +160,7 @@ function applyGamepadFocus(el: HTMLElement | null): HTMLElement | null {
   currentFocusedEl = el;
   if (!el) return null;
   el.setAttribute('data-gp-focus', 'true');
+  hasFocusInDom = true;
   try {
     el.focus({ preventScroll: true });
   } catch {

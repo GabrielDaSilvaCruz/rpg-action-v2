@@ -11,6 +11,9 @@ export interface SupportSurfaceSpec {
   tier: 0 | 1;
 }
 
+const supportSurfaceCache = new WeakMap<MiniatureData, SupportSurfaceSpec | null>();
+const stackableTierCache = new WeakMap<MiniatureData, 1 | 2 | null>();
+
 /**
  * Identifica se um objeto de cenário possui superfície plana superior onde
  * outros itens/objetos podem ser colocados em cima (mesas, bancadas, barris,
@@ -18,6 +21,15 @@ export interface SupportSurfaceSpec {
  */
 export function getSupportSurfaceSpec(mini: MiniatureData): SupportSurfaceSpec | null {
   if (!mini.isPropOnly) return null;
+  if (supportSurfaceCache.has(mini)) {
+    return supportSurfaceCache.get(mini) ?? null;
+  }
+  const spec = computeSupportSurfaceSpec(mini);
+  supportSurfaceCache.set(mini, spec);
+  return spec;
+}
+
+function computeSupportSurfaceSpec(mini: MiniatureData): SupportSurfaceSpec | null {
   const sig = `${mini.assetId || ''} ${mini.remoteUrl || ''} ${mini.name || ''}`.toLowerCase();
   const scale = Number.isFinite(mini.scaleMultiplier) && mini.scaleMultiplier > 0 ? mini.scaleMultiplier : 1;
 
@@ -86,6 +98,15 @@ export function getSupportSurfaceSpec(mini: MiniatureData): SupportSurfaceSpec |
  */
 export function getStackableItemTier(mini: MiniatureData): 1 | 2 | null {
   if (!mini.isPropOnly) return null;
+  if (stackableTierCache.has(mini)) {
+    return stackableTierCache.get(mini) ?? null;
+  }
+  const tier = computeStackableItemTier(mini);
+  stackableTierCache.set(mini, tier);
+  return tier;
+}
+
+function computeStackableItemTier(mini: MiniatureData): 1 | 2 | null {
   if (mini.pickupItem) return 2;
 
   const sig = `${mini.assetId || ''} ${mini.remoteUrl || ''} ${mini.name || ''}`.toLowerCase();
@@ -139,9 +160,18 @@ export function getStackedSurfaceOffsetY(
 
   let bestTopY = 0;
 
-  for (const support of Object.values(state.miniatures || {})) {
-    if (support.id === mini.id) continue;
+  const minis = state.miniatures;
+  if (!minis) return 0;
+
+  for (const key in minis) {
+    const support = minis[key];
+    if (!support || support.id === mini.id || !support.isPropOnly) continue;
     if (mini.sceneId && support.sceneId && mini.sceneId !== support.sceneId) continue;
+
+    // Rejeição rápida por distância (nenhum móvel de suporte excede ~3.2 casas de meia-largura)
+    const dx = x - support.x;
+    const dz = z - support.z;
+    if (Math.abs(dx) > 3.2 || Math.abs(dz) > 3.2) continue;
 
     const spec = getSupportSurfaceSpec(support);
     if (!spec) continue;
@@ -151,8 +181,6 @@ export function getStackedSurfaceOffsetY(
     if (itemTier === spec.tier && mini.id <= support.id) continue;
 
     // Verifica se (x, z) está sobre o tampo superior rotacionado do suporte
-    const dx = x - support.x;
-    const dz = z - support.z;
     const rot = Number.isFinite(support.rotationY) ? support.rotationY : 0;
     const cosR = Math.cos(rot);
     const sinR = Math.sin(rot);

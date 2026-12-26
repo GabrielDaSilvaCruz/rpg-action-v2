@@ -171,47 +171,53 @@ export function getContinuousCollisionPenetration(
   }
 
   // 2) Colisão contínua AABB exata contra paredes, casas, móveis, pilares de arcos/portas e NPCs
-  for (const obstacle of Object.values(state.miniatures || {})) {
-    if (obstacle.id === mini.id) continue;
-    // Se o jogador está atualmente sentado/deitado exatamente neste móvel, libera apenas este
-    if (mini.restingOnId && mini.restingOnId === obstacle.id) continue;
+  const minis = state.miniatures;
+  if (minis) {
+    for (const obsKey in minis) {
+      const obstacle = minis[obsKey];
+      if (!obstacle || obstacle.id === mini.id) continue;
+      // Rejeição rápida por distância (evita trig/regex em objetos distantes a 120 FPS)
+      if (Math.abs(x - obstacle.x) > 5.5 || Math.abs(z - obstacle.z) > 5.5) continue;
+      // Se o jogador está atualmente sentado/deitado exatamente neste móvel, libera apenas este
+      if (mini.restingOnId && mini.restingOnId === obstacle.id) continue;
 
-    // Arcos e paredes com porta têm passagem livre no meio, mas os dois pilares laterais são sólidos!
-    if (isArchOrDoorwayObstacle(obstacle)) {
-      const rot = Number.isFinite(obstacle.rotationY) ? obstacle.rotationY : 0;
-      const cosR = Math.cos(rot);
-      const sinR = Math.sin(rot);
-      const pillarRot = getRotatedCollisionDimensions(0.38, 0.48, rot);
-      const pHalfW = pillarRot.width / 2;
-      const pHalfD = pillarRot.depth / 2;
-      for (const side of [-0.82, 0.82]) {
-        const px = obstacle.x + side * cosR;
-        const pz = obstacle.z - side * sinR;
-        const penX = pHalfW + playerRadius - Math.abs(x - px);
-        const penZ = pHalfD + playerRadius - Math.abs(z - pz);
-        if (penX > 0 && penZ > 0) {
-          maxPen = Math.max(maxPen, Math.min(penX, penZ));
+      // Arcos e paredes com porta têm passagem livre no meio, mas os dois pilares laterais são sólidos!
+      if (isArchOrDoorwayObstacle(obstacle)) {
+        const rot = Number.isFinite(obstacle.rotationY) ? obstacle.rotationY : 0;
+        const cosR = Math.cos(rot);
+        const sinR = Math.sin(rot);
+        const pillarRot = getRotatedCollisionDimensions(0.38, 0.48, rot);
+        const pHalfW = pillarRot.width / 2;
+        const pHalfD = pillarRot.depth / 2;
+        for (const side of [-0.82, 0.82]) {
+          const px = obstacle.x + side * cosR;
+          const pz = obstacle.z - side * sinR;
+          const penX = pHalfW + playerRadius - Math.abs(x - px);
+          const penZ = pHalfD + playerRadius - Math.abs(z - pz);
+          if (penX > 0 && penZ > 0) {
+            maxPen = Math.max(maxPen, Math.min(penX, penZ));
+          }
         }
+        continue;
       }
-      continue;
-    }
 
-    if (!hasMiniCollision(obstacle) && (obstacle.isPropOnly || !hasMiniCollision(mini))) {
-      continue;
-    }
-    const obsDim = getMiniCollisionDimensions(obstacle);
-    const obsRot = obstacle.isPropOnly
-      ? getRotatedCollisionDimensions(obsDim.width, obsDim.depth, obstacle.rotationY)
-      : {
-          width: Math.min(obsDim.width, obsDim.depth) * 0.62,
-          depth: Math.min(obsDim.width, obsDim.depth) * 0.62,
-        };
-    const halfW = obsRot.width / 2;
-    const halfD = obsRot.depth / 2;
-    const penX = halfW + playerRadius - Math.abs(x - obstacle.x);
-    const penZ = halfD + playerRadius - Math.abs(z - obstacle.z);
-    if (penX > 0 && penZ > 0) {
-      maxPen = Math.max(maxPen, Math.min(penX, penZ));
+      if (!hasMiniCollision(obstacle) && (obstacle.isPropOnly || !hasMiniCollision(mini))) {
+        continue;
+      }
+      const obsDim = getMiniCollisionDimensions(obstacle);
+      const obsRot = obstacle.isPropOnly
+        ? getRotatedCollisionDimensions(obsDim.width, obsDim.depth, obstacle.rotationY)
+        : {
+            width: Math.min(obsDim.width, obsDim.depth) * 0.62,
+            depth: Math.min(obsDim.width, obsDim.depth) * 0.62,
+          };
+      const halfW = obsRot.width / 2;
+      const halfD = obsRot.depth / 2;
+      const penX = halfW + playerRadius - Math.abs(x - obstacle.x);
+      const penZ = halfD + playerRadius - Math.abs(z - obstacle.z);
+      if (penX > 0 && penZ > 0) {
+        maxPen = Math.max(maxPen, Math.min(penX, penZ));
+      }
     }
   }
 

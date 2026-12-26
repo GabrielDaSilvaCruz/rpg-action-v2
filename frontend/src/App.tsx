@@ -1492,17 +1492,21 @@ export default function App() {
               const local = prev.miniatures[incoming.id];
               // Andando aqui agora: a posição do servidor está um pacote atrás
               // e puxava o personagem para trás (tranco). Mantém a local.
+              const pendingLocal = pendingMiniMovesRef.current[incoming.id];
+              const localX = pendingLocal ? pendingLocal.x : local?.x ?? 0;
+              const localZ = pendingLocal ? pendingLocal.z : local?.z ?? 0;
+              const localRot = pendingLocal ? pendingLocal.rotationY : local?.rotationY ?? 0;
               const drivingHere =
                 local &&
                 Date.now() - (localMoveAtRef.current[incoming.id] ?? 0) < 1000 &&
-                Math.hypot((incoming.x ?? 0) - local.x, (incoming.z ?? 0) - local.z) < 1.5 &&
+                Math.hypot((incoming.x ?? 0) - localX, (incoming.z ?? 0) - localZ) < 2.6 &&
                 (incoming.sceneId || local.sceneId) === local.sceneId;
               return {
                 ...prev,
                 miniatures: {
                   ...prev.miniatures,
                   [incoming.id]: drivingHere
-                    ? { ...incoming, x: local.x, z: local.z, rotationY: local.rotationY }
+                    ? { ...incoming, x: localX, z: localZ, rotationY: localRot }
                     : incoming,
                 },
               };
@@ -1516,6 +1520,19 @@ export default function App() {
             const moveRot = msg.payload.rotationY;
             const moveSceneId = (msg.payload as any).sceneId as string | undefined;
             const curMini = roomStateRef.current.miniatures[moveId];
+            // Se este cliente está pilotando o personagem agora, ignora eco atrasado do servidor
+            // (o pacote antigo puxava o personagem para trás e causava tremor ao correr!)
+            const pendingMove = pendingMiniMovesRef.current[moveId];
+            const refX = pendingMove ? pendingMove.x : curMini?.x ?? moveX;
+            const refZ = pendingMove ? pendingMove.z : curMini?.z ?? moveZ;
+            const drivingHereNow =
+              curMini &&
+              Date.now() - (localMoveAtRef.current[moveId] ?? 0) < 900 &&
+              Math.hypot(moveX - refX, moveZ - refZ) < 2.6 &&
+              (!moveSceneId || !curMini.sceneId || curMini.sceneId === moveSceneId);
+            if (drivingHereNow) {
+              break;
+            }
             const sameScene = !moveSceneId || !curMini?.sceneId || curMini.sceneId === moveSceneId;
             if (curMini && sameScene && viewportMoveRef.current) {
               viewportMoveRef.current(moveId, moveX, moveZ, moveRot);
@@ -2060,11 +2077,14 @@ export default function App() {
         !existing.isPropOnly &&
         (existing.x !== x || existing.z !== z)
       ) {
+        const pendingCur = pendingMiniMovesRef.current[id];
+        const refCurX = pendingCur ? pendingCur.x : existing.x;
+        const refCurZ = pendingCur ? pendingCur.z : existing.z;
         const curPen = getContinuousCollisionPenetration(
           sceneFilteredRoomState,
           existing,
-          existing.x,
-          existing.z
+          refCurX,
+          refCurZ
         );
         const nextPen = getContinuousCollisionPenetration(
           sceneFilteredRoomState,
@@ -2174,7 +2194,7 @@ export default function App() {
 
       // No modo Game, evita re-renderizar o App/HUD inteiro ~14x/s enquanto corre:
       // a posição 3D já foi aplicada imperativamente e o WS sai na hora; o React
-      // sincroniza em lote (~3x/s) para prompts/UI.
+      // sincroniza em lote (~1,8x/s) para prompts/UI sem gerar quedas de FPS.
       if (toolModeRef.current === 'game' && !shouldStandFromMove) {
         viewportMoveRef.current?.(id, nextMini.x, nextMini.z, nextMini.rotationY);
         pendingMiniMovesRef.current[id] = {
@@ -2183,7 +2203,7 @@ export default function App() {
           rotationY: nextMini.rotationY,
           sceneId: miniSceneId,
         };
-        schedulePendingMiniMovesFlush(320);
+        schedulePendingMiniMovesFlush(550);
       } else {
         delete pendingMiniMovesRef.current[id];
         setRoomState((prev) => {
@@ -4581,6 +4601,7 @@ export default function App() {
 
   const [pickupBanner, setPickupBanner] = useState<string | null>(null);
   const lastJumpTriggerAtRef = useRef<number>(0);
+  const lastRollTriggerAtRef = useRef<number>(0);
   const gamepadStatus = useGamepadStatus();
   const gpLabels = useMemo(() => getGamepadLabels(gamepadStatus.brand), [gamepadStatus.brand]);
   const [showGamepadHelp, setShowGamepadHelp] = useState(false);
@@ -5041,6 +5062,66 @@ export default function App() {
         }
       }
 
+      if (
+        (e.key === 'Control' || (e.key === '1' && !e.ctrlKey && !e.metaKey && !e.altKey)) &&
+        toolModeRef.current === 'game' &&
+        !npcTalk &&
+        !activePortalPrompt &&
+        !roomStateRef.current.combat?.active
+      ) {
+        const rs = roomStateRef.current;
+        const sid = viewSceneIdRef.current;
+        const curSel = selectedMiniIdRef.current;
+        const minis = Object.values(rs.miniatures || {});
+        const actor =
+          (curSel && rs.miniatures[curSel] && !rs.miniatures[curSel].isPropOnly ? rs.miniatures[curSel] : null) ||
+          minis.find((m) => !m.isPropOnly && (m.sceneId || 'scene-default') === sid && m.ownerName === userName) ||
+          minis.find((m) => !m.isPropOnly && (m.sceneId || 'scene-default') === sid && !m.sheet?.isMonster);
+        if (actor && actor.pose !== 'sitting' && actor.pose !== 'lying') {
+          const now = Date.now();
+          if (now - lastRollTriggerAtRef.current >= 700) {
+            lastRollTriggerAtRef.current = now;
+            e.preventDefault();
+            handleUpdateMini(actor.id, {
+              pose: 'standing',
+              restingOnId: null,
+              restingSlot: null,
+              actionAnim: { kind: 'roll', seq: now },
+            });
+          }
+          return;
+        }
+      }
+
+      if (
+        (e.key === 'c' || e.key === 'C') &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        toolModeRef.current === 'game' &&
+        !npcTalk &&
+        !activePortalPrompt &&
+        !roomStateRef.current.combat?.active
+      ) {
+        const rs = roomStateRef.current;
+        const sid = viewSceneIdRef.current;
+        const curSel = selectedMiniIdRef.current;
+        const minis = Object.values(rs.miniatures || {});
+        const actor =
+          (curSel && rs.miniatures[curSel] && !rs.miniatures[curSel].isPropOnly ? rs.miniatures[curSel] : null) ||
+          minis.find((m) => !m.isPropOnly && (m.sceneId || 'scene-default') === sid && m.ownerName === userName) ||
+          minis.find((m) => !m.isPropOnly && (m.sceneId || 'scene-default') === sid && !m.sheet?.isMonster);
+        if (actor && actor.pose !== 'sitting' && actor.pose !== 'lying') {
+          e.preventDefault();
+          handleUpdateMini(actor.id, {
+            pose: actor.pose === 'crouching' ? 'standing' : 'crouching',
+            restingOnId: null,
+            restingSlot: null,
+          });
+          return;
+        }
+      }
+
       if (e.key !== 'Enter' || activePortalPrompt) return;
 
       // No modo Interagir / Game, Enter fica reservado para interações próximas.
@@ -5280,12 +5361,16 @@ export default function App() {
             if (actor && (actor.pose === 'sitting' || actor.pose === 'lying')) {
               ctx.runInteractTarget();
             } else if (actor && isGame) {
-              ctx.handleUpdateMini(actor.id, {
-                pose: 'standing',
-                restingOnId: null,
-                restingSlot: null,
-                actionAnim: { kind: 'roll', seq: Date.now() },
-              });
+              const nowMs = Date.now();
+              if (nowMs - lastRollTriggerAtRef.current >= 700) {
+                lastRollTriggerAtRef.current = nowMs;
+                ctx.handleUpdateMini(actor.id, {
+                  pose: 'standing',
+                  restingOnId: null,
+                  restingSlot: null,
+                  actionAnim: { kind: 'roll', seq: nowMs },
+                });
+              }
             }
           }
 
@@ -6047,7 +6132,7 @@ export default function App() {
       {!inLobby && gamepadStatus.connected && (
         <div className="fixed left-4 bottom-16 z-[52] flex flex-col items-start gap-2">
           {showGamepadHelp && (
-            <div className="w-80 rounded-xl border border-[#c4a363]/55 bg-[#10141c]/95 p-3 text-[11px] text-[#e8ddc2] shadow-2xl backdrop-blur-md">
+            <div className="w-80 rounded-xl border border-[#c4a363]/55 bg-[#10141c]/96 p-3 text-[11px] text-[#e8ddc2] shadow-2xl">
               <div className="mb-2 flex items-center justify-between border-b border-stone-700/70 pb-1.5">
                 <span className="font-semibold text-[#f0d58c]">
                   🎮 Controle ({toolMode === 'game' ? 'Modo Game' : 'Tabuleiro / Mapa'})
@@ -6098,7 +6183,7 @@ export default function App() {
             type="button"
             onClick={() => setShowGamepadHelp((v) => !v)}
             title={gamepadStatus.name}
-            className="flex items-center gap-1.5 rounded-full border border-[#c4a363]/55 bg-[#121620]/90 px-3 py-1 text-[11px] font-medium text-[#f0d58c] shadow-lg backdrop-blur-sm hover:border-[#f0d58c] cursor-pointer"
+            className="flex items-center gap-1.5 rounded-full border border-[#c4a363]/55 bg-[#121620]/94 px-3 py-1 text-[11px] font-medium text-[#f0d58c] shadow-lg hover:border-[#f0d58c] cursor-pointer"
           >
             <span>🎮</span>
             <span>{gamepadStatus.inputMode === 'gamepad' ? 'Controle ativo' : 'Controle pronto'}</span>
@@ -6123,7 +6208,7 @@ export default function App() {
             minis.find((m) => !m.isPropOnly && (m.sceneId || 'scene-default') === viewSceneId && m.ownerName === userName);
           if (!actor?.heldDrink) return null;
           return (
-            <div className="rafael-dialogue fixed left-4 bottom-4 z-[52] flex items-center gap-2.5 px-3.5 py-2 text-xs text-[#e8ddc2] backdrop-blur-sm">
+            <div className="rafael-dialogue fixed left-4 bottom-4 z-[52] flex items-center gap-2.5 px-3.5 py-2 text-xs text-[#e8ddc2]">
               <span className="tracking-[0.02em]">
                 {actor.heldDrink.kind === 'wine' ? '🍷' : '🍺'} {actor.heldDrink.name}{' '}
                 <span className="text-[#bda36c]">({actor.heldDrink.sipsLeft ?? 1} goles)</span>

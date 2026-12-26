@@ -60,8 +60,12 @@ const _sharedSnapshot: GamepadSnapshot = {
   hasActivity: false,
 };
 
+export const EMPTY_GAMEPAD_SNAPSHOT: GamepadSnapshot = EMPTY_SNAPSHOT;
+
 // Guarda eixos em repouso ao detectar o controle para diferenciar D-Pad (repouso=0) de gatilhos (repouso=-1)
 const _restAxesByPad = new Map<string, number[]>();
+let _lastReadAt = -1;
+let _lastReadConnected = false;
 
 const STICK_DEADZONE = 0.18;
 const TRIGGER_DEADZONE = 0.18;
@@ -118,10 +122,19 @@ function getActiveBrowserGamepad(): Gamepad | null {
  * Quando não há controle conectado, retorna `connected: false` imediatamente.
  */
 export function readGamepadSnapshot(): GamepadSnapshot {
+  // Compartilha a mesma leitura entre TabletopViewport e App no mesmo quadro (evita IPC duplicado a 120 FPS)
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  if (_lastReadAt >= 0 && now - _lastReadAt < 4) {
+    return _lastReadConnected ? _sharedSnapshot : EMPTY_SNAPSHOT;
+  }
+  _lastReadAt = now;
+
   const gp = getActiveBrowserGamepad();
   if (!gp) {
+    _lastReadConnected = false;
     return EMPTY_SNAPSHOT;
   }
+  _lastReadConnected = true;
 
   const axes = gp.axes || [];
   const btns = gp.buttons || [];

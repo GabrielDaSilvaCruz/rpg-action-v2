@@ -108,7 +108,7 @@ export const VoiceVideoDock: React.FC<VoiceVideoDockProps> = ({
       )}
 
       {/* Dock Container */}
-      <div className="bg-[#0b0e14]/95 backdrop-blur-md border border-stone-800/80 shadow-[0_12px_40px_rgba(0,0,0,0.65)] rounded-2xl overflow-hidden text-stone-200">
+      <div className="bg-[#0b0e14]/96 border border-stone-800/80 shadow-[0_12px_40px_rgba(0,0,0,0.65)] rounded-2xl overflow-hidden text-stone-200">
         {/* Barra de Título / Controle Rápido */}
         <div className="flex items-center justify-between px-3.5 py-2 bg-gradient-to-r from-[#121620] via-[#0d1017] to-[#121620] border-b border-stone-800/60 select-none">
           <div className="flex items-center gap-2">

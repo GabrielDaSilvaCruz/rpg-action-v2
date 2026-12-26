@@ -837,6 +837,7 @@ function createWeaponSlot(
       const m = ch as THREE.Mesh;
       m.castShadow = true;
       m.receiveShadow = true;
+      m.frustumCulled = false;
     }
   });
 
@@ -941,8 +942,12 @@ export async function assembleQuaterniusCharacter(
     if ((obj as THREE.Bone).isBone) {
       targetBoneByName.set(obj.name, obj as THREE.Bone);
     }
-    if ((obj as THREE.SkinnedMesh).isSkinnedMesh && obj.parent) {
-      meshContainer = obj.parent;
+    if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
+      // Evita que o corpo base do personagem pisque/suma ao correr ou girar a câmera perto do ombro
+      obj.frustumCulled = false;
+      if (obj.parent) {
+        meshContainer = obj.parent;
+      }
     }
   });
 

@@ -771,12 +771,13 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
   const selectedMini = selectedMiniId ? roomState?.miniatures[selectedMiniId] || null : null;
   const selectedSceneId = selectedMini?.sceneId || activeSceneId || 'scene-default';
+  // Só calcula cadeira/cama próxima quando o painel inferior está aberto (evita varrer o mapa durante corrida no Modo Game)
   const nearestSeatForSelected =
-    selectedMini && !selectedMini.isPropOnly && roomState
+    !dockCollapsed && selectedMini && !selectedMini.isPropOnly && roomState
       ? findNearestSeat(roomState.miniatures, selectedMini, selectedSceneId, 2.1)
       : null;
   const nearestBedForSelected =
-    selectedMini && !selectedMini.isPropOnly && roomState
+    !dockCollapsed && selectedMini && !selectedMini.isPropOnly && roomState
       ? findNearestBed(roomState.miniatures, selectedMini, selectedSceneId, 2.3)
       : null;
 
@@ -3982,6 +3983,25 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               })}
                               <button
                                 type="button"
+                                title="Dar cambalhota / esquiva (Ctrl ou 1 / B)"
+                                onClick={() => {
+                                  const standPatch =
+                                    roomState &&
+                                    (selectedMini.pose === 'sitting' || selectedMini.pose === 'lying')
+                                      ? computeStandUpPlacement(roomState, selectedMini)
+                                      : { pose: 'standing' as const, restingOnId: null, restingSlot: null };
+                                  onUpdateMini(selectedMini.id, {
+                                    ...standPatch,
+                                    pose: 'standing',
+                                    actionAnim: { kind: 'roll', seq: Date.now() },
+                                  });
+                                }}
+                                className="px-2 py-0.5 text-[11px] rounded-md text-stone-300 hover:bg-stone-800 cursor-pointer"
+                              >
+                                Cambalhota
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => {
                                   const standPatch =
                                     roomState &&
@@ -4979,6 +4999,25 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                                 </button>
                               );
                             })}
+                            <button
+                              type="button"
+                              title="Dar cambalhota / esquiva (Ctrl ou 1 / B)"
+                              onClick={() => {
+                                const standPatch =
+                                  roomState &&
+                                  (selectedMini.pose === 'sitting' || selectedMini.pose === 'lying')
+                                    ? computeStandUpPlacement(roomState, selectedMini)
+                                    : { pose: 'standing' as const, restingOnId: null, restingSlot: null };
+                                onUpdateMini(selectedMini.id, {
+                                  ...standPatch,
+                                  pose: 'standing',
+                                  actionAnim: { kind: 'roll', seq: Date.now() },
+                                });
+                              }}
+                              className="px-2 py-0.5 text-[11px] rounded-md text-stone-300 hover:bg-stone-800 cursor-pointer"
+                            >
+                              Cambalhota
+                            </button>
                             <button
                               type="button"
                               onClick={() => {
