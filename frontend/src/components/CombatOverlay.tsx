@@ -11,6 +11,9 @@ import {
   Skull,
   Sparkles,
   Swords,
+  UserMinus,
+  UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import type { CombatAction, MiniatureData, RoomState, Role } from '../types/vtt';
@@ -56,6 +59,8 @@ interface CombatOverlayProps {
   onRollDamage: () => void;
   onCancelAttack: () => void;
   onDeathSave: () => void;
+  onAddCombatParticipant?: (miniId: string, enemyOfId?: string) => void;
+  onRemoveCombatParticipant?: (miniId: string) => void;
 }
 
 type StanceKind = 'offensive' | 'defensive' | 'neutral';
@@ -278,6 +283,7 @@ export default function CombatOverlay(props: CombatOverlayProps) {
 
   const [hoveredAttackIdx, setHoveredAttackIdx] = useState<number>(0);
   const [targetPickerOpen, setTargetPickerOpen] = useState<boolean>(false);
+  const [participantsOpen, setParticipantsOpen] = useState<boolean>(false);
   const [stanceByMini, setStanceByMini] = useState<Record<string, StanceKind>>({});
 
   useEffect(() => {
@@ -587,6 +593,30 @@ export default function CombatOverlay(props: CombatOverlayProps) {
   const stanceLabel = (st: StanceKind) =>
     st === 'offensive' ? 'Postura Ofensiva' : st === 'defensive' ? 'Postura Defensiva' : 'Sem Postura';
 
+  const inCombatIds = new Set(combat.entries.map((e) => e.miniId || e.id));
+  const combatSceneId = combat.sceneId || roomState.activeSceneId || 'scene-default';
+  const primaryHeroId =
+    combat.entries.find((e) => !e.isMonster && !roomState.miniatures[e.miniId]?.aiControlled)?.miniId ||
+    combat.entries[0]?.miniId;
+  const sceneActors = Object.values(roomState.miniatures || {})
+    .filter((m) => {
+      if (!m?.id || m.isPropOnly || m.dead) return false;
+      if (typeof m.hp === 'number' && m.hp <= 0) return false;
+      const mScene = m.sceneId || roomState.activeSceneId || 'scene-default';
+      if (mScene !== combatSceneId) return false;
+      const dummySig = `${m.name || ''} ${m.assetId || ''} ${m.remoteUrl || ''}`.toLowerCase();
+      const isDummy = dummySig.includes('training_dummy') || dummySig.includes('q-home-dummy') || dummySig.includes('boneco de treino');
+      if (isDummy && !inCombatIds.has(m.id)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const aIn = inCombatIds.has(a.id) ? 0 : 1;
+      const bIn = inCombatIds.has(b.id) ? 0 : 1;
+      if (aIn !== bIn) return aIn - bIn;
+      return a.name.localeCompare(b.name);
+    });
+  const bystandersCount = sceneActors.filter((m) => !inCombatIds.has(m.id)).length;
+
   return (
     <>
       {/* ========================================================================
@@ -675,6 +705,19 @@ export default function CombatOverlay(props: CombatOverlayProps) {
             <div className="flex flex-wrap items-center gap-1.5 px-3 py-2.5 border-t border-[#d6b36a]/20 bg-[#0b0d13]">
               <button
                 type="button"
+                onClick={() => setParticipantsOpen((v) => !v)}
+                className={`flex items-center gap-1 px-2.5 py-1.5 text-[11px] rounded-md border cursor-pointer ${
+                  participantsOpen
+                    ? 'border-[#e7c678]/70 bg-[#2a2114] text-[#f5dfa6]'
+                    : 'border-stone-600/60 bg-stone-900/70 text-stone-200 hover:bg-stone-800'
+                }`}
+                title="Escolher quem participa ou fica de fora desta batalha"
+              >
+                <Users className="w-3 h-3" />
+                <span>Participantes{bystandersCount > 0 ? ` (+${bystandersCount})` : ''}</span>
+              </button>
+              <button
+                type="button"
                 onClick={props.onRollMonstersInitiative}
                 className="flex items-center gap-1 px-2.5 py-1.5 text-[11px] rounded-md border border-rose-500/40 bg-rose-950/40 text-rose-200 hover:bg-rose-900/60 cursor-pointer"
               >
@@ -729,6 +772,91 @@ export default function CombatOverlay(props: CombatOverlayProps) {
           );
         })()}
 
+      {/* Painel do Mestre para escolher quem participa ou fica de fora do combate (funciona na iniciativa e nos turnos) */}
+      {role === 'gm' && participantsOpen && (
+        <div className="fixed top-16 left-[min(404px,46vw)] z-[62] w-[min(92vw,340px)] max-h-[70vh] flex flex-col rounded-xl border border-[#d6b36a]/65 bg-[#0b0e16]/95 backdrop-blur-md shadow-[0_20px_50px_rgba(0,0,0,0.85)] text-stone-100 pointer-events-auto">
+          <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-[#d6b36a]/25">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-[#e7c678]" />
+              <div>
+                <div className="font-display text-xs font-bold uppercase tracking-[0.16em] text-[#f3dfb0]">
+                  Participantes da Batalha
+                </div>
+                <div className="text-[10px] text-stone-400">
+                  Mestre decide quem entra ou fica de fora
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setParticipantsOpen(false)}
+              className="p-1 text-stone-400 hover:text-stone-100 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+            {sceneActors.map((actor) => {
+              const joined = inCombatIds.has(actor.id);
+              const rel = primaryHeroId && actor.id !== primaryHeroId ? actor.relationships?.[primaryHeroId] : undefined;
+              const trustText = rel
+                ? `${rel.attitude} (${rel.trust >= 0 ? `+${rel.trust}` : rel.trust})`
+                : null;
+              return (
+                <div
+                  key={actor.id}
+                  className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border ${
+                    joined
+                      ? 'border-[#d6b36a]/45 bg-[#181611]/90'
+                      : 'border-stone-700/60 bg-stone-900/65 opacity-85'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold truncate text-stone-100">
+                      {actor.name}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[10px] text-stone-400">
+                      <span>{actor.sheet?.isMonster ? 'Monstro' : actor.aiControlled ? 'NPC' : 'Jogador'}</span>
+                      {trustText && (
+                        <span
+                          className={
+                            (rel?.trust ?? 0) <= -12
+                              ? 'text-rose-300'
+                              : (rel?.trust ?? 0) >= 15
+                                ? 'text-emerald-300'
+                                : 'text-stone-400'
+                          }
+                        >
+                          · {trustText}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {joined ? (
+                    <button
+                      type="button"
+                      onClick={() => props.onRemoveCombatParticipant?.(actor.id)}
+                      disabled={combat.entries.length <= 1}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-500/45 bg-rose-950/60 text-[10px] font-semibold text-rose-200 hover:bg-rose-900/70 disabled:opacity-40 cursor-pointer shrink-0"
+                    >
+                      <UserMinus className="w-3 h-3" /> Sair
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => props.onAddCombatParticipant?.(actor.id, primaryHeroId)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-500/50 bg-emerald-950/65 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-900/75 cursor-pointer shrink-0"
+                    >
+                      <UserPlus className="w-3 h-3" /> Entrar
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* ========================================================================
           FASE 2: COMBATE ATIVO ESTILO CLAIR OBSCUR: EXPEDITION 33
          ======================================================================== */}
@@ -736,10 +864,27 @@ export default function CombatOverlay(props: CombatOverlayProps) {
         <>
           {/* 1. TIMELINE VERTICAL DE TURNOS À ESQUERDA (Turno por personagem, ampliado estilo Expedition 33) */}
           <div className="fixed top-[106px] left-4 z-40 flex flex-col items-start pointer-events-auto select-none">
-            <div className="mb-2 flex items-center gap-2 px-3 py-1 rounded-sm bg-black/70 border border-[#e7c678]/50 text-[11px] font-display font-bold uppercase tracking-[0.22em] text-[#f5dfa6] shadow-lg">
-              <span>Ordem de Turno</span>
-              <span className="text-stone-500">·</span>
-              <span className="text-amber-300">Rodada {combat.round || 1}</span>
+            <div className="mb-2 flex items-center gap-2">
+              <div className="flex items-center gap-2 px-3 py-1 rounded-sm bg-black/70 border border-[#e7c678]/50 text-[11px] font-display font-bold uppercase tracking-[0.22em] text-[#f5dfa6] shadow-lg">
+                <span>Ordem de Turno</span>
+                <span className="text-stone-500">·</span>
+                <span className="text-amber-300">Rodada {combat.round || 1}</span>
+              </div>
+              {role === 'gm' && (
+                <button
+                  type="button"
+                  onClick={() => setParticipantsOpen((v) => !v)}
+                  title="Adicionar ou remover quem participa desta batalha"
+                  className={`flex items-center gap-1 px-2 py-1 rounded-sm border text-[10px] font-semibold uppercase tracking-wider shadow cursor-pointer ${
+                    participantsOpen
+                      ? 'border-[#f3d487] bg-[#2a2114]/95 text-[#f5dfa6]'
+                      : 'border-[#d6b36a]/45 bg-black/70 text-stone-200 hover:border-[#f3d487]'
+                  }`}
+                >
+                  <Users className="w-3 h-3" />
+                  <span>{combat.entries.length}/{sceneActors.length}</span>
+                </button>
+              )}
             </div>
 
             <div className="relative flex flex-col gap-2.5 pl-1">

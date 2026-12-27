@@ -20,7 +20,7 @@ export interface RagSource {
 
 const CHUNK_TARGET = 160;
 const CACHE_MAX = 6000;
-const EMBED_TIMEOUT_MS = 2500;
+const EMBED_TIMEOUT_MS = 6000;
 
 const norm = (v: number[]) => {
   let s = 0;
@@ -92,8 +92,8 @@ export class NpcRag {
         model: cfg.model,
         input: texts.map((t) => prefix + t),
         keep_alive: '30m',
-        // CPU: a GPU de 2 GB fica só para o modelo de conversa.
-        options: { num_gpu: 0 },
+        // CPU com 8 threads: mantem a GPU livre para o modelo de conversa e responde rapido.
+        options: { num_gpu: 0, num_thread: Number(process.env.OLLAMA_NUM_THREAD) || 8 },
       }),
       signal: AbortSignal.timeout(EMBED_TIMEOUT_MS),
     });

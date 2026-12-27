@@ -1,6 +1,7 @@
 import { apiUrl } from '../utils/backendUrl';
 
 export type AiProviderId =
+  | 'ollama'
   | 'openai'
   | 'gemini'
   | 'anthropic'
@@ -100,6 +101,19 @@ export function registerAiAccount(
   password: string
 ): Promise<AuthResponse> {
   return requestJson('/api/auth/register', null, 'POST', { name, email, password });
+}
+
+export interface OllamaStatus {
+  enabled: boolean;
+  online: boolean;
+  activeModel: string;
+  models: string[];
+  embedModel: string;
+  hasEmbedModel: boolean;
+}
+
+export function getOllamaStatus(token: string): Promise<OllamaStatus> {
+  return requestJson('/api/ai/ollama/status', token, 'GET');
 }
 
 export function getAiProviderSettings(token: string): Promise<AiProviderSettings[]> {

@@ -30,7 +30,21 @@ import {
   SheetAttackLike,
 } from './combat-rules';
 import { NpcActionIntent, NpcDialogueService, ThinkOption } from './npc-ai/npc-dialogue.service';
-import { profileOf, socialProfileOf, SpeechSituation, voiceFor } from './npc-ai/npc-personality';
+import {
+  attitudeFromTrust,
+  clampNum,
+  clanOf,
+  clanRelation,
+  decideNpcCombatJoin,
+  evaluateConversationSentiment,
+  getNpcRelationship,
+  isShopVendorMini,
+  profileOf,
+  socialProfileOf,
+  SpeechSituation,
+  temperamentOf,
+  voiceFor,
+} from './npc-ai/npc-personality';
 import { canMiniOccupy } from './npc-ai/collision';
 import { BowShot, canShoot, spendArrow, surprisedBy, traceArrow } from './archery';
 import type { MiniatureData, RoomScene, RoomState } from './npc-ai/npc-ai.types';
@@ -46,8 +60,11 @@ const LLM_PRIORITY_SITUATIONS = new Set<SpeechSituation>([
   'attacked', 'spotted', 'flee', 'callHelp', 'missing', 'reunion', 'command', 'report',
   'obey', 'arrest', 'arrested', 'halt', 'jailed', 'inspect', 'cleared',
 ]);
-/** Intervalo minimo entre falas de papo geradas por mesa (economiza a chave do jogador). */
-const LLM_AMBIENT_GAP_MS = 8000;
+/** Intervalo minimo entre falas de papo geradas por mesa (economiza IA/GPU local). */
+const LLM_AMBIENT_GAP_MS = 14000;
+/** Raio máximo (casas) em volta do jogador para NPCs falarem autonomamente (evita falar longe). */
+const AMBIENT_PLAYER_HEAR_RADIUS = 7.5;
+const AMBIENT_SHOUT_PLAYER_RADIUS = 12;
 /** Falas sendo geradas ao mesmo tempo por mesa: papo / com as importantes. */
 const LLM_AMBIENT_MAX_CHAT = 1;
 const LLM_AMBIENT_MAX_TOTAL = 3;
@@ -86,6 +103,8 @@ interface ClientSession {
   /** Conversa com NPC em andamento (uma por vez) e quando pode falar de novo. */
   npcTalkBusy?: boolean;
   npcTalkNextAt?: number;
+  /** Cancela a resposta anterior (ex.: saudação de abertura) quando o jogador envia nova fala. */
+  npcTalkAbort?: AbortController;
   /** Fala enviada enquanto o NPC ainda respondia: respondida logo depois. */
   npcTalkPending?: { kind: 'npc:interact' | 'npc:talk'; payload: { npcId?: string; playerMiniId?: string; text?: string } };
 }
@@ -131,6 +150,8 @@ export class RoomsGateway
   /** Quando o último combate terminou (NPC não puxa briga logo em seguida). */
   private combatEndedAt = new Map<string, number>();
   private bowTimers = new WeakMap<RoomEntity, Map<string, { nextShot?: number; alertUntil?: number }>>();
+  /** Cooldown de respawn para pássaros e peixes abatidos com arco (roomId:sceneId:id -> timestamp). */
+  private wildlifeRespawns = new Map<string, number>();
 
   constructor(
     @Inject(ROOM_REPOSITORY_TOKEN)
@@ -378,39 +399,240 @@ export class RoomsGateway
     this.broadcastCombat(room);
   }
 
-  /** Começa o combate só com os personagens do mapa atual. */
+  /** Há pelo menos um Mestre (role === 'gm') conectado nesta mesa agora? */
+  private hasOnlineGm(roomId: string): boolean {
+    const clients = this.roomClients.get(roomId);
+    if (!clients) return false;
+    for (const c of clients) {
+      if (c.user.role === 'gm' && c.ws.readyState === WebSocket.OPEN) return true;
+    }
+    return false;
+  }
+
+  private isTrainingDummyMini(mini: any): boolean {
+    if (!mini) return false;
+    const sig = `${mini.name || ''} ${mini.assetId || ''} ${mini.remoteUrl || ''}`.toLowerCase();
+    return (
+      mini.assetId === 'q-home-dummy' ||
+      mini.assetId === 'cat:q-home-dummy' ||
+      sig.includes('training_dummy') ||
+      sig.includes('boneco de treino')
+    );
+  }
+
+  /**
+   * Atualiza o status de relação (confiança, respeito, medo) de um NPC com um
+   * personagem a partir do que viu ou conversou, sincronizando com todos.
+   */
+  private adjustRelationship(
+    room: RoomEntity,
+    npc: any,
+    target: any,
+    delta: { dTrust?: number; dRespect?: number; dFear?: number; reason?: string },
+    opts: { minGapMs?: number } = {}
+  ) {
+    if (!npc || !target || npc.id === target.id || npc.isPropOnly || target.isPropOnly) return;
+    if (this.isTrainingDummyMini(npc) || this.isTrainingDummyMini(target)) return;
+    if (isHumanPlayerMini(npc)) return;
+    const current = getNpcRelationship(npc, target);
+    const now = Date.now();
+    if (opts.minGapMs && current.updatedAt && now - current.updatedAt < opts.minGapMs) return;
+
+    const nextTrust = clampNum(current.trust + (delta.dTrust || 0), -100, 100);
+    const nextRespect = clampNum(current.respect + (delta.dRespect || 0), -50, 100);
+    const nextFear = clampNum(current.fear + (delta.dFear || 0), 0, 100);
+    const nextRel = {
+      trust: nextTrust,
+      respect: nextRespect,
+      fear: nextFear,
+      attitude: attitudeFromTrust(nextTrust),
+      lastReason: delta.reason || current.lastReason,
+      updatedAt: now,
+    };
+    npc.relationships = { ...(npc.relationships || {}), [target.id]: nextRel };
+    this.broadcast(room.roomId, {
+      type: 'mini:updated',
+      payload: { id: npc.id, patch: { relationships: npc.relationships }, mini: npc },
+    });
+    this.schedulePersistToPostgres(room.roomId, 3000);
+  }
+
+  /**
+   * Todo NPC que presenciar uma agressão no mesmo cenário ajusta seu status
+   * sobre quem atacou (piora se atacou um aliado/clã/inocente; melhora se
+   * enfrentou um monstro ou rival).
+   */
+  private recordWitnessedAttack(room: RoomEntity, sceneId: string, attacker: any, target: any) {
+    if (!attacker || !target || attacker.id === target.id) return;
+    if (this.isTrainingDummyMini(target)) return;
+    // A própria vítima perde confiança imediatamente no agressor.
+    this.adjustRelationship(room, target, attacker, {
+      dTrust: -65,
+      dRespect: -10,
+      dFear: 15,
+      reason: `Atacou ${target.name} diretamente`,
+    });
+
+    for (const witness of Object.values(room.miniatures || {}) as any[]) {
+      if (!witness?.id || witness.isPropOnly || witness.id === attacker.id || witness.id === target.id) continue;
+      if (isHumanPlayerMini(witness) || this.isTrainingDummyMini(witness)) continue;
+      if (typeof witness.hp === 'number' && witness.hp <= 0) continue;
+      if (this.combatSceneOf(room, witness) !== sceneId) continue;
+      const distToFight = Math.min(
+        Math.hypot(witness.x - attacker.x, witness.z - attacker.z),
+        Math.hypot(witness.x - target.x, witness.z - target.z)
+      );
+      if (distToFight > 11) continue;
+
+      const relToVictim = getNpcRelationship(witness, target);
+      const clanVictim = clanRelation(witness, target);
+      const witnessClan = clanOf(witness);
+      const isGuard = witnessClan.id === 'clan:crown' || temperamentOf(witness) === 'stoic';
+
+      if (clanVictim === 'same' || relToVictim.trust >= 25 || (isGuard && !target.sheet?.isMonster)) {
+        this.adjustRelationship(room, witness, attacker, {
+          dTrust: -28,
+          dRespect: -10,
+          dFear: 8,
+          reason: `Viu atacar ${target.name}`,
+        });
+      } else if (target.sheet?.isMonster || clanVictim === 'rival' || relToVictim.trust <= -35) {
+        this.adjustRelationship(room, witness, attacker, {
+          dTrust: 14,
+          dRespect: 10,
+          dFear: -4,
+          reason: `Viu enfrentar ${target.name}`,
+        });
+      } else {
+        this.adjustRelationship(room, witness, attacker, {
+          dTrust: -6,
+          dRespect: 0,
+          dFear: 5,
+          reason: 'Viu arrumar briga no local',
+        });
+      }
+    }
+  }
+
+  private buildCombatEntry(room: RoomEntity, mini: any) {
+    const sheet = mini.sheet;
+    const bonus = Number.isFinite(Number(sheet?.initiativeBonus)) ? Number(sheet.initiativeBonus) : 0;
+    const isMonster = Boolean(
+      sheet?.isMonster ||
+        ['goblin', 'skeleton', 'orc', 'beholder', 'mimic', 'dragon', 'golem'].includes(mini.builtinKind)
+    );
+    return {
+      id: mini.id,
+      miniId: mini.id,
+      name: mini.name || 'Combatente',
+      isMonster,
+      initiative: 0,
+      bonus,
+      roll: 0,
+      hasRolled: false,
+      color: mini.color || '#f59e0b',
+      hp: mini.hp,
+      maxHp: mini.maxHp,
+      ownerName: mini.ownerName || '',
+      side: this.combatSide(mini, { isMonster }),
+    };
+  }
+
+  /** Adiciona um personagem vivo ao combate em andamento (Mestre ou ataque direto). */
+  private addCombatParticipant(room: RoomEntity, miniId: string, enemyOfId?: string): boolean {
+    const c = room.combat;
+    if (!c?.active || !miniId) return false;
+    if (c.entries?.some((e: any) => (e.miniId || e.id) === miniId)) return false;
+    const mini = room.miniatures?.[miniId];
+    if (!mini || mini.isPropOnly || (typeof mini.hp === 'number' && mini.hp <= 0)) return false;
+    if (this.combatSceneOf(room, mini) !== c.sceneId) return false;
+
+    const entry = this.buildCombatEntry(room, mini);
+    c.entries.push(entry);
+    if (enemyOfId && enemyOfId !== miniId) {
+      this.noteCombatEnemy(room, enemyOfId, miniId);
+      this.noteCombatEnemy(room, miniId, enemyOfId);
+    }
+    if (!isHumanPlayerMini(mini) || c.phase === 'turns') {
+      this.rollCombatInitiative(room, entry);
+    }
+    this.afterInitiativeRoll(room);
+    console.log(`[Combate] ${mini.name} entrou na batalha em ${c.sceneId}`);
+    return true;
+  }
+
+  /** Remove um participante do combate em andamento (Mestre). */
+  private removeCombatParticipant(room: RoomEntity, miniId: string): boolean {
+    const c = room.combat;
+    if (!c?.active || !miniId || !Array.isArray(c.entries)) return false;
+    const idx = c.entries.findIndex((e: any) => (e.miniId || e.id) === miniId);
+    if (idx < 0) return false;
+    const wasActive = c.phase === 'turns' && c.turn?.miniId === miniId;
+    c.entries.splice(idx, 1);
+    if (c.entries.length === 0) {
+      this.finishCombat(room, 'Combate encerrado (sem participantes).');
+      return true;
+    }
+    if (c.phase === 'turns') {
+      if (idx < c.turnIndex) c.turnIndex = Math.max(0, c.turnIndex - 1);
+      if (c.turnIndex >= c.entries.length) c.turnIndex = 0;
+      if (wasActive) {
+        this.beginCombatTurn(room, 1);
+      }
+    }
+    this.broadcastCombat(room);
+    return true;
+  }
+
+  /** Começa o combate apenas com os participantes escolhidos (nunca arrastando curiosos à toa). */
   private startCombat(
     room: RoomEntity,
     sceneId: string,
     session: ClientSession | null,
-    opts: { reason?: string; attackerId?: string; targetId?: string } = {}
+    opts: {
+      reason?: string;
+      attackerId?: string;
+      targetId?: string;
+      participantIds?: string[];
+      extraEnemyPairs?: Array<[string, string]>;
+    } = {}
   ): boolean {
+    const sceneMinis = (Object.values(room.miniatures || {}) as any[]).filter(
+      (mini) =>
+        mini?.id &&
+        !mini.isPropOnly &&
+        this.combatSceneOf(room, mini) === sceneId &&
+        !(typeof mini.hp === 'number' && mini.hp <= 0)
+    );
+
+    let selectedIds: Set<string>;
+    if (opts.participantIds && opts.participantIds.length > 0) {
+      selectedIds = new Set(opts.participantIds);
+    } else {
+      // Início manual sem lista explícita: inclui jogadores + monstros (nunca
+      // bonecos de treino nem moradores pacíficos aleatórios). Se não houver
+      // monstros, inclui jogadores + até 2 NPCs mais próximos para o Mestre ajustar.
+      const nonDummies = sceneMinis.filter((m) => !this.isTrainingDummyMini(m));
+      const players = nonDummies.filter((m) => isHumanPlayerMini(m));
+      const monsters = nonDummies.filter((m) => Boolean(m.sheet?.isMonster));
+      if (players.length > 0 && monsters.length > 0) {
+        selectedIds = new Set([...players, ...monsters].map((m) => m.id));
+      } else if (players.length > 0) {
+        const anchor = players[0];
+        const nearestNpcs = nonDummies
+          .filter((m) => !isHumanPlayerMini(m))
+          .sort((a, b) => Math.hypot(a.x - anchor.x, a.z - anchor.z) - Math.hypot(b.x - anchor.x, b.z - anchor.z))
+          .slice(0, 2);
+        selectedIds = new Set([...players, ...nearestNpcs].map((m) => m.id));
+      } else {
+        selectedIds = new Set(nonDummies.slice(0, 4).map((m) => m.id));
+      }
+    }
+
     const entries: any[] = [];
-    for (const mini of Object.values(room.miniatures || {}) as any[]) {
-      if (!mini?.id || mini.isPropOnly) continue;
-      if (this.combatSceneOf(room, mini) !== sceneId) continue;
-      if (typeof mini.hp === 'number' && mini.hp <= 0) continue;
-      const sheet = mini.sheet;
-      const bonus = Number.isFinite(Number(sheet?.initiativeBonus)) ? Number(sheet.initiativeBonus) : 0;
-      const isMonster = Boolean(
-        sheet?.isMonster ||
-          ['goblin', 'skeleton', 'orc', 'beholder', 'mimic', 'dragon', 'golem'].includes(mini.builtinKind)
-      );
-      entries.push({
-        id: mini.id,
-        miniId: mini.id,
-        name: mini.name || 'Combatente',
-        isMonster,
-        initiative: 0,
-        bonus,
-        roll: 0,
-        hasRolled: false,
-        color: mini.color || '#f59e0b',
-        hp: mini.hp,
-        maxHp: mini.maxHp,
-        ownerName: mini.ownerName || '',
-        side: this.combatSide(mini, { isMonster }),
-      });
+    for (const mini of sceneMinis) {
+      if (!selectedIds.has(mini.id)) continue;
+      entries.push(this.buildCombatEntry(room, mini));
     }
     if (entries.length < 2) {
       if (session) this.sendError(session, 'Precisa de pelo menos dois personagens neste cenário para um combate.');
@@ -429,7 +651,14 @@ export class RoomsGateway
       reason: opts.reason || '',
       lastUpdated: Date.now(),
     };
-    if (opts.attackerId && opts.targetId) this.noteCombatEnemy(room, opts.attackerId, opts.targetId);
+    if (opts.attackerId && opts.targetId) {
+      this.noteCombatEnemy(room, opts.attackerId, opts.targetId);
+      this.noteCombatEnemy(room, opts.targetId, opts.attackerId);
+    }
+    for (const [a, b] of opts.extraEnemyPairs || []) {
+      this.noteCombatEnemy(room, a, b);
+      this.noteCombatEnemy(room, b, a);
+    }
 
     // NPCs e monstros rolam na hora. Personagem de jogador SEMPRE espera o
     // próprio jogador rolar (o mestre pode rolar por ele em "Rolar o que falta").
@@ -438,15 +667,17 @@ export class RoomsGateway
       if (!mini || !isHumanPlayerMini(mini)) this.rollCombatInitiative(room, entry);
     }
     console.log(
-      `[Combate] começou em ${sceneId} com ${entries.length} personagens${opts.reason ? ` (${opts.reason})` : ''}`
+      `[Combate] começou em ${sceneId} com ${entries.length} participante(s): ${entries.map((e) => e.name).join(', ')}${opts.reason ? ` (${opts.reason})` : ''}`
     );
     this.afterInitiativeRoll(room);
     return true;
   }
 
   /**
-   * Briga fora do combate (NPC com raiva, ataque de jogador ou de NPC): vira
-   * combate por turnos no mapa onde aconteceu.
+   * Briga fora do combate (NPC com raiva, ataque de jogador ou de NPC):
+   * - Atualiza a confiança/status de quem presenciou a agressão;
+   * - Se houver Mestre online: inicia apenas entre os envolvidos diretos (o Mestre decide quem mais entra);
+   * - Sem Mestre online: cada NPC próximo decide sozinho pelo status de confiança/clã/medo se entra ou ignora.
    */
   private startCombatFromFight(
     room: RoomEntity,
@@ -460,19 +691,94 @@ export class RoomsGateway
     if (!attacker || !target || attacker.isPropOnly || target.isPropOnly) return false;
     const sceneId = this.combatSceneOf(room, attacker);
     if (this.combatSceneOf(room, target) !== sceneId) return false;
+
+    this.recordWitnessedAttack(room, sceneId, attacker, target);
+
     if (room.combat?.active) {
-      // Já tem combate neste mapa: só registra quem quer brigar com quem.
+      // Já tem combate neste mapa: registra inimizade e adiciona alvo direto se estava de fora.
       if (room.combat.sceneId === sceneId) {
         this.noteCombatEnemy(room, attackerId, targetId);
         this.noteCombatEnemy(room, targetId, attackerId);
+        this.addCombatParticipant(room, attackerId, targetId);
+        this.addCombatParticipant(room, targetId, attackerId);
       }
       return false;
     }
     if (byAi && Date.now() - (this.combatEndedAt.get(room.roomId) || 0) < 90000) return false;
+
+    const participantIds = [attacker.id, target.id];
+    const extraEnemyPairs: Array<[string, string]> = [];
+    const gmOnline = this.hasOnlineGm(room.roomId);
+
+    if (!gmOnline) {
+      // Sem Mestre online: cada NPC avalia seu status/confiança/clã para decidir se participa ou ignora.
+      let joinLines = 0;
+      let ignoreLines = 0;
+      const bystanders = (Object.values(room.miniatures || {}) as any[])
+        .filter(
+          (m) =>
+            m?.id &&
+            m.id !== attacker.id &&
+            m.id !== target.id &&
+            !m.isPropOnly &&
+            !isHumanPlayerMini(m) &&
+            !this.isTrainingDummyMini(m) &&
+            !(typeof m.hp === 'number' && m.hp <= 0) &&
+            this.combatSceneOf(room, m) === sceneId
+        )
+        .sort(
+          (a, b) =>
+            Math.hypot(a.x - target.x, a.z - target.z) - Math.hypot(b.x - target.x, b.z - target.z)
+        );
+
+      for (const npc of bystanders) {
+        const d = Math.min(
+          Math.hypot(npc.x - attacker.x, npc.z - attacker.z),
+          Math.hypot(npc.x - target.x, npc.z - target.z)
+        );
+        const decision = decideNpcCombatJoin(npc, attacker, target, d);
+        if (decision.join && decision.allyOf) {
+          participantIds.push(npc.id);
+          const enemy = decision.allyOf === 'attacker' ? target : attacker;
+          extraEnemyPairs.push([npc.id, enemy.id]);
+          console.log(`[Combate] ${npc.name} decidiu entrar (${decision.reason})`);
+          if (joinLines < 2) {
+            joinLines += 1;
+            this.deliverAmbientSpeech(room.roomId, room, {
+              miniId: npc.id,
+              text: '',
+              sceneId,
+              shout: true,
+              voice: voiceFor(npc, 'joinFight'),
+              situation: 'joinFight',
+              otherId: enemy.id,
+            });
+          }
+        } else if (d <= 9 && ignoreLines < 2 && !npc.sheet?.isMonster) {
+          ignoreLines += 1;
+          this.deliverAmbientSpeech(room.roomId, room, {
+            miniId: npc.id,
+            text: '',
+            sceneId,
+            shout: false,
+            voice: voiceFor(npc, 'bystanderIgnore'),
+            situation: 'bystanderIgnore',
+            otherId: attacker.id,
+          });
+        }
+      }
+    } else {
+      console.log(
+        `[Combate] 1v1 iniciado (${attacker.name} x ${target.name}) — Mestre online decide se mais alguém entra.`
+      );
+    }
+
     return this.startCombat(room, sceneId, null, {
       reason: `${attacker.name} partiu para cima de ${target.name}!`,
       attackerId,
       targetId,
+      participantIds,
+      extraEnemyPairs,
     });
   }
 
@@ -538,13 +844,133 @@ export class RoomsGateway
       this.broadcastCombat(room);
     }
     const target = path.targetId && room.miniatures[path.targetId];
+    let wildlifeHit = path.wildlifeHit;
+    if (wildlifeHit) {
+      const wKey = `${room.roomId}:${sceneId}:${wildlifeHit.id}`;
+      const respawnUntil = this.wildlifeRespawns.get(wKey) || 0;
+      if (respawnUntil > now) {
+        wildlifeHit = undefined;
+      } else {
+        this.wildlifeRespawns.set(
+          wKey,
+          now + (wildlifeHit.kind === 'bird' ? 28000 : 22000)
+        );
+      }
+    }
     const surprise = Boolean(target && !combat && !(timers.get(target.id)?.alertUntil > now) &&
       surprisedBy(actor, target));
     const effect = {
-      ...path, id: `arrow-${actor.id}-${now}`, sceneId, timestamp: now,
-      attackerId: actor.id, attackerName: actor.name, targetName: target?.name,
+      ...path,
+      wildlifeHit,
+      id: `arrow-${actor.id}-${now}`, sceneId, timestamp: now,
+      attackerId: actor.id, attackerName: actor.name, targetName: target?.name || wildlifeHit?.name,
     };
     this.broadcast(room.roomId, { type: 'attack:triggered', payload: { sceneId, effect } });
+
+    // Caça de pássaro no céu ou peixe na água com o arco!
+    if (wildlifeHit) {
+      const hitMeta = wildlifeHit;
+      setTimeout(() => {
+        const source = room.miniatures?.[actor.id];
+        if (!source || source.dead || source.hp <= 0 || this.combatSceneOf(room, source) !== sceneId) return;
+        const addStack = (
+          items: any[],
+          entry: { name: string; kind: string; foodValue?: number; waterValue?: number; description?: string },
+          qty = 1
+        ) => {
+          const next = Array.isArray(items) ? items.map((it) => ({ ...it })) : [];
+          const idx = next.findIndex((it) => it && it.kind === entry.kind && it.name === entry.name);
+          if (idx >= 0) {
+            next[idx].quantity = (Number(next[idx].quantity) || 1) + qty;
+          } else {
+            next.push({
+              id: `hunt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              ...entry,
+              quantity: qty,
+            });
+          }
+          return next;
+        };
+
+        let nextInventory = Array.isArray(source.inventory) ? source.inventory : [];
+        const prevProgress = (source.adventureProgress || {}) as Record<string, any>;
+        let nextProgress: Record<string, any> = { ...prevProgress };
+        let safeTargetName = hitMeta.name;
+        let lootSummary = '';
+
+        if (hitMeta.kind === 'bird') {
+          const allowedBirds = ['Pombo da Floresta', 'Faisão Dourado', 'Falcão do Vale', 'Gaivota da Baía', 'Pássaro Silvestre'];
+          safeTargetName = allowedBirds.includes(hitMeta.name) ? hitMeta.name : 'Pássaro Silvestre';
+          nextInventory = addStack(
+            nextInventory,
+            {
+              name: 'Carne de Ave',
+              kind: 'misc',
+              foodValue: 18,
+              description: 'Carne fresca de ave caçada com arco. Asse na fogueira para preparar Ave Assada.',
+            },
+            1
+          );
+          nextInventory = addStack(
+            nextInventory,
+            {
+              name: 'Pena de Ave',
+              kind: 'misc',
+              description: 'Pena leve obtida caçando pássaros. Serve para fabricar flechas ou vender no mercado.',
+            },
+            2
+          );
+          nextProgress = {
+            ...prevProgress,
+            huntingXp: (Number(prevProgress.huntingXp) || 0) + 20,
+          };
+          lootSummary = '+1 Carne de Ave, +2 Penas de Ave · +20 XP Caça';
+        } else {
+          const allowedFish = ['Peixe da Baía', 'Truta Dourada', 'Salmão Ancestral'];
+          safeTargetName = allowedFish.includes(hitMeta.name) ? hitMeta.name : 'Peixe da Baía';
+          nextInventory = addStack(
+            nextInventory,
+            {
+              name: safeTargetName,
+              kind: 'misc',
+              foodValue: 25,
+              waterValue: 4,
+              description: 'Peixe fresco fisgado com flecha. Pode ser comido, assado na fogueira ou vendido.',
+            },
+            1
+          );
+          nextProgress = {
+            ...prevProgress,
+            huntingXp: (Number(prevProgress.huntingXp) || 0) + 15,
+            fishingXp: (Number(prevProgress.fishingXp) || 0) + 15,
+          };
+          lootSummary = `+1 ${safeTargetName} · +15 XP Caça / +15 XP Pesca`;
+        }
+
+        this.broadcastMiniPatch(room, source, {
+          inventory: nextInventory,
+          adventureProgress: nextProgress,
+        });
+        this.schedulePersistToPostgres(room.roomId);
+        if (session.ws.readyState === WebSocket.OPEN) {
+          session.ws.send(
+            JSON.stringify({
+              type: 'bow:impact',
+              payload: {
+                sceneId,
+                targetName: safeTargetName,
+                damage: 0,
+                surprise: false,
+                wildlifeKind: hitMeta.kind,
+                lootSummary,
+              },
+            })
+          );
+        }
+      }, path.arrow.flightMs);
+      return;
+    }
+
     if (!target) return;
     timers.set(target.id, { ...timers.get(target.id), alertUntil: now + 12000 });
     const damage = Math.round(4 + 10 * path.arrow.charge) * (surprise ? 2 : 1);
@@ -987,32 +1413,13 @@ export class RoomsGateway
       .filter(
         ({ m }: any) => m && !m.dead && (typeof m.hp !== 'number' || m.hp > 0 || this.isDying(m))
       );
-    // Quem já morreu (e foi removido) mantém o lado que tinha.
-    const sideOf = new Map<string, string>(Object.entries(c.fallenSides || {}) as [string, string][]);
-    for (const e of c.entries) {
-      const m = room.miniatures?.[e.miniId || e.id];
-      sideOf.set(e.miniId || e.id, this.combatSide(m, e));
-    }
-    // Lados que já trocaram golpes (contando quem morreu).
-    const feuding = new Set<string>();
-    for (const [victimId, attackers] of Object.entries(c.enemiesOf || {}) as [string, string[]][]) {
-      const vs = sideOf.get(victimId) || this.combatSide(room.miniatures?.[victimId]);
-      for (const a of attackers) {
-        const as = sideOf.get(a) || this.combatSide(room.miniatures?.[a]);
-        if (as !== vs) feuding.add([as, vs].sort().join('|'));
-      }
-    }
-    const sidesUp = new Set<string>(standing.map(({ m, e }: any) => this.combatSide(m, e)));
-    const up = [...sidesUp];
-    for (let i = 0; i < up.length; i += 1) {
-      for (let j = i + 1; j < up.length; j += 1) {
-        const pair = [up[i], up[j]].sort().join('|');
-        const naturalEnemies = up[i] === 'monster' || up[j] === 'monster';
-        if (naturalEnemies || feuding.has(pair)) return null;
-      }
-    }
-    // Dentro do mesmo lado, alguém ainda brigando com alguém de pé?
+    // Continua se houver monstros e não-monstros de pé, OU se dois combatentes
+    // que ainda estão de pé forem inimigos diretos um do outro.
     const standingIds = new Set(standing.map(({ m }: any) => m.id));
+    const hasStandingMonster = standing.some(({ m, e }: any) => this.combatSide(m, e) === 'monster');
+    const hasStandingNonMonster = standing.some(({ m, e }: any) => this.combatSide(m, e) !== 'monster');
+    if (hasStandingMonster && hasStandingNonMonster) return null;
+
     for (const [victimId, attackers] of Object.entries(c.enemiesOf || {}) as [string, string[]][]) {
       if (standingIds.has(victimId) && attackers.some((a) => a !== victimId && standingIds.has(a))) {
         if (standing.length > 1) return null;
@@ -1356,8 +1763,9 @@ export class RoomsGateway
       };
 
       const controller = this.getNpcAi(roomId);
-      // Sem IA do provedor na mesa, os NPCs não andam à toa: só observam.
-      controller.setThinking(Boolean(this.pickSponsor(roomId)));
+      // No modo hybrid/nlp os NPCs já têm vida social autônoma localmente (0ms),
+      // mesmo quando o Mestre cria a mesa do zero sem chave de LLM configurada.
+      controller.setThinking(Boolean(this.pickSponsor(roomId)) || this.npcDialogue.canThinkLocally());
       // Combate por turnos: a IA só age na vez dela.
       controller.setCombat(this.npcCombatInfo(room));
       let moves: ReturnType<NpcAiController['tick']>;
@@ -1440,11 +1848,45 @@ export class RoomsGateway
         this.deliverAmbientSpeech(roomId, room, line);
       }
 
+      // Laços de confiança gerados ao pescar, minerar ou descansar juntos.
+      for (const bond of controller.drainCoopBonds()) {
+        const actorMini = miniatures[bond.npcId];
+        const partnerMini = miniatures[bond.partnerId];
+        if (!actorMini || !partnerMini) continue;
+        const reason =
+          bond.activity === 'fish'
+            ? 'Pescou junto na margem'
+            : bond.activity === 'mine'
+              ? 'Minerou junto na pedreira'
+              : 'Descansou junto em segurança';
+        this.adjustRelationship(
+          room,
+          actorMini,
+          partnerMini,
+          { dTrust: 5, dRespect: 2, dFear: -3, reason },
+          { minGapMs: 45000 }
+        );
+        if (!isHumanPlayerMini(partnerMini)) {
+          this.adjustRelationship(
+            room,
+            partnerMini,
+            actorMini,
+            { dTrust: 5, dRespect: 2, dFear: -3, reason },
+            { minGapMs: 45000 }
+          );
+        }
+      }
+
       if (moves.length === 0) continue;
 
       for (const mv of moves) {
         const mini = miniatures[mv.id];
         if (!mini) continue;
+        const movedOrTurned =
+          mini.x !== mv.x ||
+          mini.z !== mv.z ||
+          mini.rotationY !== mv.rotationY ||
+          mini.sceneId !== mv.sceneId;
         mini.x = mv.x;
         mini.z = mv.z;
         mini.rotationY = mv.rotationY;
@@ -1454,11 +1896,37 @@ export class RoomsGateway
           mini.restingOnId = mv.restingOnId ?? null;
           mini.restingSlot = mv.restingSlot ?? null;
         }
-        this.broadcast(roomId, {
-          type: 'mini:moved',
-          payload: { id: mv.id, x: mv.x, z: mv.z, rotationY: mv.rotationY, sceneId: mv.sceneId },
-        });
-        if (mv.pose) {
+        if (mv.heldDrink !== undefined) {
+          mini.heldDrink = mv.heldDrink;
+        }
+        if (mv.actionAnim !== undefined) {
+          mini.actionAnim = mv.actionAnim;
+        }
+        if (mv.activityPose !== undefined) {
+          mini.activityPose = mv.activityPose;
+        }
+        if (mv.activityTarget !== undefined) {
+          mini.activityTarget = mv.activityTarget;
+        }
+        if (mv.activityPhase !== undefined) {
+          mini.activityPhase = mv.activityPhase;
+        }
+        if (mv.activityPhaseStartedAt !== undefined) {
+          mini.activityPhaseStartedAt = mv.activityPhaseStartedAt;
+        }
+        if (movedOrTurned) {
+          this.broadcast(roomId, {
+            type: 'mini:moved',
+            payload: { id: mv.id, x: mv.x, z: mv.z, rotationY: mv.rotationY, sceneId: mv.sceneId },
+          });
+        }
+        if (
+          mv.pose ||
+          mv.heldDrink !== undefined ||
+          mv.actionAnim !== undefined ||
+          mv.activityPose !== undefined ||
+          mv.activityPhase !== undefined
+        ) {
           this.broadcast(roomId, {
             type: 'mini:updated',
             payload: { id: mv.id, mini },
@@ -1910,6 +2378,7 @@ export class RoomsGateway
         case 'mini:update': {
           const { id, patch } = msg.payload || {};
           if (id && room.miniatures[id]) {
+            const prevHp = Number(room.miniatures[id].hp ?? 0);
             const healed = { ...(patch || {}) };
             // Curado acima de 0 PV: zera as salvaguardas e levanta.
             if (typeof healed.hp === 'number' && healed.hp > 0 && room.miniatures[id].deathSaves) {
@@ -1922,6 +2391,28 @@ export class RoomsGateway
               type: 'mini:updated',
               payload: { id, patch: healed, mini: room.miniatures[id] },
             });
+            // Curar um NPC melhora a confiança dele no personagem do jogador próximo.
+            if (typeof healed.hp === 'number' && healed.hp > prevHp && !isHumanPlayerMini(room.miniatures[id])) {
+              const targetNpc = room.miniatures[id];
+              const npcScene = this.combatSceneOf(room, targetNpc);
+              const helper = (Object.values(room.miniatures || {}) as any[])
+                .filter(
+                  (m) =>
+                    m?.id !== id &&
+                    isHumanPlayerMini(m) &&
+                    this.combatSceneOf(room, m) === npcScene &&
+                    Math.hypot(m.x - targetNpc.x, m.z - targetNpc.z) <= 5
+                )
+                .sort((a, b) => Math.hypot(a.x - targetNpc.x, a.z - targetNpc.z) - Math.hypot(b.x - targetNpc.x, b.z - targetNpc.z))[0];
+              if (helper) {
+                this.adjustRelationship(room, targetNpc, helper, {
+                  dTrust: 14,
+                  dRespect: 6,
+                  dFear: -8,
+                  reason: 'Ajudou a curar ferimentos',
+                });
+              }
+            }
             this.schedulePersistToPostgres(room.roomId);
           }
           break;
@@ -2289,9 +2780,16 @@ export class RoomsGateway
               this.broadcastCombat(room);
             }
             this.noteCombatEnemy(room, atkId, msg.payload.effect.targetId);
-            // Ataque fora do combate: começa o combate por turnos no mapa.
+            // Ataque fora do combate inicia selective combat; em combate, inclui alvo direto.
             if (!room.combat?.active) {
               this.startCombatFromFight(room, atkId, msg.payload.effect.targetId, false);
+            } else if (msg.payload.effect.targetId) {
+              const atkMini = room.miniatures?.[atkId];
+              const tgtMini = room.miniatures?.[msg.payload.effect.targetId];
+              if (atkMini && tgtMini) {
+                this.recordWitnessedAttack(room, room.combat.sceneId, atkMini, tgtMini);
+                this.addCombatParticipant(room, tgtMini.id, atkMini.id);
+              }
             }
             const targetSceneId =
               msg.payload.sceneId ||
@@ -2590,6 +3088,9 @@ export class RoomsGateway
           let combatScene =
             msg.payload?.sceneId || session.user.currentSceneId || room.activeSceneId || 'scene-default';
           let reason = 'O mestre iniciou o combate';
+          let participantIds: string[] | undefined = Array.isArray(msg.payload?.participantIds)
+            ? msg.payload.participantIds.map(String)
+            : undefined;
           if (session.user.role !== 'gm') {
             // Jogador puxa o combate no mapa onde está o personagem dele.
             const mine = (Object.values(room.miniatures || {}) as any[]).find((m) => this.ownsCombatant(session, m));
@@ -2599,8 +3100,53 @@ export class RoomsGateway
             }
             combatScene = this.combatSceneOf(room, mine);
             reason = `${mine.name} iniciou o combate`;
+            if (!participantIds) {
+              const opponent = (Object.values(room.miniatures || {}) as any[])
+                .filter(
+                  (m) =>
+                    m?.id &&
+                    m.id !== mine.id &&
+                    !m.isPropOnly &&
+                    !this.isTrainingDummyMini(m) &&
+                    this.combatSceneOf(room, m) === combatScene &&
+                    !(typeof m.hp === 'number' && m.hp <= 0)
+                )
+                .sort((a, b) => {
+                  const hostA = getNpcRelationship(a, mine).trust < -15 || a.sheet?.isMonster ? -20 : 0;
+                  const hostB = getNpcRelationship(b, mine).trust < -15 || b.sheet?.isMonster ? -20 : 0;
+                  return (
+                    hostA + Math.hypot(a.x - mine.x, a.z - mine.z) -
+                    (hostB + Math.hypot(b.x - mine.x, b.z - mine.z))
+                  );
+                })[0];
+              if (opponent) {
+                this.startCombatFromFight(room, mine.id, opponent.id, false);
+                break;
+              }
+            }
           }
-          this.startCombat(room, combatScene, session, { reason });
+          this.startCombat(room, combatScene, session, { reason, participantIds });
+          break;
+        }
+
+        case 'combat:add_participant': {
+          if (session.user.role !== 'gm') {
+            this.sendError(session, 'Apenas o Mestre pode adicionar participantes no combate.');
+            break;
+          }
+          const miniId = String(msg.payload?.miniId || '');
+          const enemyOfId = msg.payload?.enemyOfId ? String(msg.payload.enemyOfId) : undefined;
+          if (miniId) this.addCombatParticipant(room, miniId, enemyOfId);
+          break;
+        }
+
+        case 'combat:remove_participant': {
+          if (session.user.role !== 'gm') {
+            this.sendError(session, 'Apenas o Mestre pode remover participantes do combate.');
+            break;
+          }
+          const miniId = String(msg.payload?.miniId || '');
+          if (miniId) this.removeCombatParticipant(room, miniId);
           break;
         }
 
@@ -2866,6 +3412,60 @@ export class RoomsGateway
     return Boolean(mini && !mini.isPropOnly && !mini.aiControlled && !mini.sheet?.isMonster && mini.ownerName !== '__GM__');
   }
 
+  /**
+   * Verifica se existe pelo menos um personagem de jogador na MESMA cena e perto
+   * o bastante deste NPC — NPCs distantes ou em outra cena não geram falas ambiente.
+   */
+  private hasHumanPlayerNear(
+    roomId: string,
+    room: RoomEntity,
+    npc: MiniatureData,
+    maxRadius: number
+  ): boolean {
+    const npcSceneId = this.sceneOfMini(room, npc).id;
+    const clients = [...(this.roomClients.get(roomId) || [])];
+    const allMinis = Object.values(room.miniatures || {}) as MiniatureData[];
+
+    // Personagens ligados a clientes conectados na mesma cena (ou qualquer jogador vivo na cena).
+    const connectedIds = new Set(
+      clients.map((c) => c.user.characterId).filter((v): v is string => Boolean(v))
+    );
+    const connectedNames = new Set(
+      clients.map((c) => String(c.user.name || '').toLowerCase()).filter(Boolean)
+    );
+    const activeSceneIds = new Set(
+      clients.map((c) => c.user.currentSceneId).filter((v): v is string => Boolean(v))
+    );
+    if (clients.length > 0 && activeSceneIds.size > 0 && !activeSceneIds.has(npcSceneId)) {
+      return false;
+    }
+
+    let playerMinis = allMinis.filter((m) => {
+      if (m.id === npc.id || m.isPropOnly || m.dead) return false;
+      if (this.sceneOfMini(room, m).id !== npcSceneId) return false;
+      if (connectedIds.has(m.id)) return true;
+      if (this.isPlayerMini(m)) {
+        if (connectedNames.size === 0) return true;
+        const owner = String(m.ownerName || '').toLowerCase();
+        return !owner || connectedNames.has(owner);
+      }
+      return false;
+    });
+    if (playerMinis.length === 0 && clients.some((c) => c.user.role === 'gm')) {
+      playerMinis = allMinis.filter(
+        (m) =>
+          m.id !== npc.id &&
+          !m.isPropOnly &&
+          !m.dead &&
+          !m.aiControlled &&
+          !m.sheet?.isMonster &&
+          this.sceneOfMini(room, m).id === npcSceneId
+      );
+    }
+
+    return playerMinis.some((p) => Math.hypot(p.x - npc.x, p.z - npc.z) <= maxRadius);
+  }
+
   /** Uma decisão por vez: o próximo NPC da fila pensa no que fazer. */
   private pumpThinking(roomId: string, room: RoomEntity, controller: NpcAiController) {
     if (this.thinkBusy.has(roomId) || Date.now() < (this.thinkNextAt.get(roomId) || 0)) return;
@@ -2874,7 +3474,8 @@ export class RoomsGateway
     const npcId = queue.shift()!;
     const npc = room.miniatures?.[npcId] as MiniatureData | undefined;
     const sponsor = this.pickSponsor(roomId);
-    if (!npc || !npc.aiControlled || !sponsor) {
+    const localThink = this.npcDialogue.canThinkLocally();
+    if (!npc || !npc.aiControlled || (!sponsor && !localThink)) {
       if (npc) controller.applyDecision(npcId, { action: 'stay', seconds: 20 });
       return;
     }
@@ -2893,15 +3494,23 @@ export class RoomsGateway
       .sort((a, b) => Math.hypot(a.x - npc.x, a.z - npc.z) - Math.hypot(b.x - npc.x, b.z - npc.z));
     const distLabel = (m: MiniatureData) => `${Math.hypot(m.x - npc.x, m.z - npc.z).toFixed(0)} casas`;
     const people: ThinkOption[] = near
-      .filter((m) => !m.isPropOnly && Number(m.hp ?? 1) > 0)
+      .filter((m) => {
+        if (m.isPropOnly || Number(m.hp ?? 1) <= 0) return false;
+        const dummySig = `${m.name || ''} ${m.assetId || ''} ${m.remoteUrl || ''}`.toLowerCase();
+        if (dummySig.includes('training_dummy') || dummySig.includes('q-home-dummy') || dummySig.includes('boneco de treino')) {
+          return false;
+        }
+        return true;
+      })
       .slice(0, 8)
       .map((m, i) => {
         const kind = this.isPlayerMini(m) ? 'aventureiro' : m.sheet?.isMonster ? 'monstro' : 'morador';
         const role = String((m.sheet as Record<string, unknown> | undefined)?.classOrRole || '').slice(0, 30);
+        const clanLabel = !m.sheet?.isMonster ? clanOf(m).label : '';
         return {
           code: `P${i + 1}`,
           id: m.id,
-          label: `${m.name} (${kind}${role ? `, ${role}` : ''}, ${distLabel(m)}) — ${controller.activityOf(m.id, minis)}`,
+          label: `${m.name} (${[kind, role, clanLabel, distLabel(m)].filter(Boolean).join(', ')}) — ${controller.activityOf(m.id, minis)}`,
         };
       });
     const seenNames = new Set<string>();
@@ -2922,8 +3531,14 @@ export class RoomsGateway
           label: `${m.name} (${distLabel(m)})${description ? ` — ${description}` : ''}`,
         };
       });
-    // Só oferece descansar se há cama livre e o NPC não acabou de levantar.
-    const hasBed = controller.canOfferRest(npc.id, near);
+    // Usa todos os personagens/objetos e tiles da mesma cena para detectar camas,
+    // água de pesca, veios de minério e aliados confiáveis fazendo atividades.
+    const sceneMinis = Object.values(minis).filter(
+      (m) => m.id !== npc.id && this.sceneOfMini(room, m).id === sceneInfo.id
+    );
+    const sceneTiles = (sceneInfo.scene?.tiles || room.tiles || {}) as RoomState['tiles'];
+    const hasBed = controller.canOfferRest(npc.id, sceneMinis, npc);
+    const socialCtx = controller.socialContextFor(npc, sceneInfo.id, sceneMinis, minis, sceneTiles);
     const annotations = (sceneInfo.scene?.annotations || room.annotations || {}) as Record<string, { kind?: string }>;
     const canLeave = Boolean(npc.aiUsePortals) && Object.values(annotations).some((a) => a?.kind === 'portal');
     const battles = this.recentBattles(roomId, sceneInfo.id, npc.id, '').map(
@@ -2933,13 +3548,14 @@ export class RoomsGateway
     this.npcDialogue
       .think({
         roomId,
-        userId: sponsor,
+        userId: sponsor || '',
         speaker: npc,
         scene: sceneInfo.scene,
         people,
         objects,
         canLeave,
         hasBed,
+        ...socialCtx,
         lastAction: controller.activityOf(npc.id, minis),
         battleHistory: battles,
       })
@@ -2959,7 +3575,7 @@ export class RoomsGateway
           targetId: result.targetId,
           seconds: result.seconds,
         });
-        if (result.say) {
+        if (result.say && this.hasHumanPlayerNear(roomId, room, current, AMBIENT_PLAYER_HEAR_RADIUS)) {
           const target = result.targetId ? (room.miniatures?.[result.targetId] as MiniatureData | undefined) : undefined;
           const line = limitNpcSpeech(result.say);
           this.broadcastSpeech(roomId, { miniId: npcId, text: line, sceneId: this.sceneOfMini(room, current).id });
@@ -3033,6 +3649,8 @@ export class RoomsGateway
           Math.hypot(a.x - speaker.x, a.z - speaker.z) - Math.hypot(b.x - speaker.x, b.z - speaker.z)
       )[0];
     if (!listener) return;
+    // Só reage em voz alta se houver um jogador por perto na mesma cena.
+    if (!this.hasHumanPlayerNear(roomId, room, listener, AMBIENT_PLAYER_HEAR_RADIUS)) return;
     // Papo entre NPCs puxa menos gente que um aventureiro falando.
     if (!this.isPlayerMini(speaker) && Math.random() > 0.4) return;
     if (!controller.glanceAt(listener.id, speaker.id, 8000)) return;
@@ -3052,7 +3670,7 @@ export class RoomsGateway
         situation: 'overheard',
         overheard: heard,
         mapKnowledge: this.mapKnowledge(room, listener, sceneInfo.id),
-        timeoutMs: 9000,
+        timeoutMs: 28000,
       })
       .then((reply) => {
         const clean = String(reply || '').trim();
@@ -3333,19 +3951,34 @@ export class RoomsGateway
       return 'order-search';
     }
     if (
-      /\b(durma|vai dormir|va dormir|pode dormir|deite[- ]?se|se deite|va se deitar|vai se deitar|descanse|va descansar|vai descansar|pode descansar|precisa descansar|deveria descansar|tire um cochilo|va para a cama|use a cama|parece cansad[ao])\b/.test(
+      /\b(vamos pescar|bora pescar|va pescar|vai pescar|pesque|pesca comigo|pescar comigo|pescar juntos?|quer pescar|pode pescar|jogue a linha|joga a linha|vamos a pesca|pescaria juntos?)\b/.test(
+        normalized
+      )
+    ) {
+      return 'fish';
+    }
+    if (
+      /\b(vamos minerar|bora minerar|va minerar|vai minerar|minere|minera comigo|minerar comigo|minerar juntos?|quer minerar|pode minerar|quebrar pedra|extrair minerio|bater na pedra|pegar minerio)\b/.test(
+        normalized
+      )
+    ) {
+      return 'mine';
+    }
+    if (
+      /\b(durma|vai dormir|va dormir|pode dormir|deite[- ]?se|se deite|va se deitar|vai se deitar|descanse|va descansar|vai descansar|vamos descansar|bora descansar|descansar comigo|descansa comigo|pode descansar|precisa descansar|deveria descansar|tire um cochilo|va para a cama|use a cama|parece cansad[ao])\b/.test(
         normalized
       )
     ) {
       return 'rest';
     }
     // Entende o sentido mesmo sem uma frase pronta: pedido/sugestão + ideia
-    // de descanso ou de afastamento. Perguntas neutras como "onde fica a cama?"
-    // não acionam nada.
-    const directedAtNpc = /\b(voce|vc|tu|te|seu|sua|acho que|quero que)\b/.test(normalized);
-    const suggestion = /\b(acho que|quero que|seria bom|seria melhor|melhor|deveria|precisa|pode|esta na hora|hora de|que tal|por favor)\b/.test(
+    // de pesca, mineração, descanso ou afastamento.
+    const directedAtNpc = /\b(voce|vc|tu|te|seu|sua|acho que|quero que|vamos|bora)\b/.test(normalized);
+    const suggestion = /\b(acho que|quero que|seria bom|seria melhor|melhor|deveria|precisa|pode|esta na hora|hora de|que tal|por favor|vamos|bora|quer)\b/.test(
       normalized
     );
+    if (suggestion && /\b(pesc|pescari)\w*/.test(normalized)) return 'fish';
+    if (suggestion && /\b(miner|mineri|picaret)\w*/.test(normalized)) return 'mine';
     const restIdea = /\b(dorm|sono|sonolent|cansad|descans|repous|cama|deit|cochil|relax)\w*/.test(normalized);
     if (suggestion && restIdea) return 'rest';
     const leaveIdea = /\b(ir|sair|partir|sumir|retirar|afastar|longe|fora|outro lugar)\b/.test(normalized);
@@ -3438,8 +4071,11 @@ export class RoomsGateway
     const other = line.otherId ? (room.miniatures?.[line.otherId] as MiniatureData | undefined) : undefined;
     const now = Date.now();
     const sponsor = speaker ? this.pickSponsor(roomId, other) : undefined;
-    // Sem frase pronta: só fala o que a IA do provedor escrever.
+    // Sem diálogos prontos/padrão: só fala o que a IA do provedor escrever.
     if (!speaker || !sponsor) return;
+    // NPCs só geram falas ambiente quando estão perto do jogador na mesma cena.
+    const maxHearRadius = line.shout ? AMBIENT_SHOUT_PLAYER_RADIUS : AMBIENT_PLAYER_HEAR_RADIUS;
+    if (!this.hasHumanPlayerNear(roomId, room, speaker, maxHearRadius)) return;
     // Conversa de verdade (papo com alguém) também não pode ser cortada no meio.
     const priority = LLM_PRIORITY_SITUATIONS.has(line.situation) || (line.situation === 'chatter' && Boolean(other));
     const inFlight = this.ambientLlmInFlight.get(roomId) || 0;
@@ -3484,11 +4120,11 @@ export class RoomsGateway
           other && this.isPlayerMini(other)
             ? this.fearAssessment(room, speaker!, other, sceneInfo.id, ambientBattles).text
             : undefined,
-        // Briga pede resposta rapida; papo pode esperar um pouco mais.
-        timeoutMs: line.shout ? 5000 : 9000,
+        // Briga pede resposta rapida; papo pode esperar um pouco mais (inclui Ollama local com 3D aberto).
+        timeoutMs: line.shout ? 22000 : 32000,
       })
       .then((text) => {
-        if (!text) return; // IA não respondeu: fica calado.
+        if (!text) return; // Sem resposta da IA: fica calado (nunca usa fala pronta).
         const finalText = limitNpcSpeech(text);
         // O personagem pode ter trocado de mapa enquanto a IA pensava.
         const current = room.miniatures?.[line.miniId] as MiniatureData | undefined;
@@ -3542,12 +4178,20 @@ export class RoomsGateway
 
     const now = Date.now();
     if (session.npcTalkBusy) {
-      // Não descarta: guarda a última fala e responde assim que terminar.
-      if (kind === 'npc:talk' || !session.npcTalkPending) session.npcTalkPending = { kind, payload };
-      console.log(`[IA NPC] ${kind} na fila (${npc.name}): ainda respondendo a anterior`);
+      // Se o jogador já digitou uma fala real (npc:talk), cancela na hora a saudação
+      // ou resposta anterior presa no Ollama para responder à nova mensagem sem fila!
+      if (kind === 'npc:talk') {
+        session.npcTalkPending = { kind, payload };
+        session.npcTalkAbort?.abort();
+        console.log(`[IA NPC] nova fala para ${npc.name}: cancelando anterior para responder já`);
+      } else if (!session.npcTalkPending) {
+        session.npcTalkPending = { kind, payload };
+      }
       return;
     }
+    const talkAbort = new AbortController();
     session.npcTalkBusy = true;
+    session.npcTalkAbort = talkAbort;
     session.npcTalkNextAt = now;
 
     try {
@@ -3574,15 +4218,27 @@ export class RoomsGateway
             Math.hypot(a.x - npc.x, a.z - npc.z) - Math.hypot(b.x - npc.x, b.z - npc.z)
         )
         .slice(0, 12);
-      const nearbyBed = Object.values(room.miniatures || {})
+      const sceneMinis = Object.values(room.miniatures || {})
         .map((mini) => mini as MiniatureData)
-        .some(
+        .filter((mini) => mini.id !== npc.id && this.sceneOfMini(room, mini).id === npcScene.id);
+      const sceneTiles = (npcScene.scene?.tiles || room.tiles || {}) as RoomState['tiles'];
+      const nearbyBed = sceneMinis.some(
+        (mini) =>
+          Boolean(mini.isPropOnly) &&
+          Math.hypot(mini.x - npc.x, mini.z - npc.z) <= 24 &&
+          /(^|[^a-z])(cama|bed|leito|colchao)([^a-z]|$)/i.test(`${mini.name || ''} ${mini.assetName || ''} ${mini.assetId || ''}`)
+      );
+      const hasFallbackRestSpot =
+        nearbyBed ||
+        sceneMinis.some(
           (mini) =>
             Boolean(mini.isPropOnly) &&
-            this.sceneOfMini(room, mini).id === npcScene.id &&
-            Math.hypot(mini.x - npc.x, mini.z - npc.z) <= 12 &&
-            /(^|[^a-z])(cama|bed|leito|colchao)([^a-z]|$)/i.test(`${mini.name || ''} ${mini.assetName || ''} ${mini.assetId || ''}`)
+            /(cadeira|banco|banqueta|chair|bench|stool|fogueira|lareira|braseiro|campfire|brazier)/i.test(
+              `${mini.name || ''} ${mini.assetName || ''} ${mini.assetId || ''}`
+            )
         );
+      const canFishInScene = controller.canOfferFish(npc, sceneMinis, sceneTiles, true);
+      const canMineInScene = controller.canOfferMine(npc, sceneMinis, true);
       const battleEvents = this.recentBattles(room.roomId, npcScene.id, npc.id, player.id);
       const fear = this.fearAssessment(room, npc, player, npcScene.id, battleEvents);
       const battleHistory = battleEvents.map((event) => {
@@ -3590,24 +4246,73 @@ export class RoomsGateway
         const sceneName = String(this.getEffectiveScenes(room)[event.sceneId]?.name || event.sceneId);
         return `Há ${seconds < 60 ? `${seconds} segundos` : `${Math.round(seconds / 60)} minutos`}, ${event.attackerName} atacou ${event.targetName} em ${sceneName}.`;
       });
-      const availableActions = [
-        '“me siga” ou “venha comigo”: começar a seguir o aventureiro.',
-        '“fique aqui” ou “pare de me seguir”: parar de seguir.',
-        '“quero te recrutar” ou “junte-se ao meu grupo”: entrar no grupo e acompanhar continuamente.',
-        '“saia do meu grupo”: deixar o grupo e parar no local.',
-        'Entender que o aventureiro quer que você vá embora: tentar fugir; funciona com medo, vida baixa ou ameaça.',
-        ...(nearbyBed ? ['Entender que o aventureiro quer que você durma ou descanse: procurar uma vaga na cama próxima.'] : []),
-        ...(isLeaderMini(npc)
-          ? ['Você é líder: se suspeitar de ladrão, intruso ou inimigo, seus subordinados revistam cada canto do lugar e voltam para relatar.']
-          : []),
-      ];
+      const vendorLocked = isShopVendorMini(npc);
+      const availableActions = vendorLocked
+        ? [
+            'Você é comerciante/ferreiro e NUNCA abandona sua loja ou forja. Você atende clientes, negocia preços, compra e vende itens sempre no seu posto.',
+          ]
+        : [
+            '“me siga” ou “venha comigo”: começar a seguir o aventureiro.',
+            '“fique aqui” ou “pare de me seguir”: parar de seguir.',
+            '“quero te recrutar” ou “junte-se ao meu grupo”: entrar no grupo e acompanhar continuamente.',
+            '“saia do meu grupo”: deixar o grupo e parar no local.',
+            'Entender que o aventureiro quer que você vá embora: tentar fugir; funciona com medo, vida baixa ou ameaça.',
+            ...(hasFallbackRestSpot
+              ? ['Entender que o aventureiro quer que você durma ou descanse: ir descansar (se confiar nele).']
+              : []),
+            ...(canFishInScene
+              ? ['“vamos pescar” ou “vai pescar”: ir pescar na margem ou no píer (se confiar no aventureiro).']
+              : []),
+            ...(canMineInScene
+              ? ['“vamos minerar” ou “vai minerar”: ir minerar os veios de rocha próximos (se confiar no aventureiro).']
+              : []),
+            ...(isLeaderMini(npc)
+              ? ['Você é líder: se suspeitar de ladrão, intruso ou inimigo, seus subordinados revistam cada canto do lugar e voltam para relatar.']
+              : []),
+          ];
 
-      if (npc.aiControlled && (!movementCommand || movementCommand === 'rest')) {
+      if (
+        npc.aiControlled &&
+        (!movementCommand ||
+          movementCommand === 'rest' ||
+          movementCommand === 'fish' ||
+          movementCommand === 'mine')
+      ) {
         controller.holdForConversation(npc.id, player.id, NPC_TALK_HOLD_MS);
       }
       if (text) {
         this.broadcastSpeech(room.roomId, { miniId: player.id, text, sceneId: playerScene.id }, false);
         this.rememberSpeech(room.roomId, room, player, npc, text);
+        // Tudo que o jogador fala melhora ou piora a confiança/status deste NPC
+        // e de quem ouve por perto!
+        const impact = evaluateConversationSentiment(text, movementCommand);
+        const isNeutralSmallTalk = Math.abs(impact.dTrust) <= 2 && impact.dFear <= 0;
+        this.adjustRelationship(room, npc, player, impact, {
+          minGapMs: isNeutralSmallTalk ? 8000 : 0,
+        });
+        if (Math.abs(impact.dTrust) >= 10) {
+          for (const listener of nearby) {
+            if (listener.isPropOnly || isHumanPlayerMini(listener) || listener.id === npc.id) continue;
+            if (Math.hypot(listener.x - npc.x, listener.z - npc.z) > 6) continue;
+            const relListenerNpc = clanRelation(listener, npc);
+            const trustListenerNpc = getNpcRelationship(listener, npc).trust;
+            if (relListenerNpc === 'same' || trustListenerNpc >= 25) {
+              if (impact.dTrust < 0) {
+                this.adjustRelationship(room, listener, player, {
+                  dTrust: -8,
+                  dRespect: -4,
+                  reason: `Ouviu maltratar ${npc.name}`,
+                });
+              } else if (impact.dTrust > 0) {
+                this.adjustRelationship(room, listener, player, {
+                  dTrust: 4,
+                  dRespect: 2,
+                  reason: `Ouviu tratar bem ${npc.name}`,
+                });
+              }
+            }
+          }
+        }
       }
 
       if (romanticSpeech) {
@@ -3619,6 +4324,7 @@ export class RoomsGateway
               other.id !== player.id &&
               other.aiControlled &&
               !other.isPropOnly &&
+              !isShopVendorMini(other) &&
               Number(other.hp ?? 1) > 0 &&
               this.sceneOfMini(room, other).id === playerScene.id &&
               Math.hypot(other.x - player.x, other.z - player.z) <= 8 &&
@@ -3660,7 +4366,9 @@ export class RoomsGateway
       let delayedExpulsion:
         | { controller: NpcAiController; npcId: string; playerId: string }
         | undefined;
-      let delayedRest: { controller: NpcAiController; npcId: string } | undefined;
+      let delayedRest: { controller: NpcAiController; npcId: string; partnerId?: string } | undefined;
+      let delayedFish: { controller: NpcAiController; npcId: string; partnerId?: string } | undefined;
+      let delayedMine: { controller: NpcAiController; npcId: string; partnerId?: string } | undefined;
       if (fear.afraid && text && !movementCommand && this.isThreateningSpeech(text)) {
         commandFallback = 'Não quero outra batalha. Mantenha distância e diga logo o que deseja.';
       }
@@ -3668,8 +4376,23 @@ export class RoomsGateway
         const belongsToOther = Boolean(
           npc.recruitedByUserId && npc.recruitedByUserId !== session.user.id && !isGm
         );
+        const relToPlayer = getNpcRelationship(npc, player);
+        const recruitedByPlayer = npc.recruitedPlayerMiniId === player.id;
         let applied = false;
-        if (movementCommand === 'expel') {
+        if (
+          vendorLocked &&
+          (movementCommand === 'follow' ||
+            movementCommand === 'recruit' ||
+            movementCommand === 'expel' ||
+            movementCommand === 'rest' ||
+            movementCommand === 'fish' ||
+            movementCommand === 'mine' ||
+            movementCommand === 'talk-to')
+        ) {
+          worldAction =
+            'Você é comerciante/ferreiro e nunca abandona sua loja ou forja. Recuse sair do posto e continue atendendo clientes aqui.';
+          commandFallback = 'Não posso abandonar a minha loja! Os negócios não param, estranho.';
+        } else if (movementCommand === 'expel') {
           const maxHp = Number(npc.maxHp) || 0;
           const hp = Number(npc.hp ?? maxHp);
           const lowLife = maxHp > 0 && hp / maxHp <= 0.35;
@@ -3706,13 +4429,60 @@ export class RoomsGateway
         } else if (!belongsToOther && movementCommand === 'rest') {
           if (!npc.aiControlled) {
             worldAction = 'O pedido de descanso foi entendido, mas o controle de IA deste personagem está desligado.';
-            commandFallback = 'Eu entendi, mas não consigo procurar uma cama agora.';
-          } else if (!nearbyBed) {
-            worldAction = 'O pedido de descanso foi entendido, mas não há uma cama livre ou próxima neste cenário.';
-            commandFallback = 'Até descansaria, mas não vejo uma cama próxima.';
+            commandFallback = 'Eu entendi, mas não consigo procurar um lugar para descansar agora.';
+          } else if (!recruitedByPlayer && relToPlayer.trust < -10) {
+            worldAction = `Você não confia em ${player.name} (${relToPlayer.attitude}, confiança ${relToPlayer.trust}) o suficiente para baixar a guarda e dormir perto dele. Recuse de forma firme.`;
+            commandFallback = 'Não vou baixar a guarda e dormir perto de quem eu não confio.';
+          } else if (!hasFallbackRestSpot) {
+            worldAction = 'O pedido de descanso foi entendido, mas não há cama, banco ou fogueira disponível neste cenário.';
+            commandFallback = 'Até descansaria, mas não vejo nenhum lugar para descansar por aqui.';
           } else {
             applied = true;
-            delayedRest = { controller, npcId: npc.id };
+            delayedRest = { controller, npcId: npc.id, partnerId: player.id };
+          }
+        } else if (!belongsToOther && movementCommand === 'fish') {
+          if (!npc.aiControlled) {
+            worldAction = 'O convite para pescar foi entendido, mas o controle de IA deste personagem está desligado.';
+            commandFallback = 'Até iria pescar, mas estou preso no lugar agora.';
+          } else if (!recruitedByPlayer && relToPlayer.trust < 0) {
+            worldAction = `Você não confia em ${player.name} (${relToPlayer.attitude}, confiança ${relToPlayer.trust}) para ir pescar junto. Recuse o convite e diga que ele precisa conquistar sua confiança primeiro.`;
+            commandFallback = 'Não vou pescar com você ainda — mal te conheço e não confio em você.';
+          } else if (!canFishInScene) {
+            worldAction = 'Você aceitaria pescar, mas não há água nem ponto de pesca acessível neste cenário.';
+            commandFallback = 'Boa ideia, mas não vejo água nem píer de pesca por aqui.';
+          } else {
+            applied = true;
+            delayedFish = { controller, npcId: npc.id, partnerId: player.id };
+            this.adjustRelationship(room, npc, player, {
+              dTrust: 4,
+              dRespect: 1,
+              dFear: -2,
+              reason: 'Convidou para pescar juntos',
+            });
+            worldAction = `Você confia em ${player.name} e aceitou ir pescar na margem/píer agora! Responda de forma animada e natural.`;
+            commandFallback = `Combinado, ${player.name}! Vou pegar a vara e lançar a linha na água.`;
+          }
+        } else if (!belongsToOther && movementCommand === 'mine') {
+          if (!npc.aiControlled) {
+            worldAction = 'O convite para minerar foi entendido, mas o controle de IA deste personagem está desligado.';
+            commandFallback = 'Até ajudaria a minerar, mas estou sem me mover agora.';
+          } else if (!recruitedByPlayer && relToPlayer.trust < 0) {
+            worldAction = `Você não confia em ${player.name} (${relToPlayer.attitude}, confiança ${relToPlayer.trust}) para minerar lado a lado. Recuse o convite até ganhar confiança.`;
+            commandFallback = 'Não vou minerar ao seu lado sem confiar em você primeiro.';
+          } else if (!canMineInScene) {
+            worldAction = 'Você aceitaria minerar, mas não há veios de minério disponíveis neste cenário.';
+            commandFallback = 'Eu toparia, mas não vejo nenhum veio de minério por aqui.';
+          } else {
+            applied = true;
+            delayedMine = { controller, npcId: npc.id, partnerId: player.id };
+            this.adjustRelationship(room, npc, player, {
+              dTrust: 4,
+              dRespect: 1,
+              dFear: -2,
+              reason: 'Convidou para minerar juntos',
+            });
+            worldAction = `Você confia em ${player.name} e aceitou ir minerar os veios de rocha agora! Responda de forma natural.`;
+            commandFallback = `Fechado, ${player.name}! Vou pegar a picareta e quebrar esses veios.`;
           }
         } else if (!belongsToOther && movementCommand.startsWith('order-')) {
           const result = this.handleSquadOrder(room, npc, player, text, movementCommand);
@@ -3762,7 +4532,22 @@ export class RoomsGateway
               : controller.stopFollowingByOrder(npc.id, player.id);
         }
 
-        if (movementCommand === 'expel' || movementCommand === 'talk-to' || movementCommand.startsWith('order-')) {
+        if (
+          (vendorLocked &&
+            (movementCommand === 'follow' ||
+              movementCommand === 'recruit' ||
+              movementCommand === 'expel' ||
+              movementCommand === 'rest' ||
+              movementCommand === 'fish' ||
+              movementCommand === 'mine' ||
+              movementCommand === 'talk-to')) ||
+          movementCommand === 'expel' ||
+          movementCommand === 'fish' ||
+          movementCommand === 'mine' ||
+          movementCommand === 'talk-to' ||
+          movementCommand.startsWith('order-') ||
+          (movementCommand === 'rest' && !applied && Boolean(worldAction))
+        ) {
           // A resposta e o resultado já foram definidos acima.
         } else if (belongsToOther) {
           worldAction = `A ordem não foi executada: você já pertence ao grupo de ${npc.recruitedByName || 'outro jogador'}.`;
@@ -3821,11 +4606,12 @@ export class RoomsGateway
             ? 'O aventureiro está falando romanticamente com você. Reaja de acordo com sua personalidade.'
             : undefined,
           replyHint: commandFallback,
-          // IA local na CPU: ~5-10 s com o modelo carregado; mais folga evita
-          // cair na fala pronta.
-          timeoutMs: 30000,
+          // IA local (com o 3D aberto na iGPU): folga para nunca cancelar uma fala no meio.
+          timeoutMs: 35000,
+          signal: talkAbort.signal,
         });
       }
+      if (talkAbort.signal.aborted) return;
       // Só fala o que a IA do provedor escreveu; sem resposta, fica calado
       // (a ação pedida acontece do mesmo jeito).
       line = line ? limitNpcSpeech(line) : null;
@@ -3833,34 +4619,11 @@ export class RoomsGateway
       const current = room.miniatures?.[npc.id] as MiniatureData | undefined;
       if (!current) return;
       if (!line) {
-        console.warn(`[IA NPC] ${npc.name} usou resposta local (provedor indisponível ou sem chave).`);
-        const lowerMsg = String(text || '').toLowerCase();
-        const fallbackPool = isMonster
-          ? [
-              '*rosna baixo e observa cada passo seu*',
-              'Fique longe do meu território!',
-              '*ergue a guarda em silêncio ameaçador*',
-            ]
-          : /\b(oi|olá|ola|tudo bem|bom dia|boa tarde|boa noite|salve|eae)\b/.test(lowerMsg)
-            ? [
-                'Olá, viajante! Tudo tranquilo por aqui. Como posso ajudar?',
-                'Saudações! Bom ver um rosto amigo por estas bandas.',
-                'Tudo em ordem por aqui! Se precisar de algo, é só dizer.',
-              ]
-            : /\b(bebida|cerveja|vinho|hidromel|taverna|fome|comida)\b/.test(lowerMsg)
-              ? [
-                  'Tem cerveja gelada nos barris e vinho na prateleira — sirva-se à vontade!',
-                  'Nada melhor que uma caneca de hidromel depois da estrada.',
-                ]
-              : [
-                  'Entendido, viajante. Ficarei atento por aqui.',
-                  'Interessante… conte-me mais quando tiver tempo.',
-                  'Certo! Mantenha a guarda alta nessas terras.',
-                ];
-        line = fallbackPool[Math.floor(Math.random() * fallbackPool.length)];
+        console.warn(`[IA NPC] ${npc.name} ficou em silêncio (provedor de IA indisponível ou sem chave).`);
       }
 
       if (line) {
+        console.log(`[IA NPC] ${current.name} respondeu: "${line}"`);
         this.broadcastSpeech(room.roomId, {
           miniId: npc.id,
           text: line,
@@ -3880,16 +4643,39 @@ export class RoomsGateway
         }, speechDurationMs);
       }
       if (delayedRest) {
-        const speechDurationMs = Math.min(6500, 2400 + Array.from(line || '').length * 55);
-        const { controller, npcId } = delayedRest;
+        const speechDurationMs = Math.min(4500, 1800 + Array.from(line || '').length * 45);
+        const { controller, npcId, partnerId } = delayedRest;
         setTimeout(() => {
-          if (room.miniatures?.[npcId]) controller.restByOrder(npcId);
+          if (room.miniatures?.[npcId]) controller.restByOrder(npcId, partnerId);
         }, speechDurationMs);
       }
-      if (current.aiControlled && (!movementCommand || movementCommand === 'rest')) {
+      if (delayedFish) {
+        const speechDurationMs = Math.min(4500, 1800 + Array.from(line || '').length * 45);
+        const { controller, npcId, partnerId } = delayedFish;
+        setTimeout(() => {
+          if (room.miniatures?.[npcId]) controller.fishByOrder(npcId, partnerId);
+        }, speechDurationMs);
+      }
+      if (delayedMine) {
+        const speechDurationMs = Math.min(4500, 1800 + Array.from(line || '').length * 45);
+        const { controller, npcId, partnerId } = delayedMine;
+        setTimeout(() => {
+          if (room.miniatures?.[npcId]) controller.mineByOrder(npcId, partnerId);
+        }, speechDurationMs);
+      }
+      if (
+        current.aiControlled &&
+        (!movementCommand ||
+          movementCommand === 'rest' ||
+          movementCommand === 'fish' ||
+          movementCommand === 'mine')
+      ) {
         controller.holdForConversation(current.id, player.id, NPC_TALK_HOLD_MS);
       }
     } finally {
+      if (session.npcTalkAbort === talkAbort) {
+        session.npcTalkAbort = undefined;
+      }
       session.npcTalkBusy = false;
       const pending = session.npcTalkPending;
       session.npcTalkPending = undefined;

@@ -66,7 +66,7 @@ services:
       DATABASE_URL: "${DOCKER_DATABASE_URL:-postgresql://${POSTGRES_USER:-rpg_user}:${POSTGRES_PASSWORD:-rpg_secret}@postgres:5432/${POSTGRES_DB:-rpg_action_db}?schema=public}"
       REDIS_HOST: ${DOCKER_REDIS_HOST:-redis}
       REDIS_PORT: ${DOCKER_REDIS_PORT:-6379}
-      OLLAMA_BASE_URL: "${DOCKER_OLLAMA_BASE_URL:-http://host.docker.internal:11435/v1}"
+      OLLAMA_BASE_URL: "${DOCKER_OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}"
       TTS_URL: "${DOCKER_TTS_URL:-http://tts:5050}"
     extra_hosts:
       - "host.docker.internal:host-gateway"

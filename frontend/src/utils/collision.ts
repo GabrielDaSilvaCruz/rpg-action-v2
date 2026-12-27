@@ -1,7 +1,7 @@
 import type { MiniatureData, RoomState } from '../types/vtt';
 import { tileKey } from '../types/vtt';
 
-const MIN_COLLISION_DIMENSION = 0.5;
+const MIN_COLLISION_DIMENSION = 0.35;
 const MAX_COLLISION_DIMENSION = 8;
 
 function normalizeDimension(value: number | null | undefined, fallback: number): number {
@@ -223,4 +223,119 @@ export function getContinuousCollisionPenetration(
   }
 
   return maxPen;
+}
+
+/**
+ * Quando o personagem acaba sobreposto a um móvel/banco (curPen > 0), calcula um pequeno
+ * vetor de fuga livre para deslizar suavemente para fora em vez de travar no lugar.
+ */
+export function computeDepenetrationStep(
+  state: Pick<RoomState, 'cols' | 'rows' | 'tiles' | 'miniatures'>,
+  mini: MiniatureData,
+  x: number,
+  z: number,
+  maxStep = 0.22
+): { x: number; z: number } | null {
+  const curPen = getContinuousCollisionPenetration(state, mini, x, z);
+  if (curPen <= 1e-4) return null;
+  const cols = state.cols || 20;
+  const rows = state.rows || 20;
+  const minX = -0.32;
+  const maxX = cols - 0.68;
+  const minZ = -0.32;
+  const maxZ = rows - 0.68;
+
+  let bestX = x;
+  let bestZ = z;
+  let bestPen = curPen;
+  const step = Math.min(maxStep, Math.max(0.06, curPen + 0.04));
+
+  for (let i = 0; i < 16; i += 1) {
+    const angle = (i * Math.PI * 2) / 16;
+    const cx = Math.max(minX, Math.min(maxX, x + Math.sin(angle) * step));
+    const cz = Math.max(minZ, Math.min(maxZ, z + Math.cos(angle) * step));
+    const pen = getContinuousCollisionPenetration(state, mini, cx, cz);
+    if (pen < bestPen - 1e-4) {
+      bestPen = pen;
+      bestX = cx;
+      bestZ = cz;
+    }
+  }
+  if (bestPen < curPen - 1e-4) {
+    return { x: bestX, z: bestZ };
+  }
+  return null;
+}
+
+/**
+ * Encontra o ponto livre mais próximo (sem penetrar bancos, mesas, paredes ou água/lava),
+ * priorizando uma direção desejada quando informada.
+ */
+export function findNearestClearPosition(
+  state: Pick<RoomState, 'cols' | 'rows' | 'tiles' | 'miniatures'>,
+  mini: MiniatureData,
+  originX: number,
+  originZ: number,
+  preferDirX = 0,
+  preferDirZ = 0,
+  maxRadius = 2.8
+): { x: number; z: number } | null {
+  const cols = state.cols || 20;
+  const rows = state.rows || 20;
+  const minX = 0.25;
+  const maxX = cols - 0.75;
+  const minZ = 0.25;
+  const maxZ = rows - 0.75;
+  const probe: MiniatureData = { ...mini, pose: 'standing', restingOnId: null, restingSlot: null };
+  const hasPref = Math.hypot(preferDirX, preferDirZ) > 1e-3;
+  const prefNormX = hasPref ? preferDirX / Math.hypot(preferDirX, preferDirZ) : 0;
+  const prefNormZ = hasPref ? preferDirZ / Math.hypot(preferDirX, preferDirZ) : 0;
+
+  const isWalkableTerrain = (cx: number, cz: number) => {
+    const terrain = state.tiles?.[tileKey(Math.round(cx), Math.round(cz))]?.terrain;
+    return terrain !== 'void' && terrain !== 'lava' && terrain !== 'water';
+  };
+
+  if (
+    isWalkableTerrain(originX, originZ) &&
+    getContinuousCollisionPenetration(state, probe, originX, originZ) <= 1e-4
+  ) {
+    return { x: Number(originX.toFixed(3)), z: Number(originZ.toFixed(3)) };
+  }
+
+  const radii = [0.35, 0.55, 0.75, 0.95, 1.2, 1.5, 1.85, 2.25, maxRadius];
+  let bestFallback: { x: number; z: number; pen: number } | null = null;
+
+  for (const r of radii) {
+    const ringHits: Array<{ x: number; z: number; score: number }> = [];
+    for (let i = 0; i < 16; i += 1) {
+      const angle = (i * Math.PI * 2) / 16;
+      const dx = Math.sin(angle);
+      const dz = Math.cos(angle);
+      const cx = Math.max(minX, Math.min(maxX, originX + dx * r));
+      const cz = Math.max(minZ, Math.min(maxZ, originZ + dz * r));
+      if (!isWalkableTerrain(cx, cz)) continue;
+      const pen = getContinuousCollisionPenetration(state, probe, cx, cz);
+      if (pen <= 1e-4) {
+        const align = hasPref ? dx * prefNormX + dz * prefNormZ : 0;
+        ringHits.push({ x: cx, z: cz, score: align });
+      } else if (!bestFallback || pen < bestFallback.pen) {
+        bestFallback = { x: cx, z: cz, pen };
+      }
+    }
+    if (ringHits.length > 0) {
+      ringHits.sort((a, b) => b.score - a.score);
+      return {
+        x: Number(ringHits[0].x.toFixed(3)),
+        z: Number(ringHits[0].z.toFixed(3)),
+      };
+    }
+  }
+  if (bestFallback) {
+    return {
+      x: Number(bestFallback.x.toFixed(3)),
+      z: Number(bestFallback.z.toFixed(3)),
+    };
+  }
+  return null;
 }

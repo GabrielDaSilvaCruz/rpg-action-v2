@@ -3,6 +3,7 @@ import { canAim } from './utils/archery';
 import {
   computeBedApproachPlan,
   computeSeatApproachPlan,
+  computeStandUpPlacement,
   computeStandUpPlan,
   findFreeVendorSpotNearProp,
   findInteractTarget,
@@ -95,6 +96,7 @@ import {
 import { canUserEditSheet, parseDiceFormula, resolveMiniSheet } from './utils/sheetTemplates';
 import { BOARD_COLS, BOARD_ROWS, buildConnectedDemoWorld, buildMapPreset } from './utils/mapPresets';
 import {
+  findNearestClearPosition,
   getContinuousCollisionPenetration,
   getMiniCollisionDimensions,
   getMiniGridBounds,
@@ -396,6 +398,7 @@ export default function App() {
   showBalloonsRef.current = showBalloons;
   /** NPC com quem o jogador esta conversando (clicou no modo interagir). */
   const [npcTalk, setNpcTalk] = useState<{ npcId: string; playerMiniId: string } | null>(null);
+  const [npcLastReplyByMini, setNpcLastReplyByMini] = useState<Record<string, string>>({});
   const [adventureActivity, setAdventureActivity] = useState<{
     stationId: string;
     vendorId?: string;
@@ -514,6 +517,14 @@ export default function App() {
   const localTeleportRef = useRef<
     Record<string, { sceneId: string; x: number; z: number; rotationY: number; at: number }>
   >({});
+  const pendingRestTimerRef = useRef<number | null>(null);
+  const cancelPendingRest = useCallback(() => {
+    if (pendingRestTimerRef.current !== null) {
+      window.clearTimeout(pendingRestTimerRef.current);
+      pendingRestTimerRef.current = null;
+    }
+  }, []);
+  useEffect(() => cancelPendingRest, [cancelPendingRest]);
 
   const [viewSceneId, setViewSceneId] = useState<string>('scene-default');
   const [cinematicCombatCamera, setCinematicCombatCamera] = useState<boolean>(true);
@@ -1964,6 +1975,7 @@ export default function App() {
           case 'npc:say': {
             if (msg.payload.sceneId === viewSceneIdRef.current) {
               const speech = msg.payload;
+              setNpcLastReplyByMini((prev) => ({ ...prev, [speech.miniId]: speech.text }));
               // Balões de fala podem ser desligados (aí fica só a voz).
               if (showBalloonsRef.current) setNpcSpeeches((prev) => [...prev.slice(-11), speech]);
               const speaker = roomStateRef.current.miniatures?.[speech.miniId];
@@ -2461,17 +2473,63 @@ export default function App() {
 
       const movedPosition = Math.hypot(finalPlaceX - existing.x, finalPlaceZ - existing.z) > 0.08;
       const shouldStandFromMove =
-        movedPosition && (existing.pose === 'lying' || existing.pose === 'sitting');
+        movedPosition &&
+        (existing.pose === 'lying' || existing.pose === 'sitting' || Boolean(existing.restingOnId));
+      let resolvedStandX = finalPlaceX;
+      let resolvedStandZ = finalPlaceZ;
+      if (shouldStandFromMove) {
+        cancelPendingRest();
+        const standingProbe: MiniatureData = {
+          ...existing,
+          pose: 'standing',
+          restingOnId: null,
+          restingSlot: null,
+        };
+        const penAtTarget = getContinuousCollisionPenetration(
+          sceneFilteredRoomState,
+          standingProbe,
+          finalPlaceX,
+          finalPlaceZ
+        );
+        if (penAtTarget > 1e-4) {
+          const exitPatch = computeStandUpPlacement(
+            sceneFilteredRoomState,
+            existing,
+            finalPlaceX - existing.x,
+            finalPlaceZ - existing.z
+          );
+          if (typeof exitPatch.x === 'number' && typeof exitPatch.z === 'number') {
+            resolvedStandX = exitPatch.x;
+            resolvedStandZ = exitPatch.z;
+          } else {
+            const clear = findNearestClearPosition(
+              sceneFilteredRoomState,
+              existing,
+              finalPlaceX,
+              finalPlaceZ,
+              finalPlaceX - existing.x,
+              finalPlaceZ - existing.z
+            );
+            if (clear) {
+              resolvedStandX = clear.x;
+              resolvedStandZ = clear.z;
+            }
+          }
+        }
+      }
       const nextMini: MiniatureData = {
         ...existing,
-        x: finalPlaceX,
-        z: finalPlaceZ,
+        x: resolvedStandX,
+        z: resolvedStandZ,
         rotationY: finalPlaceRot,
         sceneId: miniSceneId,
         ...(shouldStandFromMove
           ? { pose: 'standing' as const, restingOnId: null, restingSlot: null }
           : {}),
       };
+      if (shouldStandFromMove) {
+        viewportMoveRef.current?.(id, nextMini.x, nextMini.z, nextMini.rotationY, 2.35);
+      }
 
       if (
         role === 'gm' &&
@@ -5453,15 +5511,6 @@ export default function App() {
     [sendWs, showPickupBanner]
   );
 
-  const pendingRestTimerRef = useRef<number | null>(null);
-  const cancelPendingRest = useCallback(() => {
-    if (pendingRestTimerRef.current !== null) {
-      window.clearTimeout(pendingRestTimerRef.current);
-      pendingRestTimerRef.current = null;
-    }
-  }, []);
-  useEffect(() => cancelPendingRest, [cancelPendingRest]);
-
   const scheduleRestAfterSheath = useCallback(
     (
       actor: MiniatureData,
@@ -5539,8 +5588,11 @@ export default function App() {
         return;
       }
       const wakingFromBed = actor.pose === 'lying';
+      const hasWalkOut = Boolean(standPlan.walkOutTarget);
       handleUpdateMini(actor.id, {
         ...standPlan.standInPlacePatch,
+        // Mantém o vínculo com o banco durante o clipe de levantar até caminhar para o ponto livre
+        ...(hasWalkOut && actor.restingOnId ? { restingOnId: actor.restingOnId, restingSlot: actor.restingSlot ?? 0 } : {}),
         ...(wakingFromBed ? {
           survival: {
             hunger: Math.max(0, (actor.survival?.hunger ?? 100) - 5),
@@ -5551,7 +5603,7 @@ export default function App() {
         } : {}),
       });
       if (wakingFromBed) showPickupBanner('Você descansou na cama. Energia restaurada, fome -5.');
-      // A cadeira ainda usa a saída do clipe original.
+      // A cadeira/banco caminha até o ponto 100% livre fora da colisão do móvel após levantar.
       if (standPlan.walkOutTarget) {
         const exit = standPlan.walkOutTarget;
         const startX = actor.x;
@@ -5560,9 +5612,21 @@ export default function App() {
           pendingRestTimerRef.current = null;
           const latest = roomStateRef.current.miniatures?.[actor.id];
           if (!latest || latest.pose === 'sitting' || latest.pose === 'lying') return;
-          if (Math.hypot(latest.x - startX, latest.z - startZ) > 0.35) return;
-          viewportMoveRef.current?.(latest.id, exit.x, exit.z, exit.rotationY, 2.05);
-          handleMoveMiniRef.current(latest.id, exit.x, exit.z, exit.rotationY);
+          if (Math.hypot(latest.x - startX, latest.z - startZ) > 0.35) {
+            if (latest.restingOnId) {
+              handleUpdateMini(latest.id, { restingOnId: null, restingSlot: null });
+            }
+            return;
+          }
+          viewportMoveRef.current?.(latest.id, exit.x, exit.z, exit.rotationY, 2.25);
+          handleUpdateMini(latest.id, {
+            x: exit.x,
+            z: exit.z,
+            rotationY: exit.rotationY,
+            pose: 'standing',
+            restingOnId: null,
+            restingSlot: null,
+          });
         }, standPlan.waitMs);
       }
       return;
@@ -6957,6 +7021,20 @@ export default function App() {
     sendWs({ type: 'combat:end', payload: { flee: role !== 'gm' } });
   }, [sendWs, role]);
 
+  const handleAddCombatParticipant = useCallback(
+    (miniId: string, enemyOfId?: string) => {
+      sendWs({ type: 'combat:add_participant', payload: { miniId, enemyOfId } });
+    },
+    [sendWs]
+  );
+
+  const handleRemoveCombatParticipant = useCallback(
+    (miniId: string) => {
+      sendWs({ type: 'combat:remove_participant', payload: { miniId } });
+    },
+    [sendWs]
+  );
+
   const handleToggleBalloons = () => {
     const next = !showBalloons;
     setShowBalloons(next);
@@ -7084,13 +7162,16 @@ export default function App() {
           <NpcTalkBox
             npcName={npc.name}
             aiEnabled={hasAiAccount}
+            relationship={npc.relationships?.[me.id] || null}
+            lastReply={npcLastReplyByMini[npc.id] || null}
             onClose={() => setNpcTalk(null)}
-            onSay={(text) =>
+            onSay={(text) => {
+              setNpcLastReplyByMini((prev) => ({ ...prev, [npc.id]: '…' }));
               sendWs({
                 type: 'npc:talk',
                 payload: { npcId: npcTalk.npcId, playerMiniId: npcTalk.playerMiniId, text },
-              })
-            }
+              });
+            }}
           />
         );
       })()}
@@ -7458,6 +7539,8 @@ export default function App() {
           onRollDamage={handleCombatRollDamage}
           onCancelAttack={handleCombatCancelAttack}
           onDeathSave={handleCombatDeathSave}
+          onAddCombatParticipant={handleAddCombatParticipant}
+          onRemoveCombatParticipant={handleRemoveCombatParticipant}
         />
       )}
 

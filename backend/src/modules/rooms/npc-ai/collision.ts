@@ -6,7 +6,7 @@ import type { MiniatureData, RoomState } from './npc-ai.types';
  * mude aqui tambem para a IA andar pelas mesmas casas que um jogador.
  */
 
-const MIN_COLLISION_DIMENSION = 0.5;
+const MIN_COLLISION_DIMENSION = 0.35;
 const MAX_COLLISION_DIMENSION = 8;
 
 function normalizeDimension(value: number | null | undefined, fallback: number): number {

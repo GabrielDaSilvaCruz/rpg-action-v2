@@ -1,6 +1,19 @@
 import type { MiniatureData, RoomState } from './npc-ai.types';
 import { cellsToMiniArea } from './collision';
-import { isHurt, NpcVoice, pickLine, profileOf, SpeechSituation, voiceFor } from './npc-personality';
+import {
+  clanOf,
+  clanRelation,
+  getNpcRelationship,
+  isEligibleSinger,
+  isHurt,
+  isShopVendorMini,
+  NpcVoice,
+  profileOf,
+  SpeechSituation,
+  temperamentOf,
+  trustsForCoop,
+  voiceFor,
+} from './npc-personality';
 import { combatSpeedCells } from '../combat-rules';
 
 /** Combate por turnos visto pela IA. */
@@ -94,9 +107,22 @@ export interface NpcAiMove {
   z: number;
   rotationY: number;
   sceneId: string;
-  pose?: 'standing' | 'lying';
+  pose?: 'standing' | 'sitting' | 'lying';
   restingOnId?: string | null;
   restingSlot?: number | null;
+  heldDrink?: MiniatureData['heldDrink'];
+  actionAnim?: MiniatureData['actionAnim'];
+  activityPose?: MiniatureData['activityPose'];
+  activityTarget?: MiniatureData['activityTarget'];
+  activityPhase?: MiniatureData['activityPhase'];
+  activityPhaseStartedAt?: number | null;
+}
+
+/** Vínculo criado ao compartilhar pescaria, mineração ou descanso com quem confia. */
+export interface NpcCoopBondEvent {
+  npcId: string;
+  partnerId: string;
+  activity: 'fish' | 'mine' | 'rest';
 }
 
 export type CanOccupyFn = (
@@ -118,6 +144,21 @@ type Mode =
   | 'banished'
   | 'seek-rest'
   | 'rest'
+  | 'seek-fish'
+  | 'fish'
+  | 'seek-mine'
+  | 'mine'
+  | 'seek-sit'
+  | 'sit'
+  | 'seek-drink'
+  | 'seek-gather'
+  | 'gather'
+  | 'seek-dance'
+  | 'dance'
+  | 'seek-sing'
+  | 'sing'
+  | 'seek-corner'
+  | 'solitude'
   | 'sweep'
   | 'arrest'
   | 'prisoner'
@@ -163,6 +204,8 @@ interface Brain {
   lastX: number;
   lastZ: number;
   lastSceneId: string;
+  /** Posto fixo de NPC de loja/ferraria (atualizado quando o Mestre reposiciona). */
+  vendorPost?: { sceneId: string; x: number; z: number; rotationY: number };
   trip?: Trip;
   /** Quando comecou a reagir ao jogador atual e por quanto tempo aguenta. */
   engagedSince: number;
@@ -259,6 +302,36 @@ interface Brain {
   inspectId?: string;
   inspectAt?: number;
   inspectGiveUpAt?: number;
+  /** Vida social / taverna: sentar, beber, reunir, dançar, cantar, isolar-se. */
+  seatId?: string;
+  seatSlot?: number;
+  nextSipAt?: number;
+  drinkTargetId?: string;
+  drinkCooldownUntil?: number;
+  gatherAnchor?: Cell;
+  gatherTargetId?: string;
+  nextSocialAt?: number;
+  danceSpot?: Cell;
+  nextDanceAt?: number;
+  danceCooldownUntil?: number;
+  singSpot?: Cell;
+  songIndex?: number;
+  songVerse?: number;
+  nextVerseAt?: number;
+  singCooldownUntil?: number;
+  cornerSpot?: Cell;
+  /** Atividades interativas (pesca, mineração) e parceria por confiança. */
+  fishStandSpot?: Cell;
+  fishWaterSpot?: Cell;
+  fishStationId?: string;
+  fishCooldownUntil?: number;
+  mineRockId?: string;
+  mineCooldownUntil?: number;
+  activityPhase?: 'bait' | 'cast' | 'waiting' | 'bite' | 'reel' | 'ready' | 'swing';
+  nextPhaseAt?: number;
+  coopPartnerId?: string;
+  coopTrustAwarded?: boolean;
+  restPartnerId?: string;
 }
 
 const STEP_INTERVAL_MS = 430;
@@ -307,7 +380,22 @@ const SUSPECT_RE = /(^|[^a-z])(ladr\w*|ladin\w*|thief|rogue|bandid\w*|gatun\w*|l
 const JAIL_RE = /(^|[^a-z])(cela|celas|prisao|cadeia|jaula|masmorra|calabouco|jail|cell|prison|cage)([^a-z]|$)/;
 
 /** Decisão que a IA do provedor tomou para um NPC livre ("pensar antes de agir"). */
-export type NpcDecisionAction = 'stay' | 'talk' | 'visit' | 'rest' | 'follow' | 'leave' | 'attack';
+export type NpcDecisionAction =
+  | 'stay'
+  | 'talk'
+  | 'visit'
+  | 'rest'
+  | 'fish'
+  | 'mine'
+  | 'sit'
+  | 'drink'
+  | 'gather'
+  | 'dance'
+  | 'sing'
+  | 'solitude'
+  | 'follow'
+  | 'leave'
+  | 'attack';
 
 /** NPC com raiva quer briga: o servidor começa o combate por turnos. */
 export interface NpcCombatRequest {
@@ -375,6 +463,7 @@ export function squadCandidates(
       Number(m.hp ?? 1) > 0 &&
       sceneOf(m) === scene &&
       !isLeaderMini(m) &&
+      !isShopVendorMini(m) &&
       Boolean(m.sheet?.isMonster) === Boolean(leader.sheet?.isMonster)
   );
   if (GUARD_RE.test(identityOf(leader))) {
@@ -440,6 +529,164 @@ const bedCapacity = (bed: MiniatureData) => {
 const freeBedSlot = (
   bed: MiniatureData,
   minis: Record<string, MiniatureData>,
+  exceptId: string,
+  actor?: MiniatureData
+): number | undefined => {
+  const sleepers = Object.values(minis).filter(
+    (other) =>
+      other.id !== exceptId &&
+      other.pose === 'lying' &&
+      other.restingOnId === bed.id
+  );
+  // Cama de casal: só divide a mesma cama com alguém em quem confia!
+  if (actor && sleepers.length > 0 && sleepers.some((s) => !trustsForCoop(actor, s))) {
+    return undefined;
+  }
+  const occupied = new Set(sleepers.map((other) => Number(other.restingSlot) || 0));
+  return Array.from({ length: bedCapacity(bed) }, (_, index) => index).find(
+    (index) => !occupied.has(index)
+  );
+};
+
+const tileAt = (
+  tiles: RoomState['tiles'] | undefined,
+  x: number,
+  z: number
+): { terrain?: string; prop?: string; collision?: boolean } | undefined => {
+  if (!tiles) return undefined;
+  return tiles[`${Math.round(x)},${Math.round(z)}`];
+};
+
+const isOpenWaterTile = (
+  tiles: RoomState['tiles'] | undefined,
+  x: number,
+  z: number
+): boolean => {
+  const cell = tileAt(tiles, x, z);
+  return cell?.terrain === 'water' && (!cell.prop || cell.prop === 'none');
+};
+
+const findBestWaterTargetFrom = (
+  tiles: RoomState['tiles'] | undefined,
+  stand: Cell
+): Cell | undefined => {
+  if (!tiles) return undefined;
+  let best: Cell | undefined;
+  let bestCost = Number.POSITIVE_INFINITY;
+  const cx = Math.round(stand.x);
+  const cz = Math.round(stand.z);
+  for (let wx = cx - 4; wx <= cx + 4; wx += 1) {
+    for (let wz = cz - 4; wz <= cz + 4; wz += 1) {
+      if (!isOpenWaterTile(tiles, wx, wz)) continue;
+      const d = Math.hypot(wx - stand.x, wz - stand.z);
+      if (d < 0.95 || d > 4.4) continue;
+      const banks = [
+        isOpenWaterTile(tiles, wx - 1, wz),
+        isOpenWaterTile(tiles, wx + 1, wz),
+        isOpenWaterTile(tiles, wx, wz - 1),
+        isOpenWaterTile(tiles, wx, wz + 1),
+      ].filter((open) => !open).length;
+      const cost = Math.abs(d - 2.8) + banks * 0.3;
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = { x: wx, z: wz };
+      }
+    }
+  }
+  return best;
+};
+
+const sceneHasWaterNear = (
+  tiles: RoomState['tiles'] | undefined,
+  origin: Cell,
+  maxRadius = 18
+): boolean => {
+  if (!tiles) return false;
+  for (const [key, tile] of Object.entries(tiles)) {
+    if (tile?.terrain !== 'water' || (tile.prop && tile.prop !== 'none')) continue;
+    const [xs, zs] = key.split(',');
+    const x = Number(xs);
+    const z = Number(zs);
+    if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
+    if (Math.hypot(x - origin.x, z - origin.z) <= maxRadius) return true;
+  }
+  return false;
+};
+
+const isFishingPropMini = (mini: MiniatureData) =>
+  Boolean(mini.isPropOnly) &&
+  (mini.adventureStation?.kind === 'fishing' ||
+    /(vara.*pesca|pesca|pier|cesto de peixe|rede de pesca|fishing)/.test(propIdentity(mini)));
+
+const isMiningRockMini = (mini: MiniatureData, nowMs = Date.now()) => {
+  if (!mini.isPropOnly) return false;
+  const isOre =
+    mini.adventureStation?.kind === 'mining' ||
+    /(^|[^a-z])(veio|minerio|ferro|ouro|cristal|pedra de miner|ore|vein)([^a-z]|$)/.test(propIdentity(mini));
+  if (!isOre) return false;
+  const respawnsAt = Number(mini.adventureStation?.respawnsAt || 0);
+  if (respawnsAt > nowMs) return false;
+  return true;
+};
+
+const propIdentity = (mini: MiniatureData) =>
+  normalized(
+    `${mini.name || ''} ${mini.assetId || ''} ${mini.assetName || ''} ${mini.aiDescription || ''}`
+  );
+
+const isStoolMini = (mini: MiniatureData) =>
+  Boolean(mini.isPropOnly) && /(^|[^a-z])(banqueta|stool)([^a-z]|$)/.test(propIdentity(mini));
+
+const isBenchMini = (mini: MiniatureData) =>
+  Boolean(mini.isPropOnly) &&
+  /(^|[^a-z])(banco|bench)([^a-z]|$)/.test(propIdentity(mini)) &&
+  !isStoolMini(mini);
+
+const isChairMini = (mini: MiniatureData) =>
+  Boolean(mini.isPropOnly) &&
+  /(^|[^a-z])(cadeira|banco|banqueta|trono|chair|bench|stool|throne)([^a-z]|$)/.test(propIdentity(mini));
+
+const isTableMini = (mini: MiniatureData) =>
+  Boolean(mini.isPropOnly) &&
+  /(^|[^a-z])(mesa|table|balcao|counter|bancada|escrivaninha|desk)([^a-z]|$)/.test(propIdentity(mini));
+
+const isTrainingDummyMini = (mini: MiniatureData) =>
+  mini.assetId === 'q-home-dummy' ||
+  mini.assetId === 'cat:q-home-dummy' ||
+  String(mini.remoteUrl || '').includes('training_dummy') ||
+  /boneco de treino|training.?dummy|alvo de pratica/.test(propIdentity(mini));
+
+const isDrinkSourceMini = (mini: MiniatureData) => {
+  const idStr = propIdentity(mini);
+  if (mini.isPropOnly) {
+    if (/(barril|barrel)/.test(idStr) && !/maca|apple/.test(idStr)) return true;
+    if (/(prateleira de bebidas|shelf_bottles|bebida|vinho|cerveja|hidromel|caneca|mug|calice|chalice|balcao|bar|taverna)/.test(idStr)) {
+      return true;
+    }
+    return false;
+  }
+  return /\b(?:taverneir\w*|estalajadeir\w*|innkeeper|garcom|barman)\b/.test(idStr);
+};
+
+const isHearthMini = (mini: MiniatureData) =>
+  Boolean(mini.isPropOnly) &&
+  /(fogueira|lareira|braseiro|campfire|fireplace|brazier)/.test(propIdentity(mini));
+
+const chairCapacity = (chair: MiniatureData) => (isBenchMini(chair) ? 2 : 1);
+
+const seatAnchor = (chair: MiniatureData, slot = 0): Cell => {
+  const rot = Number.isFinite(chair.rotationY) ? chair.rotationY : 0;
+  const capacity = chairCapacity(chair);
+  const lateral = capacity >= 2 ? (slot === 0 ? -0.34 : 0.34) : 0;
+  return {
+    x: chair.x + Math.cos(rot) * lateral,
+    z: chair.z - Math.sin(rot) * lateral,
+  };
+};
+
+const freeChairSlot = (
+  chair: MiniatureData,
+  minis: Record<string, MiniatureData>,
   exceptId: string
 ): number | undefined => {
   const occupied = new Set(
@@ -447,14 +694,52 @@ const freeBedSlot = (
       .filter(
         (other) =>
           other.id !== exceptId &&
-          other.pose === 'lying' &&
-          other.restingOnId === bed.id
+          other.pose === 'sitting' &&
+          other.restingOnId === chair.id
       )
       .map((other) => Number(other.restingSlot) || 0)
   );
-  return Array.from({ length: bedCapacity(bed) }, (_, index) => index).find(
+  return Array.from({ length: chairCapacity(chair) }, (_, index) => index).find(
     (index) => !occupied.has(index)
   );
+};
+
+const seatFacing = (
+  chair: MiniatureData,
+  sameScene: MiniatureData[]
+): number => {
+  const chairRot = Number.isFinite(chair.rotationY) ? chair.rotationY : 0;
+  if (!isBenchMini(chair) && !isStoolMini(chair)) return chairRot;
+  const nearestTable = sameScene
+    .filter((m) => m.id !== chair.id && isTableMini(m) && dist(m, chair) <= 2.6)
+    .sort((a, b) => dist(a, chair) - dist(b, chair))[0];
+  if (nearestTable) return facing(chair, nearestTable);
+  return chairRot;
+};
+
+const drinkForNpc = (
+  mini: MiniatureData
+): NonNullable<MiniatureData['heldDrink']> => {
+  const temp = temperamentOf(mini);
+  const clan = clanOf(mini);
+  const wantsWine =
+    temp === 'noble' ||
+    clan.id === 'clan:elves' ||
+    clan.id === 'clan:drow' ||
+    clan.id === 'clan:arcane';
+  return wantsWine
+    ? {
+        kind: 'wine',
+        name: 'Cálice de Vinho',
+        modelUrl: '/models/quaternius/props/chalice.glb',
+        sipsLeft: 5,
+      }
+    : {
+        kind: 'beer',
+        name: 'Caneca de Hidromel',
+        modelUrl: '/models/quaternius/props/mug.glb',
+        sipsLeft: 5,
+      };
 };
 
 export const isCharacterMini = (mini: MiniatureData) => !mini.isPropOnly;
@@ -470,7 +755,7 @@ export const isHumanPlayerMini = (mini: MiniatureData) =>
 
 /** Quem pode ser parceiro de conversa de uma IA. */
 const isTalkPartnerCandidate = (mini: MiniatureData) =>
-  Boolean(mini.aiControlled) && !mini.isPropOnly && (mini.hp ?? 1) > 0;
+  Boolean(mini.aiControlled) && !mini.isPropOnly && !isTrainingDummyMini(mini) && (mini.hp ?? 1) > 0;
 
 interface TalkExchange {
   lastSpeakerId?: string;
@@ -486,8 +771,12 @@ export class NpcAiController {
   private talkExchanges = new Map<string, TalkExchange>();
   /** Ordens recebidas antes do primeiro tick criar o cérebro do personagem. */
   private pendingFollowOrders = new Map<string, string>();
-  private pendingRestOrders = new Set<string>();
+  private pendingRestOrders = new Map<string, string | undefined>();
+  private pendingFishOrders = new Map<string, string | undefined>();
+  private pendingMineOrders = new Map<string, string | undefined>();
   private pendingTalkOrders = new Map<string, string>();
+  private outCoopBonds: NpcCoopBondEvent[] = [];
+  private actionSeq = Math.floor(Date.now() % 100000);
   private pendingExpulsions = new Map<string, string>();
   private pendingExpulsionSpeech = new Map<string, { playerId: string; until: number }>();
   /** npcId -> (outroId -> laço). */
@@ -528,7 +817,10 @@ export class NpcAiController {
     this.talkExchanges.clear();
     this.pendingFollowOrders.clear();
     this.pendingRestOrders.clear();
+    this.pendingFishOrders.clear();
+    this.pendingMineOrders.clear();
     this.pendingTalkOrders.clear();
+    this.outCoopBonds = [];
     this.pendingExpulsions.clear();
     this.pendingExpulsionSpeech.clear();
     this.bonds.clear();
@@ -542,12 +834,193 @@ export class NpcAiController {
   }
 
   /** Dá para oferecer "descansar" a este NPC? (cama livre e sem ter acabado de descansar) */
-  canOfferRest(npcId: string, sceneMinis: MiniatureData[]): boolean {
+  canOfferRest(
+    npcId: string,
+    sceneMinis: MiniatureData[],
+    actor?: MiniatureData,
+    ignoreCooldown = false
+  ): boolean {
     const brain = this.brains.get(npcId);
-    if (brain && performance.now() < (brain.restCooldownUntil ?? 0)) return false;
+    if (!ignoreCooldown && brain && performance.now() < (brain.restCooldownUntil ?? 0)) return false;
     const minis: Record<string, MiniatureData> = {};
     for (const m of sceneMinis) minis[m.id] = m;
-    return sceneMinis.some((m) => isBedMini(m) && freeBedSlot(m, minis, npcId) !== undefined);
+    if (actor) minis[actor.id] = actor;
+    return sceneMinis.some((m) => isBedMini(m) && freeBedSlot(m, minis, npcId, actor) !== undefined);
+  }
+
+  /** Há local de pesca acessível (água ou estação de pesca) nesta cena? */
+  canOfferFish(
+    npc: MiniatureData,
+    sceneMinis: MiniatureData[],
+    tiles?: RoomState['tiles'],
+    ignoreCooldown = false
+  ): boolean {
+    if (isShopVendorMini(npc) || npc.sheet?.isMonster) return false;
+    const brain = this.brains.get(npc.id);
+    if (!ignoreCooldown && brain && performance.now() < (brain.fishCooldownUntil ?? 0)) return false;
+    const hasStation = sceneMinis.some((m) => isFishingPropMini(m) && dist(npc, m) <= 22);
+    return (hasStation && sceneHasWaterNear(tiles, npc, 26)) || sceneHasWaterNear(tiles, npc, 18);
+  }
+
+  /** Há veio de minério disponível nesta cena? */
+  canOfferMine(
+    npc: MiniatureData,
+    sceneMinis: MiniatureData[],
+    ignoreCooldown = false
+  ): boolean {
+    if (isShopVendorMini(npc) || npc.sheet?.isMonster) return false;
+    const brain = this.brains.get(npc.id);
+    if (!ignoreCooldown && brain && performance.now() < (brain.mineCooldownUntil ?? 0)) return false;
+    const nowMs = Date.now();
+    return sceneMinis.some((m) => isMiningRockMini(m, nowMs) && dist(npc, m) <= 22);
+  }
+
+  /** Contexto social instantâneo do salão/cena para o cérebro autônomo. */
+  socialContextFor(
+    npc: MiniatureData,
+    sceneId: string,
+    sceneMinis: MiniatureData[],
+    allMinis: Record<string, MiniatureData>,
+    tiles?: RoomState['tiles']
+  ) {
+    const now = performance.now();
+    const brain = this.brains.get(npc.id);
+    const livingNpcs = sceneMinis.filter(
+      (m) => !m.isPropOnly && !isTrainingDummyMini(m) && Number(m.hp ?? 1) > 0 && !m.sheet?.isMonster
+    );
+    const hasSeat = sceneMinis.some(
+      (m) => isChairMini(m) && freeChairSlot(m, allMinis, npc.id) !== undefined
+    );
+    const hasDrink =
+      (!brain || now >= (brain.drinkCooldownUntil ?? 0)) &&
+      sceneMinis.some((m) => isDrinkSourceMini(m));
+    const hasFishing = this.canOfferFish(npc, sceneMinis, tiles);
+    const hasMining = this.canOfferMine(npc, sceneMinis);
+    const hasBed = this.canOfferRest(npc.id, sceneMinis, npc);
+    const activeSingerId = this.activeSingerInScene(sceneId, allMinis, npc.id);
+    const activeDancerId = this.activeDancerInScene(sceneId, allMinis, npc.id);
+    const canSing =
+      !activeSingerId &&
+      (!brain || now >= (brain.singCooldownUntil ?? 0)) &&
+      livingNpcs.length >= 2 &&
+      isEligibleSinger(npc, [npc, ...livingNpcs]);
+    const gatheringTargetId = this.activeGatherTargetInScene(npc, sceneMinis);
+    const sameClanNearbyIds: string[] = [];
+    const rivalClanNearbyIds: string[] = [];
+    const trustedNearbyIds: string[] = [];
+    let trustedCoopActivity:
+      | { kind: 'fish' | 'mine' | 'rest'; partnerId: string; partnerName: string }
+      | undefined;
+    let bestCoopScore = Number.NEGATIVE_INFINITY;
+
+    for (const other of livingNpcs) {
+      if (other.id === npc.id) continue;
+      const rel = clanRelation(npc, other);
+      if (rel === 'same') sameClanNearbyIds.push(other.id);
+      else if (rel === 'rival') rivalClanNearbyIds.push(other.id);
+      const trusted = trustsForCoop(npc, other);
+      if (trusted) {
+        trustedNearbyIds.push(other.id);
+        const ob = this.brains.get(other.id);
+        const d = dist(npc, other);
+        if (d <= 20) {
+          const trustVal = getNpcRelationship(npc, other).trust + (npc.recruitedPlayerMiniId === other.id ? 40 : 0);
+          const isFishingNow =
+            other.activityPose === 'fishing' || ob?.mode === 'fish' || ob?.mode === 'seek-fish';
+          const isMiningNow =
+            other.activityPose === 'mining' || ob?.mode === 'mine' || ob?.mode === 'seek-mine';
+          const isRestingNow =
+            other.pose === 'lying' || ob?.mode === 'rest' || ob?.mode === 'seek-rest';
+          const score = trustVal - d * 2 + (isHumanPlayerMini(other) ? 18 : 0);
+          if (isFishingNow && hasFishing && score > bestCoopScore) {
+            bestCoopScore = score;
+            trustedCoopActivity = { kind: 'fish', partnerId: other.id, partnerName: other.name };
+          } else if (isMiningNow && hasMining && score > bestCoopScore) {
+            bestCoopScore = score;
+            trustedCoopActivity = { kind: 'mine', partnerId: other.id, partnerName: other.name };
+          } else if (isRestingNow && hasBed && score > bestCoopScore) {
+            bestCoopScore = score;
+            trustedCoopActivity = { kind: 'rest', partnerId: other.id, partnerName: other.name };
+          }
+        }
+      }
+    }
+    return {
+      hasSeat,
+      hasDrink,
+      hasFishing,
+      hasMining,
+      hasActiveSinger: Boolean(activeSingerId),
+      activeSingerId,
+      hasActiveDancer: Boolean(activeDancerId),
+      activeDancerId,
+      canSing,
+      hasGathering: Boolean(gatheringTargetId),
+      gatheringTargetId,
+      sameClanNearbyIds,
+      rivalClanNearbyIds,
+      trustedNearbyIds,
+      trustedCoopActivity,
+      sceneNpcCount: livingNpcs.length + 1,
+    };
+  }
+
+  private activeSingerInScene(
+    sceneId: string,
+    minis: Record<string, MiniatureData>,
+    exceptId?: string
+  ): string | undefined {
+    for (const [otherId, otherBrain] of this.brains.entries()) {
+      if (otherId === exceptId) continue;
+      if (otherBrain.mode !== 'sing' && otherBrain.mode !== 'seek-sing') continue;
+      const other = minis[otherId];
+      if (!other || (other.sceneId || otherBrain.lastSceneId) !== sceneId) continue;
+      if (Number(other.hp ?? 1) <= 0) continue;
+      return otherId;
+    }
+    return undefined;
+  }
+
+  private activeDancerInScene(
+    sceneId: string,
+    minis: Record<string, MiniatureData>,
+    exceptId?: string
+  ): string | undefined {
+    for (const [otherId, otherBrain] of this.brains.entries()) {
+      if (otherId === exceptId) continue;
+      if (otherBrain.mode !== 'dance' && otherBrain.mode !== 'seek-dance') continue;
+      const other = minis[otherId];
+      if (!other || (other.sceneId || otherBrain.lastSceneId) !== sceneId) continue;
+      if (Number(other.hp ?? 1) <= 0) continue;
+      return otherId;
+    }
+    return undefined;
+  }
+
+  private activeGatherTargetInScene(
+    npc: MiniatureData,
+    sceneMinis: MiniatureData[]
+  ): string | undefined {
+    const candidates = sceneMinis.filter((other) => {
+      if (other.isPropOnly || other.id === npc.id || Number(other.hp ?? 1) <= 0) return false;
+      if (other.sheet?.isMonster) return false;
+      if (clanRelation(npc, other) === 'rival') return false;
+      const ob = this.brains.get(other.id);
+      return Boolean(
+        ob &&
+          (ob.mode === 'gather' ||
+            ob.mode === 'talk' ||
+            ob.mode === 'sit' ||
+            ob.mode === 'sing')
+      );
+    });
+    if (candidates.length === 0) return undefined;
+    candidates.sort((a, b) => {
+      const sameA = clanRelation(npc, a) === 'same' ? -100 : 0;
+      const sameB = clanRelation(npc, b) === 'same' ? -100 : 0;
+      return sameA + dist(npc, a) - (sameB + dist(npc, b));
+    });
+    return candidates[0].id;
   }
 
   /** O servidor avisa se há IA do provedor para os NPCs pensarem. */
@@ -613,8 +1086,15 @@ export class NpcAiController {
   /** Descrição curta do que o personagem está fazendo (vai no contexto da IA). */
   activityOf(miniId: string, minis: Record<string, MiniatureData>): NpcActivity {
     const brain = this.brains.get(miniId);
+    const mini = minis[miniId];
     const name = (id?: string) => (id && minis[id]?.name) || 'alguém';
-    if (!brain) return minis[miniId]?.pose === 'lying' ? 'deitado' : 'parado';
+    if (!brain) {
+      if (mini?.activityPose === 'fishing') return 'pescando na beira da água';
+      if (mini?.activityPose === 'mining') return 'minerando rocha';
+      if (mini?.pose === 'lying') return 'deitado descansando';
+      if (mini?.pose === 'sitting') return 'sentado';
+      return 'parado';
+    }
     switch (brain.mode) {
       case 'talk':
         return `conversando com ${name(brain.partnerId)}`;
@@ -624,6 +1104,40 @@ export class NpcAiController {
         return 'deitado descansando';
       case 'seek-rest':
         return 'indo descansar';
+      case 'fish':
+        return brain.coopPartnerId
+          ? `pescando junto com ${name(brain.coopPartnerId)}`
+          : 'pescando na beira da água';
+      case 'seek-fish':
+        return 'indo pescar';
+      case 'mine':
+        return brain.coopPartnerId
+          ? `minerando junto com ${name(brain.coopPartnerId)}`
+          : 'minerando minério';
+      case 'seek-mine':
+        return 'indo minerar';
+      case 'sit':
+        return minis[miniId]?.heldDrink ? 'sentado bebendo' : 'sentado relaxando';
+      case 'seek-sit':
+        return 'indo sentar';
+      case 'seek-drink':
+        return 'indo pegar uma bebida';
+      case 'gather':
+        return `reunido com o pessoal (${clanOf(minis[miniId]).label})`;
+      case 'seek-gather':
+        return 'indo se reunir com o grupo';
+      case 'dance':
+        return 'dançando animado no salão';
+      case 'seek-dance':
+        return 'indo dançar';
+      case 'sing':
+        return 'cantando para o salão';
+      case 'seek-sing':
+        return 'indo cantar para o pessoal';
+      case 'solitude':
+        return 'isolado no canto observando';
+      case 'seek-corner':
+        return 'procurando um canto sossegado';
       case 'follow':
         return brain.followKind === 'pursue' ? `perseguindo ${name(brain.followId)}` : `acompanhando ${name(brain.followId)}`;
       case 'sweep':
@@ -719,6 +1233,16 @@ export class NpcAiController {
         lastX: mini.x,
         lastZ: mini.z,
         lastSceneId: sceneId,
+        ...(isShopVendorMini(mini)
+          ? {
+              vendorPost: {
+                sceneId,
+                x: mini.x,
+                z: mini.z,
+                rotationY: Number.isFinite(mini.rotationY) ? mini.rotationY : 0,
+              },
+            }
+          : {}),
         engagedSince: 0,
         engageLimit: 0,
         ignoredUntil: {},
@@ -764,6 +1288,29 @@ export class NpcAiController {
     brain.targetId = undefined;
     brain.restBedId = undefined;
     brain.restSlot = undefined;
+    brain.restPartnerId = undefined;
+    brain.fishStandSpot = undefined;
+    brain.fishWaterSpot = undefined;
+    brain.fishStationId = undefined;
+    brain.mineRockId = undefined;
+    brain.activityPhase = undefined;
+    brain.nextPhaseAt = undefined;
+    brain.coopPartnerId = undefined;
+    brain.coopTrustAwarded = undefined;
+    brain.seatId = undefined;
+    brain.seatSlot = undefined;
+    brain.nextSipAt = undefined;
+    brain.drinkTargetId = undefined;
+    brain.gatherAnchor = undefined;
+    brain.gatherTargetId = undefined;
+    brain.nextSocialAt = undefined;
+    brain.danceSpot = undefined;
+    brain.nextDanceAt = undefined;
+    brain.singSpot = undefined;
+    brain.songIndex = undefined;
+    brain.songVerse = undefined;
+    brain.nextVerseAt = undefined;
+    brain.cornerSpot = undefined;
     brain.heldById = undefined;
     brain.heldUntil = undefined;
     brain.path = [];
@@ -1035,6 +1582,7 @@ export class NpcAiController {
 
   /** Ciúme/interesse: aproxima-se do jogador por alguns segundos para chamar atenção. */
   seekAttention(npc: MiniatureData, playerId: string, sceneId: string, ms = 15000): boolean {
+    if (isShopVendorMini(npc)) return false;
     const brain = this.brains.get(npc.id);
     if (!brain) return false;
     if (brain.mode === 'banished' || (brain.mode === 'follow' && brain.followKind === 'pursue')) return false;
@@ -1053,6 +1601,7 @@ export class NpcAiController {
 
   /** Ordem falada "me siga": segue continuamente, inclusive por portais. */
   followByOrder(npc: MiniatureData, playerId: string, sceneId: string): boolean {
+    if (isShopVendorMini(npc)) return false;
     const brain = this.brains.get(npc.id);
     if (!brain) {
       this.pendingFollowOrders.set(npc.id, playerId);
@@ -1091,12 +1640,38 @@ export class NpcAiController {
     return true;
   }
 
-  /** Pedido falado para procurar uma cama livre e descansar. */
-  restByOrder(npcId: string): boolean {
+  /** Pedido falado para procurar uma cama livre (ou assento/fogueira) e descansar. */
+  restByOrder(npcId: string, partnerId?: string): boolean {
     const brain = this.brains.get(npcId);
     if (brain?.mode === 'banished' || (brain?.mode === 'follow' && brain.followKind === 'pursue')) return false;
-    this.pendingRestOrders.add(npcId);
+    this.pendingRestOrders.set(npcId, partnerId);
+    if (brain) brain.nextStepAt = Math.min(brain.nextStepAt, performance.now());
     return true;
+  }
+
+  /** Pedido falado para ir pescar (sozinho ou acompanhando quem chamou). */
+  fishByOrder(npcId: string, partnerId?: string): boolean {
+    const brain = this.brains.get(npcId);
+    if (brain?.mode === 'banished' || (brain?.mode === 'follow' && brain.followKind === 'pursue')) return false;
+    this.pendingFishOrders.set(npcId, partnerId);
+    if (brain) brain.nextStepAt = Math.min(brain.nextStepAt, performance.now());
+    return true;
+  }
+
+  /** Pedido falado para ir minerar (sozinho ou acompanhando quem chamou). */
+  mineByOrder(npcId: string, partnerId?: string): boolean {
+    const brain = this.brains.get(npcId);
+    if (brain?.mode === 'banished' || (brain?.mode === 'follow' && brain.followKind === 'pursue')) return false;
+    this.pendingMineOrders.set(npcId, partnerId);
+    if (brain) brain.nextStepAt = Math.min(brain.nextStepAt, performance.now());
+    return true;
+  }
+
+  /** Vínculos de confiança gerados quando NPCs compartilham pesca, mineração ou descanso. */
+  drainCoopBonds(): NpcCoopBondEvent[] {
+    const out = this.outCoopBonds;
+    this.outCoopBonds = [];
+    return out;
   }
 
   /** Pedido para procurar outro NPC no cenário e iniciar uma conversa. */
@@ -1158,7 +1733,7 @@ export class NpcAiController {
     return out;
   }
 
-  /** Fala uma linha da situacao, respeitando um intervalo entre falas. */
+  /** Dispara uma intenção de fala para o gateway gerar via IA (sem frases prontas). */
   private say(
     brain: Brain,
     mini: MiniatureData,
@@ -1171,12 +1746,10 @@ export class NpcAiController {
   ): boolean {
     if (now - brain.lastSpokeAt < Math.max(cooldownMs, MIN_SPEECH_GAP_MS)) return false;
     if (Math.random() > chance) return false;
-    const text = pickLine(mini, situation);
-    if (!text) return false;
     brain.lastSpokeAt = now;
     this.outSpeech.push({
       miniId: mini.id,
-      text,
+      text: '',
       sceneId,
       shout: SHOUT_SITUATIONS.has(situation),
       voice: voiceFor(mini, situation),
@@ -1293,22 +1866,35 @@ export class NpcAiController {
       const sceneId = sceneOf(mini);
       const here: Cell = { x: mini.x, z: mini.z };
 
+      const isShopVendor = isShopVendorMini(mini);
       let brain = this.ensureBrain(mini, sceneId, now);
+      if (isShopVendor && !brain.vendorPost) {
+        brain.vendorPost = {
+          sceneId,
+          x: mini.x,
+          z: mini.z,
+          rotationY: Number.isFinite(mini.rotationY) ? mini.rotationY : 0,
+        };
+      }
       const pendingFollowId = this.pendingFollowOrders.get(id);
       if (pendingFollowId) {
-        brain.orderedFollowId = pendingFollowId;
-        this.startFollow(brain, mini, sceneId, pendingFollowId, 'casual', now);
-        brain.followUntil = Number.POSITIVE_INFINITY;
+        if (!isShopVendor) {
+          brain.orderedFollowId = pendingFollowId;
+          this.startFollow(brain, mini, sceneId, pendingFollowId, 'casual', now);
+          brain.followUntil = Number.POSITIVE_INFINITY;
+        }
         this.pendingFollowOrders.delete(id);
       }
       const pendingExpulsionId = this.pendingExpulsions.get(id);
       if (pendingExpulsionId) {
-        brain.mode = 'banished';
-        brain.banishedById = pendingExpulsionId;
-        brain.banishedUntil = now + 60000;
-        brain.banishedTargetScene = undefined;
-        brain.path = [];
-        brain.nextStepAt = now;
+        if (!isShopVendor) {
+          brain.mode = 'banished';
+          brain.banishedById = pendingExpulsionId;
+          brain.banishedUntil = now + 60000;
+          brain.banishedTargetScene = undefined;
+          brain.path = [];
+          brain.nextStepAt = now;
+        }
         this.pendingExpulsions.delete(id);
       }
       const pendingSpeech = this.pendingExpulsionSpeech.get(id);
@@ -1321,23 +1907,35 @@ export class NpcAiController {
       }
 
       // Mestre moveu este personagem na mao: respeita, cancela a viagem e
-      // espera um pouco.
+      // espera um pouco (para NPC de loja, atualiza o posto fixo na nova posição).
       if (brain.lastX !== mini.x || brain.lastZ !== mini.z || brain.lastSceneId !== sceneId) {
         this.setIdle(brain, now, 4000, 7000);
         brain.trip = undefined;
         brain.lastX = mini.x;
         brain.lastZ = mini.z;
         brain.lastSceneId = sceneId;
+        if (isShopVendor) {
+          brain.vendorPost = {
+            sceneId,
+            x: mini.x,
+            z: mini.z,
+            rotationY: Number.isFinite(mini.rotationY) ? mini.rotationY : 0,
+          };
+        }
       }
       if (!mini.aiUsePortals && brain.trip && brain.trip.phase === 'going') {
         brain.trip = undefined;
         if (brain.mode === 'portal') this.setIdle(brain, now, 1000, 2000);
       }
 
-      // Combate por turnos neste mapa: fora da própria vez, fica parado.
+      // Combate por turnos neste mapa: apenas quem PARTICIPA do combate fica
+      // travado esperando a vez; observadores de fora continuam sua rotina.
       const combat = this.combat;
       const inCombatScene = Boolean(combat && combat.sceneId === sceneId);
-      if (inCombatScene && combat!.activeId !== id) {
+      const isCombatParticipant = Boolean(
+        inCombatScene && combat!.participantIds.includes(id)
+      );
+      if (isCombatParticipant && combat!.activeId !== id) {
         brain.path = [];
         continue;
       }
@@ -1354,7 +1952,8 @@ export class NpcAiController {
       const nearestPlayer = this.pickPreferredPlayer(mini, here, players);
 
       const emit = (x: number, z: number, rotationY: number, toSceneId = sceneId) => {
-        const stoodUp = mini.pose === 'lying';
+        const stoodUp = mini.pose === 'lying' || mini.pose === 'sitting';
+        const clearedActivity = Boolean(mini.activityPose || mini.activityTarget);
         const next = {
           ...mini,
           x,
@@ -1363,6 +1962,14 @@ export class NpcAiController {
           sceneId: toSceneId,
           ...(stoodUp
             ? { pose: 'standing' as const, restingOnId: null, restingSlot: null }
+            : {}),
+          ...(clearedActivity
+            ? {
+                activityPose: null,
+                activityTarget: null,
+                activityPhase: null,
+                activityPhaseStartedAt: null,
+              }
             : {}),
         };
         minis[id] = next;
@@ -1384,22 +1991,127 @@ export class NpcAiController {
           ...(stoodUp
             ? { pose: 'standing' as const, restingOnId: null, restingSlot: null }
             : {}),
+          ...(clearedActivity
+            ? {
+                activityPose: null,
+                activityTarget: null,
+                activityPhase: null,
+                activityPhaseStartedAt: null,
+              }
+            : {}),
         });
       };
       const emitPose = (
-        pose: 'standing' | 'lying',
+        pose: 'standing' | 'sitting' | 'lying',
         restingOnId: string | null,
         restingSlot: number | null,
         x: number,
         z: number,
         rotationY: number
       ) => {
-        const next = { ...mini, x, z, rotationY, pose, restingOnId, restingSlot, sceneId };
+        const clearedActivity = Boolean(mini.activityPose || mini.activityTarget);
+        const next = {
+          ...mini,
+          x,
+          z,
+          rotationY,
+          pose,
+          restingOnId,
+          restingSlot,
+          sceneId,
+          ...(clearedActivity
+            ? {
+                activityPose: null,
+                activityTarget: null,
+                activityPhase: null,
+                activityPhaseStartedAt: null,
+              }
+            : {}),
+        };
         minis[id] = next;
         state.miniatures[id] = next;
         brain!.lastX = x;
         brain!.lastZ = z;
-        moves.push({ id, x, z, rotationY, sceneId, pose, restingOnId, restingSlot });
+        moves.push({
+          id,
+          x,
+          z,
+          rotationY,
+          sceneId,
+          pose,
+          restingOnId,
+          restingSlot,
+          ...(clearedActivity
+            ? {
+                activityPose: null,
+                activityTarget: null,
+                activityPhase: null,
+                activityPhaseStartedAt: null,
+              }
+            : {}),
+        });
+      };
+      const emitActivity = (
+        activityPose: MiniatureData['activityPose'],
+        activityTarget: MiniatureData['activityTarget'],
+        activityPhase: MiniatureData['activityPhase'],
+        rotationY = mini.rotationY
+      ) => {
+        const startedAt = activityPose ? Date.now() : null;
+        const next: MiniatureData = {
+          ...mini,
+          rotationY,
+          activityPose,
+          activityTarget,
+          activityPhase,
+          activityPhaseStartedAt: startedAt,
+        };
+        minis[id] = next;
+        state.miniatures[id] = next;
+        moves.push({
+          id,
+          x: mini.x,
+          z: mini.z,
+          rotationY,
+          sceneId,
+          activityPose,
+          activityTarget,
+          activityPhase,
+          activityPhaseStartedAt: startedAt,
+        });
+      };
+      const emitAction = (
+        kind: 'consume' | 'dance' | 'interact' | 'persuade',
+        opts: {
+          drinkUrl?: string;
+          heldDrink?: MiniatureData['heldDrink'];
+          rotationY?: number;
+        } = {}
+      ) => {
+        const seq = ++this.actionSeq;
+        const nextRot = opts.rotationY ?? mini.rotationY;
+        const actionAnim: NonNullable<MiniatureData['actionAnim']> = {
+          kind,
+          seq,
+          ...(opts.drinkUrl ? { drinkUrl: opts.drinkUrl } : {}),
+        };
+        const next: MiniatureData = {
+          ...mini,
+          rotationY: nextRot,
+          actionAnim,
+          ...(opts.heldDrink !== undefined ? { heldDrink: opts.heldDrink } : {}),
+        };
+        minis[id] = next;
+        state.miniatures[id] = next;
+        moves.push({
+          id,
+          x: mini.x,
+          z: mini.z,
+          rotationY: nextRot,
+          sceneId,
+          actionAnim,
+          ...(opts.heldDrink !== undefined ? { heldDrink: opts.heldDrink } : {}),
+        });
       };
       const faceTowards = (target: Cell) => {
         const rot = facing(here, target);
@@ -1507,9 +2219,12 @@ export class NpcAiController {
         return 'moving';
       };
 
-      // Combate por turnos: é a vez deste NPC. Anda até o deslocamento da
+      // Combate por turnos: é a vez deste NPC participante. Anda até o deslocamento da
       // ficha na direção do inimigo, ataca uma vez se alcançar e passa a vez.
-      if (inCombatScene && combat) {
+      if (isCombatParticipant && combat) {
+        if (mini.activityPose || mini.activityTarget) {
+          emitActivity(null, null, null);
+        }
         const key = combat.turnKey;
         const myBrain = brain;
         const pickTarget = (): MiniatureData | undefined => {
@@ -1633,24 +2348,70 @@ export class NpcAiController {
         continue;
       }
 
-      if (this.pendingRestOrders.delete(id)) {
+      if (this.pendingRestOrders.has(id)) {
+        const restPartnerId = this.pendingRestOrders.get(id);
+        this.pendingRestOrders.delete(id);
+        const restPartner = restPartnerId ? minis[restPartnerId] : undefined;
+        const anchor = restPartner && sceneOf(restPartner) === sceneId ? restPartner : here;
         const freeBed = sameScene
           .filter(
             (candidate) =>
               isBedMini(candidate) &&
-              dist(here, candidate) <= 12 &&
-              freeBedSlot(candidate, minis, mini.id) !== undefined
+              dist(here, candidate) <= 24 &&
+              freeBedSlot(candidate, minis, mini.id, mini) !== undefined
           )
-          .sort((a, b) => dist(here, a) - dist(here, b))[0];
+          .sort((a, b) => dist(anchor, a) - dist(anchor, b))[0];
         if (freeBed) {
+          if (mini.activityPose) emitActivity(null, null, null);
           brain.mode = 'seek-rest';
           brain.restBedId = freeBed.id;
-          brain.restSlot = freeBedSlot(freeBed, minis, mini.id);
-          brain.until = now + 25000;
+          brain.restSlot = freeBedSlot(freeBed, minis, mini.id, mini);
+          brain.restPartnerId = restPartnerId;
+          brain.restMs = rand(50000, 90000);
+          brain.until = now + 32000;
           brain.heldById = undefined;
           brain.heldUntil = undefined;
           brain.path = [];
+        } else {
+          // Sem cama no mapa atual: descansa numa cadeira/banco ou perto da fogueira.
+          if (mini.activityPose) emitActivity(null, null, null);
+          brain.heldById = undefined;
+          brain.heldUntil = undefined;
+          if (!this.startSitPreference(brain, mini, state, sameScene, minis, here, now, canOccupy, false)) {
+            const hearth = sameScene
+              .filter((m) => isHearthMini(m))
+              .sort((a, b) => dist(here, a) - dist(here, b))[0];
+            if (hearth) {
+              this.startGatherAround(brain, mini, state, sameScene, minis, here, now, canOccupy, hearth);
+            }
+          }
         }
+      }
+
+      if (this.pendingFishOrders.has(id)) {
+        const fishPartnerId = this.pendingFishOrders.get(id);
+        this.pendingFishOrders.delete(id);
+        const partner = fishPartnerId && minis[fishPartnerId] && sceneOf(minis[fishPartnerId]) === sceneId
+          ? minis[fishPartnerId]
+          : undefined;
+        brain.heldById = undefined;
+        brain.heldUntil = undefined;
+        brain.fishCooldownUntil = 0;
+        if (mini.activityPose) emitActivity(null, null, null);
+        this.startFishing(brain, mini, state, sameScene, minis, here, now, canOccupy, partner);
+      }
+
+      if (this.pendingMineOrders.has(id)) {
+        const minePartnerId = this.pendingMineOrders.get(id);
+        this.pendingMineOrders.delete(id);
+        const partner = minePartnerId && minis[minePartnerId] && sceneOf(minis[minePartnerId]) === sceneId
+          ? minis[minePartnerId]
+          : undefined;
+        brain.heldById = undefined;
+        brain.heldUntil = undefined;
+        brain.mineCooldownUntil = 0;
+        if (mini.activityPose) emitActivity(null, null, null);
+        this.startMining(brain, mini, state, sameScene, minis, here, now, canOccupy, partner);
       }
 
       const orderedTalkTargetId = this.pendingTalkOrders.get(id);
@@ -1792,6 +2553,7 @@ export class NpcAiController {
       if (brain.heldUntil && !(brain.mode === 'follow' && brain.followKind === 'pursue')) {
         const holder = brain.heldById ? minis[brain.heldById] : undefined;
         if (now < brain.heldUntil && holder && sceneOf(holder) === sceneId && dist(here, holder) <= 4) {
+          if (mini.activityPose || mini.activityTarget) emitActivity(null, null, null);
           faceTowards(holder);
           brain.path = [];
           brain.nextStepAt = now + 400;
@@ -1799,6 +2561,109 @@ export class NpcAiController {
         }
         brain.heldUntil = undefined;
         brain.heldById = undefined;
+      }
+
+      // 0-loja. NPCs de loja e ferraria NUNCA saem da loja/posto (exceto se forem
+      // atacados em combate por turnos ativo; ao terminar, voltam para o balcão/forja).
+      if (isShopVendor && !isCombatParticipant) {
+        this.pendingRestOrders.delete(id);
+        this.pendingFishOrders.delete(id);
+        this.pendingMineOrders.delete(id);
+        this.pendingTalkOrders.delete(id);
+        this.pendingDecisions.delete(id);
+        brain.thinkPending = false;
+        brain.orderedFollowId = undefined;
+        brain.trip = undefined;
+        brain.banishedById = undefined;
+        brain.banishedUntil = undefined;
+        brain.missingId = undefined;
+        if (brain.mode !== 'idle' && brain.mode !== 'watch' && brain.mode !== 'talk') {
+          this.clearTask(brain);
+          brain.mode = 'idle';
+          brain.path = [];
+        }
+        const post = brain.vendorPost || {
+          sceneId,
+          x: mini.x,
+          z: mini.z,
+          rotationY: Number.isFinite(mini.rotationY) ? mini.rotationY : 0,
+        };
+        brain.vendorPost = post;
+
+        // Se por qualquer motivo foi parar em outro cenário, volta imediatamente para a loja.
+        if (post.sceneId !== sceneId) {
+          const homeState = sceneStateCache.get(post.sceneId) || sceneState(post.sceneId);
+          const spot =
+            this.arrivalCell(homeState, mini, { x: post.x, z: post.z }, canOccupy, minis) ||
+            { x: post.x, z: post.z };
+          emit(spot.x, spot.z, post.rotationY, post.sceneId);
+          brain.path = [];
+          brain.nextStepAt = now + 500;
+          continue;
+        }
+
+        // Se saiu do posto (ex.: após combate ou empurrão), caminha de volta ao balcão/forja.
+        if (dist(here, post) > 0.65) {
+          if (brain.path.length === 0 || dist(brain.path[brain.path.length - 1], post) > 0.85) {
+            brain.path = this.findPath(
+              state,
+              mini,
+              here,
+              (c) => dist(c, post) <= 0.65,
+              canOccupy,
+              minis,
+              true
+            );
+          }
+          if (stepAlongPath(true)) {
+            continue;
+          }
+          // Caminho bloqueado por alguém no balcão: encosta no ponto livre mais próximo do posto.
+          const nearPost = this.arrivalCell(state, mini, { x: post.x, z: post.z }, canOccupy, minis);
+          if (nearPost && dist(nearPost, post) < dist(here, post) - 0.25) {
+            emit(nearPost.x, nearPost.z, post.rotationY);
+          } else {
+            emit(mini.x, mini.z, post.rotationY);
+          }
+          brain.path = [];
+          brain.nextStepAt = now + 900;
+          continue;
+        }
+
+        // No posto da loja: olha e cumprimenta clientes próximos sem sair do lugar.
+        if (nearestPlayer && nearestPlayer.d <= NPC_WATCH_RADIUS) {
+          const startingWatch = brain.mode !== 'watch' || brain.targetId !== nearestPlayer.p.id;
+          brain.mode = 'watch';
+          brain.targetId = nearestPlayer.p.id;
+          if (startingWatch) {
+            this.say(brain, mini, sceneId, 'greet', now, 0.7, 9000, nearestPlayer.p.id);
+          }
+          faceTowards(nearestPlayer.p);
+          brain.path = [];
+          brain.nextStepAt = now + 400;
+          continue;
+        }
+        if (brain.mode === 'talk') {
+          const partner = brain.partnerId ? minis[brain.partnerId] : undefined;
+          if (!partner || sceneOf(partner) !== sceneId || dist(here, partner) > ADJACENT || now >= brain.until) {
+            this.endTalk(brain, now);
+          } else {
+            faceTowards(partner);
+            brain.nextStepAt = now + 600;
+            continue;
+          }
+        }
+        if (brain.mode === 'watch') {
+          brain.mode = 'idle';
+          brain.targetId = undefined;
+        }
+        if (now >= brain.lookAroundAt) {
+          brain.lookAroundAt = now + rand(3500, 7000);
+          const glance = (Math.random() < 0.5 ? -1 : 1) * rand(0.15, 0.55);
+          emit(mini.x, mini.z, post.rotationY + glance);
+        }
+        brain.nextStepAt = now + 450;
+        continue;
       }
 
       // 0a. Perseguindo quem atacou. Nunca ataca sozinho.
@@ -2618,12 +3483,33 @@ export class NpcAiController {
         }
         if (brain.mode === 'chase') this.setIdle(brain, now, 1500, 3500);
       } else {
+        // NPCs entretidos no salão (sentados, dançando, cantando, reunidos ou
+        // pegando bebida) mantêm a cena viva mesmo quando um jogador passa perto.
+        const busyInSocialLife =
+          brain.mode === 'seek-rest' ||
+          brain.mode === 'rest' ||
+          brain.mode === 'seek-fish' ||
+          brain.mode === 'fish' ||
+          brain.mode === 'seek-mine' ||
+          brain.mode === 'mine' ||
+          brain.mode === 'sit' ||
+          brain.mode === 'seek-sit' ||
+          brain.mode === 'seek-drink' ||
+          brain.mode === 'gather' ||
+          brain.mode === 'seek-gather' ||
+          brain.mode === 'dance' ||
+          brain.mode === 'seek-dance' ||
+          brain.mode === 'sing' ||
+          brain.mode === 'seek-sing' ||
+          brain.mode === 'solitude' ||
+          brain.mode === 'seek-corner';
         const watched =
           brain.mode === 'watch'
             ? players.find((p) => p.id === brain!.targetId)
             : undefined;
-        const target =
-          watched && dist(here, watched) <= NPC_WATCH_RELEASE
+        const target = busyInSocialLife
+          ? undefined
+          : watched && dist(here, watched) <= NPC_WATCH_RELEASE
             ? watched
             : nearestPlayer && nearestPlayer.d <= NPC_WATCH_RADIUS
               ? nearestPlayer.p
@@ -2719,13 +3605,15 @@ export class NpcAiController {
       }
 
       // 3b. Descanso autônomo: aproxima-se de uma cama livre, deita e fica
-      // nela por alguns segundos. A cama é ocupada por apenas uma IA por vez.
+      // nela por alguns segundos. A cama é ocupada por apenas uma IA por vez
+      // (ou compartilhada em cama de casal com alguém em quem confia).
       if (brain.mode === 'seek-rest') {
         const bed = brain.restBedId ? minis[brain.restBedId] : undefined;
-        const slot = bed ? freeBedSlot(bed, minis, mini.id) : undefined;
+        const slot = bed ? freeBedSlot(bed, minis, mini.id, mini) : undefined;
         if (!bed || !isBedMini(bed) || sceneOf(bed) !== sceneId || slot === undefined || now >= brain.until) {
           brain.restBedId = undefined;
           brain.restSlot = undefined;
+          brain.restPartnerId = undefined;
           this.setIdle(brain, now, 1500, 3000);
           continue;
         }
@@ -2748,11 +3636,27 @@ export class NpcAiController {
           );
           brain.mode = 'rest';
           brain.restSlot = slot;
-          // Descanso de verdade (2-4 min): antes levantava em 15-30 s e a IA
-          // decidia deitar de novo, num sobe-e-desce sem fim.
-          brain.until = now + (brain.restMs || rand(120000, 240000));
+          brain.coopTrustAwarded = false;
+          brain.until = now + (brain.restMs || rand(50000, 95000));
           brain.restMs = undefined;
           brain.path = [];
+          const restAlly = sameScene.find(
+            (m) =>
+              !m.isPropOnly &&
+              m.pose === 'lying' &&
+              dist(bed, m) <= 6 &&
+              trustsForCoop(mini, m)
+          );
+          this.say(
+            brain,
+            mini,
+            sceneId,
+            restAlly || brain.restPartnerId ? 'coopActivity' : 'rest',
+            now,
+            0.45,
+            14000,
+            restAlly?.id || brain.restPartnerId
+          );
           brain.nextStepAt = now + 600;
           continue;
         }
@@ -2770,6 +3674,7 @@ export class NpcAiController {
         if (!stepAlongPath(true)) {
           brain.restBedId = undefined;
           brain.restSlot = undefined;
+          brain.restPartnerId = undefined;
           this.setIdle(brain, now, 2000, 4000);
         }
         continue;
@@ -2778,6 +3683,19 @@ export class NpcAiController {
       if (brain.mode === 'rest') {
         const bed = brain.restBedId ? minis[brain.restBedId] : undefined;
         if (bed && now < brain.until) {
+          if (!brain.coopTrustAwarded) {
+            const restingBuddy = sameScene.find(
+              (m) =>
+                !m.isPropOnly &&
+                (m.pose === 'lying' || m.id === brain!.restPartnerId) &&
+                dist(bed, m) <= 6.5 &&
+                trustsForCoop(mini, m)
+            );
+            if (restingBuddy) {
+              brain.coopTrustAwarded = true;
+              this.outCoopBonds.push({ npcId: id, partnerId: restingBuddy.id, activity: 'rest' });
+            }
+          }
           brain.nextStepAt = now + 500;
           continue;
         }
@@ -2794,8 +3712,676 @@ export class NpcAiController {
         );
         brain.restBedId = undefined;
         brain.restSlot = undefined;
-        brain.restCooldownUntil = now + rand(300000, 480000);
+        brain.restPartnerId = undefined;
+        brain.coopTrustAwarded = undefined;
+        brain.restCooldownUntil = now + rand(95000, 165000);
         this.setIdle(brain, now, 2500, 5000);
+        continue;
+      }
+
+      // 3b2. Pescaria 3D autônoma e cooperativa (vara, linha, boia e peixe animados).
+      if (brain.mode === 'seek-fish') {
+        const stand = brain.fishStandSpot;
+        if (!stand || now >= brain.until) {
+          this.setIdle(brain, now, 1500, 3000);
+          continue;
+        }
+        const waterHere =
+          dist(here, stand) <= 0.85
+            ? brain.fishWaterSpot || findBestWaterTargetFrom(state.tiles, here)
+            : undefined;
+        if (waterHere) {
+          const rot = facing(here, waterHere);
+          brain.mode = 'fish';
+          brain.fishWaterSpot = waterHere;
+          brain.until = now + rand(40000, 72000);
+          brain.activityPhase = 'bait';
+          brain.nextPhaseAt = now + 950;
+          brain.coopTrustAwarded = false;
+          brain.path = [];
+          emitActivity(
+            'fishing',
+            {
+              stationId: brain.fishStationId || '',
+              x: waterHere.x,
+              z: waterHere.z,
+              originX: mini.x,
+              originZ: mini.z,
+            },
+            'bait',
+            rot
+          );
+          const partner = brain.coopPartnerId ? minis[brain.coopPartnerId] : undefined;
+          this.say(
+            brain,
+            mini,
+            sceneId,
+            partner && sceneOf(partner) === sceneId ? 'coopActivity' : 'fish',
+            now,
+            partner ? 0.72 : 0.42,
+            14000,
+            partner?.id
+          );
+          brain.nextStepAt = now + 450;
+          continue;
+        }
+        if (brain.path.length === 0 || dist(brain.path[brain.path.length - 1], stand) > 0.85) {
+          brain.path = this.findPath(
+            state,
+            mini,
+            here,
+            (c) => dist(c, stand) <= 0.75,
+            canOccupy,
+            minis,
+            true
+          );
+        }
+        if (!stepAlongPath(true)) {
+          // Mesmo se o ponto exato foi ocupado, pesca daqui se estiver em chão seco/píer com água ao alcance!
+          const fallbackWater = !isOpenWaterTile(state.tiles, here.x, here.z)
+            ? findBestWaterTargetFrom(state.tiles, here)
+            : undefined;
+          if (fallbackWater) {
+            brain.fishStandSpot = { x: here.x, z: here.z };
+            brain.fishWaterSpot = fallbackWater;
+            brain.nextStepAt = now + 200;
+          } else {
+            this.setIdle(brain, now, 2000, 4000);
+          }
+        }
+        continue;
+      }
+
+      if (brain.mode === 'fish') {
+        const water = brain.fishWaterSpot;
+        if (!water || now >= brain.until) {
+          if (mini.activityPose) emitActivity(null, null, null);
+          brain.fishCooldownUntil = now + rand(48000, 90000);
+          this.setIdle(brain, now, 2500, 5000);
+          continue;
+        }
+        if (now >= (brain.nextPhaseAt || 0)) {
+          const cur = brain.activityPhase || 'bait';
+          let nextPhase: 'bait' | 'cast' | 'waiting' | 'bite' | 'reel' = 'bait';
+          let durationMs = 950;
+          if (cur === 'bait') {
+            nextPhase = 'cast';
+            durationMs = 1080;
+          } else if (cur === 'cast') {
+            nextPhase = 'waiting';
+            durationMs = rand(4600, 8200);
+          } else if (cur === 'waiting') {
+            nextPhase = 'bite';
+            durationMs = rand(1550, 2350);
+          } else if (cur === 'bite') {
+            nextPhase = 'reel';
+            durationMs = 1650;
+            this.say(brain, mini, sceneId, 'fish', now, 0.32, 18000, brain.coopPartnerId);
+          } else {
+            nextPhase = 'bait';
+            durationMs = 950;
+            if (!brain.coopTrustAwarded) {
+              const fishingBuddy = sameScene.find(
+                (m) =>
+                  !m.isPropOnly &&
+                  (m.activityPose === 'fishing' || m.id === brain!.coopPartnerId) &&
+                  dist(here, m) <= 7 &&
+                  trustsForCoop(mini, m)
+              );
+              if (fishingBuddy) {
+                brain.coopTrustAwarded = true;
+                this.outCoopBonds.push({ npcId: id, partnerId: fishingBuddy.id, activity: 'fish' });
+              }
+            }
+          }
+          brain.activityPhase = nextPhase;
+          brain.nextPhaseAt = now + durationMs;
+          emitActivity(
+            'fishing',
+            {
+              stationId: brain.fishStationId || '',
+              x: water.x,
+              z: water.z,
+              originX: mini.x,
+              originZ: mini.z,
+            },
+            nextPhase,
+            facing(here, water)
+          );
+        }
+        brain.nextStepAt = Math.min(brain.nextPhaseAt || now + 500, now + 500);
+        continue;
+      }
+
+      // 3b3. Mineração 3D autônoma e cooperativa (picareta, impactos, faíscas e lascas).
+      if (brain.mode === 'seek-mine') {
+        const rock = brain.mineRockId ? minis[brain.mineRockId] : undefined;
+        if (!rock || sceneOf(rock) !== sceneId || !isMiningRockMini(rock) || now >= brain.until) {
+          this.setIdle(brain, now, 1500, 3000);
+          continue;
+        }
+        const besideRock = (cell: Cell) =>
+          cellsToMiniArea(rock, Math.round(cell.x), Math.round(cell.z)) <= 1 ||
+          dist(cell, rock) <= Math.max(1.5, (rock.footprint || 1) * 0.5 + 1.05);
+        if (besideRock(here)) {
+          const rot = facing(here, rock);
+          brain.mode = 'mine';
+          brain.until = now + rand(34000, 60000);
+          brain.activityPhase = 'ready';
+          brain.nextPhaseAt = now + 700;
+          brain.coopTrustAwarded = false;
+          brain.path = [];
+          emitActivity(
+            'mining',
+            {
+              stationId: rock.id,
+              x: rock.x,
+              z: rock.z,
+              originX: mini.x,
+              originZ: mini.z,
+            },
+            'ready',
+            rot
+          );
+          const partner = brain.coopPartnerId ? minis[brain.coopPartnerId] : undefined;
+          this.say(
+            brain,
+            mini,
+            sceneId,
+            partner && sceneOf(partner) === sceneId ? 'coopActivity' : 'mine',
+            now,
+            partner ? 0.72 : 0.42,
+            14000,
+            partner?.id
+          );
+          brain.nextStepAt = now + 400;
+          continue;
+        }
+        if (brain.path.length === 0 || !besideRock(brain.path[brain.path.length - 1])) {
+          brain.path = this.findPath(state, mini, here, besideRock, canOccupy, minis, true);
+        }
+        if (!stepAlongPath(true)) {
+          this.setIdle(brain, now, 2000, 4000);
+        }
+        continue;
+      }
+
+      if (brain.mode === 'mine') {
+        const rock = brain.mineRockId ? minis[brain.mineRockId] : undefined;
+        if (!rock || sceneOf(rock) !== sceneId || !isMiningRockMini(rock) || now >= brain.until) {
+          if (mini.activityPose) emitActivity(null, null, null);
+          brain.mineCooldownUntil = now + rand(48000, 90000);
+          this.setIdle(brain, now, 2500, 5000);
+          continue;
+        }
+        if (now >= (brain.nextPhaseAt || 0)) {
+          const cur = brain.activityPhase || 'ready';
+          const nextPhase: 'ready' | 'swing' = cur === 'swing' ? 'ready' : 'swing';
+          const durationMs = nextPhase === 'swing' ? 1160 : rand(900, 1550);
+          brain.activityPhase = nextPhase;
+          brain.nextPhaseAt = now + durationMs;
+          emitActivity(
+            'mining',
+            {
+              stationId: rock.id,
+              x: rock.x,
+              z: rock.z,
+              originX: mini.x,
+              originZ: mini.z,
+            },
+            nextPhase,
+            facing(here, rock)
+          );
+          if (nextPhase === 'ready' && !brain.coopTrustAwarded) {
+            const miningBuddy = sameScene.find(
+              (m) =>
+                !m.isPropOnly &&
+                (m.activityPose === 'mining' || m.id === brain!.coopPartnerId) &&
+                dist(here, m) <= 7.5 &&
+                trustsForCoop(mini, m)
+            );
+            if (miningBuddy) {
+              brain.coopTrustAwarded = true;
+              this.outCoopBonds.push({ npcId: id, partnerId: miningBuddy.id, activity: 'mine' });
+            }
+          }
+        }
+        brain.nextStepAt = Math.min(brain.nextPhaseAt || now + 450, now + 450);
+        continue;
+      }
+
+      // 3c. Pegando uma bebida (barril, balcão, prateleira, taverneiro ou mesa):
+      // equipa caneca/cálice 3D, dá um gole, brinda e segue para sentar/reunir.
+      if (brain.mode === 'seek-drink') {
+        const drinkSrc = brain.drinkTargetId ? minis[brain.drinkTargetId] : undefined;
+        const validSrc = drinkSrc && sceneOf(drinkSrc) === sceneId ? drinkSrc : undefined;
+        const besideDrink = (cell: Cell) =>
+          !validSrc
+            ? true
+            : validSrc.isPropOnly
+              ? cellsToMiniArea(validSrc, Math.round(cell.x), Math.round(cell.z)) <= 1
+              : dist(cell, validSrc) <= 1.8;
+        if (now >= brain.until) {
+          brain.drinkTargetId = undefined;
+          this.setIdle(brain, now, 1500, 3000);
+          continue;
+        }
+        if (besideDrink(here)) {
+          const drink = drinkForNpc(mini);
+          const rot = validSrc ? facing(here, validSrc) : mini.rotationY;
+          emitAction('consume', { drinkUrl: drink.modelUrl, heldDrink: drink, rotationY: rot });
+          const temp = temperamentOf(mini);
+          this.say(
+            brain,
+            mini,
+            sceneId,
+            temp === 'loner' || temp === 'grumpy' ? 'loner' : 'toast',
+            now,
+            0.78,
+            8000,
+            validSrc && !validSrc.isPropOnly ? validSrc.id : undefined
+          );
+          brain.drinkTargetId = undefined;
+          brain.drinkCooldownUntil = now + rand(40000, 75000);
+          brain.nextSipAt = now + rand(7000, 14000);
+
+          // Depois de pegar a bebida, age como humano: solitário vai para o canto;
+          // festivo pode dançar se houver cantor; os outros procuram mesa/roda.
+          const activeSinger = this.activeSingerInScene(sceneId, minis, id);
+          if (temp === 'loner' || temp === 'grumpy') {
+            this.startSolitudeOrSeat(brain, mini, state, sameScene, minis, here, now, canOccupy);
+          } else if (activeSinger && temp === 'festive' && Math.random() < 0.45) {
+            this.startDanceNear(brain, mini, state, sameScene, minis, here, minis[activeSinger], now, canOccupy);
+          } else if (!this.startSitPreference(brain, mini, state, sameScene, minis, here, now, canOccupy, false)) {
+            if (!this.startGatherAround(brain, mini, state, sameScene, minis, here, now, canOccupy)) {
+              this.setIdle(brain, now, 4000, 8000);
+            }
+          }
+          brain.nextStepAt = now + 1100;
+          continue;
+        }
+        if (validSrc && (brain.path.length === 0 || !besideDrink(brain.path[brain.path.length - 1]))) {
+          brain.path = this.findPath(state, mini, here, besideDrink, canOccupy, minis, true);
+        }
+        if (!stepAlongPath(true)) {
+          brain.drinkTargetId = undefined;
+          this.setIdle(brain, now, 1500, 3000);
+        }
+        continue;
+      }
+
+      // 3d. Sentar em cadeira/banco/banqueta (respeitando afinidade de clã ou isolamento).
+      if (brain.mode === 'seek-sit') {
+        const chair = brain.seatId ? minis[brain.seatId] : undefined;
+        const slot = chair ? freeChairSlot(chair, minis, mini.id) : undefined;
+        if (!chair || !isChairMini(chair) || sceneOf(chair) !== sceneId || slot === undefined || now >= brain.until) {
+          brain.seatId = undefined;
+          brain.seatSlot = undefined;
+          this.setIdle(brain, now, 1500, 3000);
+          continue;
+        }
+        const besideChair = (cell: Cell) =>
+          cellsToMiniArea(chair, Math.round(cell.x), Math.round(cell.z)) <= 1;
+        if (besideChair(here)) {
+          const anchor = seatAnchor(chair, slot);
+          const rot = seatFacing(chair, sameScene);
+          emitPose('sitting', chair.id, slot, anchor.x, anchor.z, rot);
+          brain.mode = 'sit';
+          brain.seatSlot = slot;
+          brain.until = now + rand(28000, 58000);
+          brain.nextSipAt = now + rand(4500, 11000);
+          brain.nextSocialAt = now + rand(3500, 9000);
+          brain.path = [];
+          brain.nextStepAt = now + 700;
+          continue;
+        }
+        if (brain.path.length === 0 || !besideChair(brain.path[brain.path.length - 1])) {
+          brain.path = this.findPath(state, mini, here, besideChair, canOccupy, minis, true);
+        }
+        if (!stepAlongPath(true)) {
+          brain.seatId = undefined;
+          brain.seatSlot = undefined;
+          this.setIdle(brain, now, 1500, 3000);
+        }
+        continue;
+      }
+
+      if (brain.mode === 'sit') {
+        const chair = brain.seatId ? minis[brain.seatId] : undefined;
+        const temp = temperamentOf(mini);
+        const nearbyPeople = sameScene.filter(
+          (m) => !m.isPropOnly && Number(m.hp ?? 1) > 0 && dist(here, m) <= 3.6
+        );
+        const crowdedForLoner = temp === 'loner' && nearbyPeople.filter((m) => dist(here, m) <= 2.4).length >= 2;
+        if (!chair || !isChairMini(chair) || sceneOf(chair) !== sceneId || now >= brain.until || crowdedForLoner) {
+          if (crowdedForLoner) {
+            this.say(brain, mini, sceneId, 'loner', now, 0.85, 8000);
+          }
+          const arrival = chair ? this.arrivalCell(state, mini, chair, canOccupy, minis) : undefined;
+          emitPose('standing', null, null, arrival?.x ?? mini.x, arrival?.z ?? mini.z, mini.rotationY);
+          brain.seatId = undefined;
+          brain.seatSlot = undefined;
+          this.setIdle(brain, now, 2000, 4500);
+          continue;
+        }
+        // Gole periódico na caneca/cálice enquanto sentado!
+        if (mini.heldDrink && now >= (brain.nextSipAt || 0)) {
+          const left = Math.max(0, (mini.heldDrink.sipsLeft ?? 4) - 1);
+          const nextDrink = left > 0 ? { ...mini.heldDrink, sipsLeft: left } : null;
+          emitAction('consume', { drinkUrl: mini.heldDrink.modelUrl, heldDrink: nextDrink });
+          brain.nextSipAt = now + rand(9000, 16000);
+          if (temp !== 'loner' && Math.random() < 0.35) {
+            const buddy = nearbyPeople.find((p) => clanRelation(mini, p) !== 'rival');
+            this.say(brain, mini, sceneId, 'toast', now, 0.8, 12000, buddy?.id);
+          }
+        }
+        // Interação social na mesa (clã, rivais, aplauso ao cantor, ou resmungo solitário)
+        if (now >= (brain.nextSocialAt || 0)) {
+          brain.nextSocialAt = now + rand(7000, 13000);
+          const singerId = this.activeSingerInScene(sceneId, minis, id);
+          const rival = nearbyPeople.find((p) => !p.sheet?.isMonster && clanRelation(mini, p) === 'rival');
+          const clanMate = nearbyPeople.find((p) => !p.sheet?.isMonster && clanRelation(mini, p) === 'same');
+          const friendly = nearbyPeople.find((p) => !p.sheet?.isMonster && clanRelation(mini, p) !== 'rival');
+          if (singerId && temp !== 'loner' && temp !== 'grumpy' && Math.random() < 0.45) {
+            this.say(brain, mini, sceneId, 'cheer', now, 0.85, 11000, singerId);
+          } else if (rival && Math.random() < 0.42) {
+            this.say(brain, mini, sceneId, 'clanRival', now, 0.9, 13000, rival.id);
+          } else if (clanMate && temp !== 'loner') {
+            const pairKey = [mini.id, clanMate.id].sort().join('|');
+            const ex = this.talkExchanges.get(pairKey) || { nextAt: 0 };
+            if (now >= ex.nextAt) {
+              const sitKind: SpeechSituation = Math.random() < 0.45 ? 'clanBond' : 'chatter';
+              if (this.say(brain, mini, sceneId, sitKind, now, 0.85, 10000, clanMate.id)) {
+                ex.lastSpeakerId = mini.id;
+                ex.nextAt = now + rand(11000, 16000);
+                this.talkExchanges.set(pairKey, ex);
+              }
+            }
+          } else if (friendly && temp !== 'loner' && temp !== 'grumpy') {
+            this.say(brain, mini, sceneId, 'chatter', now, 0.6, 12000, friendly.id);
+          } else if (temp === 'loner' || temp === 'grumpy') {
+            this.say(brain, mini, sceneId, 'loner', now, 0.4, 18000);
+          }
+        }
+        brain.nextStepAt = now + 700;
+        continue;
+      }
+
+      // 3e. Reunião em roda (2-4 NPCs ao redor de mesa, fogueira, balcão ou amigos do mesmo clã).
+      if (brain.mode === 'seek-gather') {
+        const targetObj = brain.gatherTargetId ? minis[brain.gatherTargetId] : undefined;
+        const anchor = targetObj && sceneOf(targetObj) === sceneId ? { x: targetObj.x, z: targetObj.z } : brain.gatherAnchor;
+        if (!anchor || now >= brain.until) {
+          this.setIdle(brain, now, 1500, 3000);
+          continue;
+        }
+        const nearGather = (c: Cell) => dist(c, anchor) <= 2.4 && dist(c, anchor) >= 0.8;
+        if (dist(here, anchor) <= 2.6) {
+          faceTowards(anchor);
+          brain.mode = 'gather';
+          brain.gatherAnchor = anchor;
+          brain.until = now + rand(22000, 42000);
+          brain.nextSocialAt = now + rand(2000, 6000);
+          brain.nextSipAt = now + rand(6000, 12000);
+          brain.path = [];
+          const hasMate = sameScene.some(
+            (m) => !m.isPropOnly && dist(here, m) <= 3.5 && clanRelation(mini, m) === 'same'
+          );
+          this.say(
+            brain,
+            mini,
+            sceneId,
+            hasMate ? 'clanBond' : 'gather',
+            now,
+            0.55,
+            10000,
+            targetObj && !targetObj.isPropOnly ? targetObj.id : undefined
+          );
+          brain.nextStepAt = now + 600;
+          continue;
+        }
+        if (brain.path.length === 0 || dist(brain.path[brain.path.length - 1], anchor) > 2.8) {
+          brain.path = this.findPath(state, mini, here, nearGather, canOccupy, minis, true);
+          if (brain.path.length === 0) {
+            brain.path = this.findPath(state, mini, here, (c) => dist(c, anchor) <= 3.2, canOccupy, minis, true);
+          }
+        }
+        if (!stepAlongPath(true)) {
+          this.setIdle(brain, now, 1500, 3000);
+        }
+        continue;
+      }
+
+      if (brain.mode === 'gather') {
+        const anchor = brain.gatherAnchor;
+        if (!anchor || now >= brain.until) {
+          this.setIdle(brain, now, 2000, 4500);
+          continue;
+        }
+        const temp = temperamentOf(mini);
+        const circle = sameScene.filter(
+          (m) => !m.isPropOnly && Number(m.hp ?? 1) > 0 && dist(here, m) <= 3.8
+        );
+        const nearestBuddy = circle.find((m) => clanRelation(mini, m) !== 'rival') || circle[0];
+        if (nearestBuddy) faceTowards(nearestBuddy);
+        else faceTowards(anchor);
+
+        if (mini.heldDrink && now >= (brain.nextSipAt || 0)) {
+          const left = Math.max(0, (mini.heldDrink.sipsLeft ?? 4) - 1);
+          emitAction('consume', {
+            drinkUrl: mini.heldDrink.modelUrl,
+            heldDrink: left > 0 ? { ...mini.heldDrink, sipsLeft: left } : null,
+          });
+          brain.nextSipAt = now + rand(9000, 16000);
+        }
+
+        if (now >= (brain.nextSocialAt || 0)) {
+          brain.nextSocialAt = now + rand(6500, 12000);
+          const singerId = this.activeSingerInScene(sceneId, minis, id);
+          const rival = circle.find((m) => !m.sheet?.isMonster && clanRelation(mini, m) === 'rival');
+          const mate = circle.find((m) => !m.sheet?.isMonster && clanRelation(mini, m) === 'same');
+          if (singerId && (temp === 'festive' || temp === 'drinker') && Math.random() < 0.4) {
+            if (Math.random() < 0.5 && now >= (brain.danceCooldownUntil ?? 0)) {
+              this.startDanceNear(brain, mini, state, sameScene, minis, here, minis[singerId], now, canOccupy);
+              continue;
+            }
+            this.say(brain, mini, sceneId, 'cheer', now, 0.9, 10000, singerId);
+            emitAction('interact');
+          } else if (rival && Math.random() < 0.45) {
+            this.say(brain, mini, sceneId, 'clanRival', now, 0.9, 12000, rival.id);
+          } else if (mate) {
+            const kind: SpeechSituation =
+              mini.heldDrink && Math.random() < 0.35
+                ? 'toast'
+                : Math.random() < 0.45
+                  ? 'clanBond'
+                  : 'chatter';
+            this.say(brain, mini, sceneId, kind, now, 0.85, 10000, mate.id);
+          } else if (nearestBuddy && !nearestBuddy.sheet?.isMonster) {
+            this.say(brain, mini, sceneId, mini.heldDrink && Math.random() < 0.3 ? 'toast' : 'chatter', now, 0.75, 11000, nearestBuddy.id);
+          }
+        }
+        brain.nextStepAt = now + 700;
+        continue;
+      }
+
+      // 3f. Dançando no salão (perto do bardo/cantor, de outro dançarino ou no centro).
+      if (brain.mode === 'seek-dance') {
+        const spot = brain.danceSpot;
+        if (!spot || now >= brain.until) {
+          this.setIdle(brain, now, 1500, 3000);
+          continue;
+        }
+        if (dist(here, spot) <= 1.2) {
+          brain.mode = 'dance';
+          brain.until = now + rand(18000, 34000);
+          brain.nextDanceAt = now;
+          brain.path = [];
+          this.say(brain, mini, sceneId, 'dance', now, 0.55, 12000);
+          brain.nextStepAt = now + 300;
+          continue;
+        }
+        if (brain.path.length === 0) {
+          brain.path = this.findPath(state, mini, here, (c) => dist(c, spot) <= 1.2, canOccupy, minis, true);
+        }
+        if (!stepAlongPath(true)) {
+          // Mesmo se o ponto estiver ocupado, dança no espaço livre atual!
+          brain.mode = 'dance';
+          brain.until = now + rand(16000, 28000);
+          brain.nextDanceAt = now;
+          brain.path = [];
+        }
+        continue;
+      }
+
+      if (brain.mode === 'dance') {
+        if (now >= brain.until) {
+          brain.danceCooldownUntil = now + rand(24000, 48000);
+          this.setIdle(brain, now, 2000, 4500);
+          continue;
+        }
+        if (now >= (brain.nextDanceAt || 0)) {
+          const singerId = this.activeSingerInScene(sceneId, minis, id);
+          const dancerId = this.activeDancerInScene(sceneId, minis, id);
+          const lookTarget = (dancerId && minis[dancerId]) || (singerId && minis[singerId]);
+          const nextRot = lookTarget
+            ? facing(here, lookTarget) + rand(-0.45, 0.45)
+            : mini.rotationY + (Math.random() < 0.5 ? -1 : 1) * rand(0.5, 1.3);
+          emitAction('dance', { rotationY: nextRot });
+          brain.nextDanceAt = now + rand(5000, 6200);
+          if (Math.random() < 0.32) {
+            this.say(brain, mini, sceneId, singerId ? 'cheer' : 'dance', now, 0.75, 14000, singerId);
+          }
+        }
+        brain.nextStepAt = now + 700;
+        continue;
+      }
+
+      // 3g. Bardo / cantor apresentando uma canção verso a verso para o salão!
+      if (brain.mode === 'seek-sing') {
+        if (this.activeSingerInScene(sceneId, minis, id)) {
+          this.setIdle(brain, now, 2000, 4000);
+          continue;
+        }
+        const spot = brain.singSpot;
+        if (!spot || now >= brain.until) {
+          this.setIdle(brain, now, 1500, 3000);
+          continue;
+        }
+        if (dist(here, spot) <= 1.3) {
+          brain.mode = 'sing';
+          brain.songVerse = 0;
+          brain.nextVerseAt = now + 400;
+          brain.until = now + 38000;
+          brain.path = [];
+          // Vira para o centro da plateia
+          const crowd = sameScene.filter((m) => !m.isPropOnly && Number(m.hp ?? 1) > 0);
+          if (crowd.length > 0) {
+            const cx = crowd.reduce((acc, m) => acc + m.x, 0) / crowd.length;
+            const cz = crowd.reduce((acc, m) => acc + m.z, 0) / crowd.length;
+            faceTowards({ x: cx, z: cz });
+          }
+          brain.nextStepAt = now + 350;
+          continue;
+        }
+        if (brain.path.length === 0) {
+          brain.path = this.findPath(state, mini, here, (c) => dist(c, spot) <= 1.3, canOccupy, minis, true);
+        }
+        if (!stepAlongPath(true)) {
+          brain.mode = 'sing';
+          brain.songVerse = 0;
+          brain.nextVerseAt = now + 400;
+          brain.until = now + 34000;
+          brain.path = [];
+        }
+        continue;
+      }
+
+      if (brain.mode === 'sing') {
+        const verse = brain.songVerse ?? 0;
+        if (now >= brain.until || verse >= 4) {
+          brain.singCooldownUntil = now + rand(48000, 88000);
+          brain.songIndex = undefined;
+          brain.songVerse = undefined;
+          this.setIdle(brain, now, 3000, 6000);
+          continue;
+        }
+        if (now >= (brain.nextVerseAt || 0)) {
+          const crowd = sameScene.filter((m) => !m.isPropOnly && Number(m.hp ?? 1) > 0);
+          const rot =
+            crowd.length > 0
+              ? facing(here, crowd[verse % crowd.length])
+              : mini.rotationY + (verse % 2 === 0 ? 0.35 : -0.35);
+          emitAction(verse % 2 === 0 ? 'persuade' : 'interact', { rotationY: rot });
+          this.say(brain, mini, sceneId, 'sing', now, 1, 2600);
+          brain.songVerse = verse + 1;
+          brain.nextVerseAt = now + rand(6500, 8500);
+        }
+        brain.nextStepAt = now + 600;
+        continue;
+      }
+
+      // 3h. Isolamento (personagem solitário/rabugento vai para o canto quieto observar o salão).
+      if (brain.mode === 'seek-corner') {
+        const spot = brain.cornerSpot;
+        if (!spot || now >= brain.until) {
+          this.setIdle(brain, now, 2000, 4500);
+          continue;
+        }
+        if (dist(here, spot) <= 1.2) {
+          brain.mode = 'solitude';
+          brain.until = now + rand(26000, 52000);
+          brain.nextSocialAt = now + rand(8000, 16000);
+          brain.nextSipAt = now + rand(6000, 13000);
+          brain.path = [];
+          const centerX = (state.cols || 16) / 2;
+          const centerZ = (state.rows || 16) / 2;
+          faceTowards({ x: centerX, z: centerZ });
+          brain.nextStepAt = now + 700;
+          continue;
+        }
+        if (brain.path.length === 0) {
+          brain.path = this.findPath(state, mini, here, (c) => dist(c, spot) <= 1.2, canOccupy, minis, true);
+        }
+        if (!stepAlongPath(true)) {
+          brain.mode = 'solitude';
+          brain.until = now + rand(18000, 32000);
+          brain.path = [];
+        }
+        continue;
+      }
+
+      if (brain.mode === 'solitude') {
+        const crowdClose = sameScene.filter(
+          (m) => !m.isPropOnly && Number(m.hp ?? 1) > 0 && dist(here, m) <= 2.3
+        );
+        if (now >= brain.until || crowdClose.length >= 2) {
+          if (crowdClose.length >= 2) {
+            this.say(brain, mini, sceneId, 'loner', now, 0.8, 10000, crowdClose[0].id);
+          }
+          this.setIdle(brain, now, 2500, 5500);
+          continue;
+        }
+        if (mini.heldDrink && now >= (brain.nextSipAt || 0)) {
+          const left = Math.max(0, (mini.heldDrink.sipsLeft ?? 4) - 1);
+          emitAction('consume', {
+            drinkUrl: mini.heldDrink.modelUrl,
+            heldDrink: left > 0 ? { ...mini.heldDrink, sipsLeft: left } : null,
+          });
+          brain.nextSipAt = now + rand(10000, 18000);
+        }
+        if (now >= (brain.nextSocialAt || 0)) {
+          brain.nextSocialAt = now + rand(13000, 22000);
+          const rivalNear = sameScene.find(
+            (m) => !m.isPropOnly && dist(here, m) <= 4.5 && clanRelation(mini, m) === 'rival'
+          );
+          if (rivalNear && Math.random() < 0.45) {
+            this.say(brain, mini, sceneId, 'clanRival', now, 0.85, 16000, rivalNear.id);
+          } else {
+            this.say(brain, mini, sceneId, 'loner', now, 0.45, 20000);
+          }
+        }
+        brain.nextStepAt = now + 800;
         continue;
       }
 
@@ -3016,14 +4602,12 @@ export class NpcAiController {
     const seconds = Math.max(8, Math.min(90, Number(decision.seconds) || 25));
     brain.nextThinkAt = now + rand(20000, 35000);
     brain.lastDecision = decision.action;
-    const isStationVendor =
-      (mini.adventureStation?.kind === 'merchant' || mini.adventureStation?.kind === 'blacksmith') &&
-      !mini.recruitedByUserId;
+    const isStationVendor = isShopVendorMini(mini);
 
     switch (decision.action) {
       case 'talk': {
+        if (isStationVendor) break;
         if (!sameSceneTarget || sameSceneTarget.isPropOnly) break;
-        if (isStationVendor && dist(here, sameSceneTarget) > 4) break;
         brain.mode = 'seek';
         brain.partnerId = sameSceneTarget.id;
         brain.until = now + 25000;
@@ -3031,8 +4615,8 @@ export class NpcAiController {
         return true;
       }
       case 'visit': {
+        if (isStationVendor) break;
         if (!sameSceneTarget) break;
-        if (isStationVendor && dist(here, sameSceneTarget) > 4) break;
         const reach = (c: Cell) =>
           sameSceneTarget.isPropOnly
             ? cellsToMiniArea(sameSceneTarget, Math.round(c.x), Math.round(c.z)) <= 1
@@ -3053,20 +4637,152 @@ export class NpcAiController {
       case 'rest': {
         if (isStationVendor) break;
         if (now < (brain.restCooldownUntil ?? 0)) break;
+        const restAnchor =
+          sameSceneTarget && !sameSceneTarget.isPropOnly ? sameSceneTarget : here;
         const bed =
-          sameSceneTarget && isBedMini(sameSceneTarget) && freeBedSlot(sameSceneTarget, minis, mini.id) !== undefined
+          sameSceneTarget &&
+          isBedMini(sameSceneTarget) &&
+          freeBedSlot(sameSceneTarget, minis, mini.id, mini) !== undefined
             ? sameSceneTarget
             : sameScene
-                .filter((m) => isBedMini(m) && freeBedSlot(m, minis, mini.id) !== undefined)
-                .sort((a, b) => dist(here, a) - dist(here, b))[0];
+                .filter((m) => isBedMini(m) && freeBedSlot(m, minis, mini.id, mini) !== undefined)
+                .sort((a, b) => dist(restAnchor, a) - dist(restAnchor, b))[0];
         if (!bed) break;
         brain.mode = 'seek-rest';
         brain.restBedId = bed.id;
-        brain.restSlot = freeBedSlot(bed, minis, mini.id);
-        brain.until = now + 30000;
-        brain.restMs = rand(120000, 240000);
+        brain.restSlot = freeBedSlot(bed, minis, mini.id, mini);
+        brain.restPartnerId =
+          sameSceneTarget && !sameSceneTarget.isPropOnly ? sameSceneTarget.id : undefined;
+        brain.until = now + 32000;
+        brain.restMs = rand(50000, 95000);
         brain.path = [];
         return true;
+      }
+      case 'fish': {
+        if (isStationVendor) break;
+        if (now < (brain.fishCooldownUntil ?? 0)) break;
+        if (
+          this.startFishing(
+            brain,
+            mini,
+            state,
+            sameScene,
+            minis,
+            here,
+            now,
+            canOccupy,
+            sameSceneTarget
+          )
+        ) {
+          return true;
+        }
+        break;
+      }
+      case 'mine': {
+        if (isStationVendor) break;
+        if (now < (brain.mineCooldownUntil ?? 0)) break;
+        if (
+          this.startMining(
+            brain,
+            mini,
+            state,
+            sameScene,
+            minis,
+            here,
+            now,
+            canOccupy,
+            sameSceneTarget
+          )
+        ) {
+          return true;
+        }
+        break;
+      }
+      case 'sit': {
+        if (isStationVendor) break;
+        const preferIsolated = temperamentOf(mini) === 'loner' || temperamentOf(mini) === 'grumpy';
+        if (
+          this.startSitPreference(
+            brain,
+            mini,
+            state,
+            sameScene,
+            minis,
+            here,
+            now,
+            canOccupy,
+            preferIsolated,
+            sameSceneTarget && isChairMini(sameSceneTarget) ? sameSceneTarget : undefined
+          )
+        ) {
+          return true;
+        }
+        break;
+      }
+      case 'drink': {
+        if (isStationVendor) break;
+        if (now < (brain.drinkCooldownUntil ?? 0)) break;
+        const drinkTarget =
+          sameSceneTarget && isDrinkSourceMini(sameSceneTarget)
+            ? sameSceneTarget
+            : sameScene
+                .filter((m) => isDrinkSourceMini(m))
+                .sort((a, b) => dist(here, a) - dist(here, b))[0];
+        if (isStationVendor && drinkTarget && dist(here, drinkTarget) > 4.5) break;
+        brain.mode = 'seek-drink';
+        brain.drinkTargetId = drinkTarget?.id;
+        brain.until = now + 26000;
+        brain.path = [];
+        return true;
+      }
+      case 'gather': {
+        if (isStationVendor) break;
+        if (
+          this.startGatherAround(
+            brain,
+            mini,
+            state,
+            sameScene,
+            minis,
+            here,
+            now,
+            canOccupy,
+            sameSceneTarget
+          )
+        ) {
+          return true;
+        }
+        break;
+      }
+      case 'dance': {
+        if (isStationVendor) break;
+        if (now < (brain.danceCooldownUntil ?? 0)) break;
+        const singerId = this.activeSingerInScene(sceneId, minis, mini.id);
+        const dancerId = this.activeDancerInScene(sceneId, minis, mini.id);
+        const focus =
+          sameSceneTarget ||
+          (singerId ? minis[singerId] : undefined) ||
+          (dancerId ? minis[dancerId] : undefined);
+        if (this.startDanceNear(brain, mini, state, sameScene, minis, here, focus, now, canOccupy)) {
+          return true;
+        }
+        break;
+      }
+      case 'sing': {
+        if (isStationVendor) break;
+        if (now < (brain.singCooldownUntil ?? 0)) break;
+        if (this.activeSingerInScene(sceneId, minis, mini.id)) break;
+        if (this.startSingPerformance(brain, mini, state, sameScene, minis, here, now, canOccupy)) {
+          return true;
+        }
+        break;
+      }
+      case 'solitude': {
+        if (isStationVendor) break;
+        if (this.startSolitudeOrSeat(brain, mini, state, sameScene, minis, here, now, canOccupy)) {
+          return true;
+        }
+        break;
       }
       case 'follow': {
         if (isStationVendor) break;
@@ -3077,6 +4793,7 @@ export class NpcAiController {
       }
       case 'attack': {
         // Partir para a briga: vira combate por turnos (o servidor rola a iniciativa).
+        if (this.combat && this.combat.sceneId === sceneId) break;
         if (!sameSceneTarget || sameSceneTarget.isPropOnly || (sameSceneTarget.hp ?? 1) <= 0) break;
         this.combatRequests.push({ npcId: mini.id, targetId: sameSceneTarget.id, sceneId });
         brain.path = [];
@@ -3452,7 +5169,339 @@ export class NpcAiController {
     brain.targetId = undefined;
     brain.restBedId = undefined;
     brain.restSlot = undefined;
+    brain.restPartnerId = undefined;
+    brain.fishStandSpot = undefined;
+    brain.fishWaterSpot = undefined;
+    brain.fishStationId = undefined;
+    brain.mineRockId = undefined;
+    brain.activityPhase = undefined;
+    brain.nextPhaseAt = undefined;
+    brain.coopPartnerId = undefined;
+    brain.coopTrustAwarded = undefined;
+    brain.seatId = undefined;
+    brain.seatSlot = undefined;
+    brain.drinkTargetId = undefined;
+    brain.gatherAnchor = undefined;
+    brain.gatherTargetId = undefined;
+    brain.danceSpot = undefined;
+    brain.singSpot = undefined;
+    brain.songIndex = undefined;
+    brain.songVerse = undefined;
+    brain.cornerSpot = undefined;
     brain.lookAroundAt = now + rand(1200, 3000);
+  }
+
+  /** Escolhe uma cadeira livre (isolada no canto para solitários, ou perto do clã/amigos). */
+  private startSitPreference(
+    brain: Brain,
+    mini: MiniatureData,
+    state: RoomState,
+    sameScene: MiniatureData[],
+    minis: Record<string, MiniatureData>,
+    here: Cell,
+    now: number,
+    canOccupy: CanOccupyFn,
+    preferIsolated: boolean,
+    explicitChair?: MiniatureData
+  ): boolean {
+    const chairs = explicitChair && freeChairSlot(explicitChair, minis, mini.id) !== undefined
+      ? [explicitChair]
+      : sameScene.filter((m) => isChairMini(m) && freeChairSlot(m, minis, mini.id) !== undefined);
+    if (chairs.length === 0) return false;
+    const livingOthers = sameScene.filter((m) => !m.isPropOnly && Number(m.hp ?? 1) > 0);
+    const scored = chairs
+      .map((chair) => {
+        const nearestOther = livingOthers.reduce((best, o) => Math.min(best, dist(chair, o)), 16);
+        const sameClanNear = livingOthers.filter(
+          (o) =>
+            !o.sheet?.isMonster &&
+            (clanRelation(mini, o) === 'same' || trustsForCoop(mini, o)) &&
+            dist(chair, o) <= 3.8
+        ).length;
+        const rivalNear = livingOthers.filter(
+          (o) => !o.sheet?.isMonster && clanRelation(mini, o) === 'rival' && dist(chair, o) <= 3.5
+        ).length;
+        const nearTable = sameScene.some((t) => isTableMini(t) && dist(chair, t) <= 2.6) ? 1 : 0;
+        const score = preferIsolated
+          ? nearestOther * 4 - rivalNear * 8 - dist(here, chair) * 0.4 + nearTable * 1.5
+          : sameClanNear * 14 - rivalNear * 12 + nearTable * 4 - dist(here, chair) * 0.6;
+        return { chair, score };
+      })
+      .sort((a, b) => b.score - a.score);
+    const chosen = scored[0]?.chair;
+    const slot = chosen ? freeChairSlot(chosen, minis, mini.id) : undefined;
+    if (!chosen || slot === undefined) return false;
+    brain.mode = 'seek-sit';
+    brain.seatId = chosen.id;
+    brain.seatSlot = slot;
+    brain.until = now + 28000;
+    brain.path = [];
+    void state;
+    void canOccupy;
+    return true;
+  }
+
+  /** Escolhe um ponto na margem ou píer para pescar (sozinho ou ao lado de quem confia). */
+  private startFishing(
+    brain: Brain,
+    mini: MiniatureData,
+    state: RoomState,
+    sameScene: MiniatureData[],
+    minis: Record<string, MiniatureData>,
+    here: Cell,
+    now: number,
+    canOccupy: CanOccupyFn,
+    preferredTarget?: MiniatureData
+  ): boolean {
+    const partner =
+      preferredTarget && !preferredTarget.isPropOnly ? preferredTarget : undefined;
+    const fishingProp =
+      preferredTarget && isFishingPropMini(preferredTarget)
+        ? preferredTarget
+        : sameScene
+            .filter((m) => isFishingPropMini(m))
+            .sort((a, b) => dist(partner || here, a) - dist(partner || here, b))[0];
+
+    const { order } = this.bfs(state, mini, here, canOccupy, minis, 22, undefined, true);
+    const candidates = [here, ...order];
+    let bestStand: Cell | undefined;
+    let bestWater: Cell | undefined;
+    let bestScore = Number.NEGATIVE_INFINITY;
+    const anchor = partner
+      ? { x: partner.x, z: partner.z }
+      : fishingProp
+        ? { x: fishingProp.x, z: fishingProp.z }
+        : here;
+
+    for (const cell of candidates) {
+      // Sempre pesca de pé na margem, areia ou píer — nunca dentro d'água aberta.
+      if (isOpenWaterTile(state.tiles, cell.x, cell.z)) continue;
+      const water = findBestWaterTargetFrom(state.tiles, cell);
+      if (!water) continue;
+      const crowd = sameScene.filter(
+        (m) => !m.isPropOnly && dist(cell, m) < 1.35 && m.id !== mini.id
+      ).length;
+      if (crowd > 0) continue;
+      let score = -dist(cell, anchor) * 2.2 - dist(cell, here) * 0.4;
+      if (partner) {
+        const dp = dist(cell, partner);
+        // Lado a lado na margem ou no píer (1.5..4.5 casas)
+        if (dp >= 1.3 && dp <= 4.6) score += 16 - Math.abs(dp - 2.3) * 2.5;
+      } else if (fishingProp && dist(cell, fishingProp) <= 4.5) {
+        score += 9;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestStand = cell;
+        bestWater = water;
+      }
+    }
+
+    if (!bestStand || !bestWater) return false;
+    brain.mode = 'seek-fish';
+    brain.fishStandSpot = bestStand;
+    brain.fishWaterSpot = bestWater;
+    brain.fishStationId = fishingProp?.id || '';
+    brain.coopPartnerId = partner?.id;
+    brain.until = now + 36000;
+    brain.path = [];
+    return true;
+  }
+
+  /** Escolhe um veio de minério ativo para minerar (sozinho ou junto de quem confia). */
+  private startMining(
+    brain: Brain,
+    mini: MiniatureData,
+    state: RoomState,
+    sameScene: MiniatureData[],
+    minis: Record<string, MiniatureData>,
+    here: Cell,
+    now: number,
+    canOccupy: CanOccupyFn,
+    preferredTarget?: MiniatureData
+  ): boolean {
+    const nowMs = Date.now();
+    const partner =
+      preferredTarget && !preferredTarget.isPropOnly ? preferredTarget : undefined;
+    const rocks = sameScene.filter((m) => isMiningRockMini(m, nowMs));
+    if (rocks.length === 0) return false;
+
+    const anchor = partner ? { x: partner.x, z: partner.z } : here;
+    const explicitRock =
+      preferredTarget && isMiningRockMini(preferredTarget, nowMs)
+        ? preferredTarget
+        : undefined;
+    const scored = (explicitRock ? [explicitRock] : rocks)
+      .map((rock) => {
+        const minersNear = sameScene.filter(
+          (m) => !m.isPropOnly && m.activityPose === 'mining' && dist(m, rock) <= 2.4
+        ).length;
+        const score = -dist(anchor, rock) * 2 - dist(here, rock) * 0.45 - minersNear * 4;
+        return { rock, score };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    const chosen = scored[0]?.rock;
+    if (!chosen) return false;
+    brain.mode = 'seek-mine';
+    brain.mineRockId = chosen.id;
+    brain.coopPartnerId = partner?.id;
+    brain.until = now + 36000;
+    brain.path = [];
+    void state;
+    void minis;
+    void canOccupy;
+    return true;
+  }
+
+  /** Inicia uma reunião/rodinha ao redor de mesa, fogueira, balcão ou amigos do mesmo clã. */
+  private startGatherAround(
+    brain: Brain,
+    mini: MiniatureData,
+    state: RoomState,
+    sameScene: MiniatureData[],
+    minis: Record<string, MiniatureData>,
+    here: Cell,
+    now: number,
+    canOccupy: CanOccupyFn,
+    preferredTarget?: MiniatureData
+  ): boolean {
+    const mate = sameScene
+      .filter(
+        (m) =>
+          !m.isPropOnly &&
+          !m.sheet?.isMonster &&
+          Number(m.hp ?? 1) > 0 &&
+          (clanRelation(mini, m) === 'same' || trustsForCoop(mini, m))
+      )
+      .sort((a, b) => dist(here, a) - dist(here, b))[0];
+    const tableOrHearth = sameScene
+      .filter((m) => isTableMini(m) || isHearthMini(m) || isDrinkSourceMini(m))
+      .sort((a, b) => {
+        const rivalA = sameScene.some(
+          (o) => !o.isPropOnly && clanRelation(mini, o) === 'rival' && dist(a, o) <= 3
+        )
+          ? 20
+          : 0;
+        const rivalB = sameScene.some(
+          (o) => !o.isPropOnly && clanRelation(mini, o) === 'rival' && dist(b, o) <= 3
+        )
+          ? 20
+          : 0;
+        return rivalA + dist(here, a) - (rivalB + dist(here, b));
+      })[0];
+    const chosen = preferredTarget || mate || tableOrHearth;
+    if (!chosen) return false;
+    brain.mode = 'seek-gather';
+    brain.gatherTargetId = chosen.id;
+    brain.gatherAnchor = { x: chosen.x, z: chosen.z };
+    brain.until = now + 26000;
+    brain.path = [];
+    void state;
+    void minis;
+    void canOccupy;
+    return true;
+  }
+
+  /** Escolhe espaço aberto no salão para dançar perto do cantor, de outro dançarino ou do centro. */
+  private startDanceNear(
+    brain: Brain,
+    mini: MiniatureData,
+    state: RoomState,
+    sameScene: MiniatureData[],
+    minis: Record<string, MiniatureData>,
+    here: Cell,
+    focus: MiniatureData | undefined,
+    now: number,
+    canOccupy: CanOccupyFn
+  ): boolean {
+    const hearth = sameScene.find((m) => isHearthMini(m));
+    const center: Cell = focus
+      ? { x: focus.x, z: focus.z }
+      : hearth
+        ? { x: hearth.x, z: hearth.z }
+        : { x: Math.round((state.cols || 16) / 2), z: Math.round((state.rows || 16) / 2) };
+    const { order } = this.bfs(state, mini, here, canOccupy, minis, 12);
+    const openSpots = order.filter((c) => {
+      const dc = dist(c, center);
+      if (dc < 1.1 || dc > 4.5) return false;
+      return !sameScene.some((m) => !m.isPropOnly && dist(c, m) < 1.2);
+    });
+    const spot =
+      openSpots.length > 0
+        ? openSpots[Math.floor(Math.random() * Math.min(openSpots.length, 6))]
+        : order.find((c) => dist(c, center) <= 4.5) || here;
+    brain.mode = 'seek-dance';
+    brain.danceSpot = spot;
+    brain.until = now + 22000;
+    brain.path = [];
+    return true;
+  }
+
+  /** Escolhe um ponto visível do salão para o bardo/cantor se apresentar. */
+  private startSingPerformance(
+    brain: Brain,
+    mini: MiniatureData,
+    state: RoomState,
+    sameScene: MiniatureData[],
+    minis: Record<string, MiniatureData>,
+    here: Cell,
+    now: number,
+    canOccupy: CanOccupyFn
+  ): boolean {
+    const living = sameScene.filter((m) => !m.isPropOnly && Number(m.hp ?? 1) > 0);
+    const hearth = sameScene.find((m) => isHearthMini(m));
+    const targetCenter: Cell = hearth
+      ? { x: hearth.x, z: hearth.z }
+      : living.length > 0
+        ? {
+            x: living.reduce((acc, m) => acc + m.x, 0) / living.length,
+            z: living.reduce((acc, m) => acc + m.z, 0) / living.length,
+          }
+        : { x: Math.round((state.cols || 16) / 2), z: Math.round((state.rows || 16) / 2) };
+    const { order } = this.bfs(state, mini, here, canOccupy, minis, 12);
+    const spots = order
+      .filter((c) => dist(c, targetCenter) >= 1.2 && dist(c, targetCenter) <= 4.2)
+      .sort((a, b) => Math.abs(dist(a, targetCenter) - 2.2) - Math.abs(dist(b, targetCenter) - 2.2));
+    brain.mode = 'seek-sing';
+    brain.singSpot = spots[0] || here;
+    brain.until = now + 20000;
+    brain.path = [];
+    return true;
+  }
+
+  /** Solitário/rabugento procura cadeira de canto isolada ou borda afastada da multidão. */
+  private startSolitudeOrSeat(
+    brain: Brain,
+    mini: MiniatureData,
+    state: RoomState,
+    sameScene: MiniatureData[],
+    minis: Record<string, MiniatureData>,
+    here: Cell,
+    now: number,
+    canOccupy: CanOccupyFn
+  ): boolean {
+    if (this.startSitPreference(brain, mini, state, sameScene, minis, here, now, canOccupy, true)) {
+      return true;
+    }
+    const livingOthers = sameScene.filter((m) => !m.isPropOnly && Number(m.hp ?? 1) > 0);
+    const { order } = this.bfs(state, mini, here, canOccupy, minis, 12);
+    if (order.length === 0) return false;
+    const cols = state.cols || 16;
+    const rows = state.rows || 16;
+    const scored = order
+      .map((cell) => {
+        const minOther = livingOthers.reduce((best, o) => Math.min(best, dist(cell, o)), 14);
+        const edgeDist = Math.min(cell.x, cell.z, Math.max(0, cols - 1 - cell.x), Math.max(0, rows - 1 - cell.z));
+        const cornerBonus = edgeDist <= 2 ? 3 : 0;
+        return { cell, score: minOther * 2.5 + cornerBonus - dist(here, cell) * 0.2 };
+      })
+      .sort((a, b) => b.score - a.score);
+    brain.mode = 'seek-corner';
+    brain.cornerSpot = scored[0].cell;
+    brain.until = now + 24000;
+    brain.path = [];
+    return true;
   }
 
   private startTalk(brain: Brain, partnerId: string, now: number) {
@@ -3485,7 +5534,7 @@ export class NpcAiController {
       const d = dist(here, m);
       if (d > TALK_SEARCH_RADIUS) return false;
       const other = this.brains.get(m.id);
-      // Nao interrompe quem ja esta conversando com outro ou ocupado com jogador.
+      // Nao interrompe quem ja esta conversando, cantando, dancando ou isolado no canto.
       return !other || other.mode === 'idle' || other.mode === 'wander';
     });
     if (candidates.length === 0) return undefined;
@@ -3501,7 +5550,9 @@ export class NpcAiController {
           miniSheet.raceOrType &&
             normalized(miniSheet.raceOrType) === normalized(candidateSheet.raceOrType)
         );
-        const affinity = (explicitlyNamed ? 100 : 0) + (sameModel ? 20 : 0) + (sameType ? 12 : 0);
+        const rel = clanRelation(mini, candidate);
+        const clanScore = rel === 'same' ? 45 : rel === 'rival' ? -55 : 0;
+        const affinity = (explicitlyNamed ? 100 : 0) + (sameModel ? 20 : 0) + (sameType ? 12 : 0) + clanScore;
         return { candidate, score: dist(here, candidate) * 10 - affinity };
       })
       .sort((a, b) => a.score - b.score)[0].candidate;

@@ -1,5 +1,9 @@
 import { tileKey, type AdventureStationKind, type MiniatureData, type RoomState } from '../types/vtt';
-import { getContinuousCollisionPenetration } from './collision';
+import {
+  findNearestClearPosition,
+  getContinuousCollisionPenetration,
+  getMiniCollisionDimensions,
+} from './collision';
 
 /*
  * Com o que o personagem pode interagir apertando Enter agora (estilo
@@ -588,7 +592,9 @@ export function computeBedPlacement(
  */
 export function computeStandUpPlacement(
   state: RoomState,
-  actor: MiniatureData
+  actor: MiniatureData,
+  preferDirX = 0,
+  preferDirZ = 0
 ): Partial<MiniatureData> {
   const patch: Partial<MiniatureData> = {
     pose: 'standing',
@@ -596,7 +602,17 @@ export function computeStandUpPlacement(
     restingSlot: null,
   };
   const support = actor.restingOnId ? state.miniatures?.[actor.restingOnId] : undefined;
-  if (!support) return patch;
+  const standingProbe: MiniatureData = { ...actor, pose: 'standing', restingOnId: null, restingSlot: null };
+  if (!support) {
+    if (getContinuousCollisionPenetration(state, standingProbe, actor.x, actor.z) > 1e-4) {
+      const clear = findNearestClearPosition(state, actor, actor.x, actor.z, preferDirX, preferDirZ, 2.4);
+      if (clear) {
+        patch.x = clear.x;
+        patch.z = clear.z;
+      }
+    }
+    return patch;
+  }
 
   const cols = state.cols || 20;
   const rows = state.rows || 20;
@@ -604,46 +620,93 @@ export function computeStandUpPlacement(
     x: Math.max(0.35, Math.min(cols - 0.85, x)),
     z: Math.max(0.35, Math.min(rows - 0.85, z)),
   });
+  const isWalkable = (x: number, z: number) => {
+    const terrain = state.tiles?.[tileKey(Math.round(x), Math.round(z))]?.terrain;
+    return terrain !== 'void' && terrain !== 'lava' && terrain !== 'water';
+  };
 
-  const standingProbe: MiniatureData = { ...actor, pose: 'standing', restingOnId: null, restingSlot: null };
   const rot = Number.isFinite(support.rotationY) ? support.rotationY : actor.rotationY || 0;
 
-  const candidates: Array<{ x: number; z: number }> = [];
   if (actor.pose === 'lying') {
     const spot = bedsideSpot(state, actor, support, actor.restingSlot ?? 0);
     if (!spot) return { pose: 'lying' };
     return { ...patch, x: spot.x, z: spot.z, rotationY: spot.rotationY, restingSide: null };
-  } else if (actor.pose === 'sitting') {
+  }
+
+  const candidates: Array<{ x: number; z: number; priority: number }> = [];
+  if (actor.pose === 'sitting') {
+    const actorDim = getMiniCollisionDimensions(actor);
+    const playerRadius = Math.max(0.26, Math.min(actorDim.width, actorDim.depth) * 0.28);
+    const supportDim = getMiniCollisionDimensions(support);
+    const clearDepth = Math.max(0.74, supportDim.depth / 2 + playerRadius + 0.16);
+    const clearWidth = Math.max(0.84, supportDim.width / 2 + playerRadius + 0.18);
+
     const actorRot = Number.isFinite(actor.rotationY) ? actor.rotationY : rot;
     const aFwdX = Math.sin(actorRot);
     const aFwdZ = Math.cos(actorRot);
-    const aRightX = Math.cos(actorRot);
-    const aRightZ = -Math.sin(actorRot);
-    // Tenta levantar pela frente/lados da cadeira antes de recuar por trás do encosto
-    candidates.push(
-      clampCoord(support.x + aFwdX * 0.72, support.z + aFwdZ * 0.72),
-      clampCoord(support.x + aRightX * 0.75, support.z + aRightZ * 0.75),
-      clampCoord(support.x - aRightX * 0.75, support.z - aRightZ * 0.75),
-      clampCoord(support.x - aFwdX * 0.75, support.z - aFwdZ * 0.75)
-    );
+    const sFwdX = Math.sin(rot);
+    const sFwdZ = Math.cos(rot);
+    const sRightX = Math.cos(rot);
+    const sRightZ = -Math.sin(rot);
+
+    // Ancora real do assento (para bancos de 2 lugares o jogador não fica no centro do banco)
+    const capacity = getSeatCapacity(support);
+    const { seatX, seatZ } = getSeatAnchor(support, actor.restingSlot ?? 0, capacity);
+
+    const pushCandidate = (x: number, z: number, priority: number) => {
+      const c = clampCoord(x, z);
+      if (isWalkable(c.x, c.z)) {
+        candidates.push({ x: c.x, z: c.z, priority });
+      }
+    };
+
+    // 1) Frente e trás do assento real (respeitando profundidade real do banco/cadeira + raio do jogador)
+    for (const extra of [0, 0.28, 0.6]) {
+      const d = clearDepth + extra;
+      const w = clearWidth + extra;
+      pushCandidate(seatX + aFwdX * d, seatZ + aFwdZ * d, 0 + extra);
+      pushCandidate(seatX - aFwdX * d, seatZ - aFwdZ * d, 0.15 + extra);
+      // Pontas laterais do banco (sempre além da metade da largura + raio do jogador!)
+      pushCandidate(support.x + sRightX * w, support.z + sRightZ * w, 0.12 + extra);
+      pushCandidate(support.x - sRightX * w, support.z - sRightZ * w, 0.12 + extra);
+      // Diagonais nas pontas (excelente quando há mesa logo na frente do banco)
+      pushCandidate(support.x + sRightX * w + sFwdX * 0.32, support.z + sRightZ * w + sFwdZ * 0.32, 0.2 + extra);
+      pushCandidate(support.x - sRightX * w + sFwdX * 0.32, support.z - sRightZ * w + sFwdZ * 0.32, 0.2 + extra);
+      pushCandidate(support.x + sRightX * w - sFwdX * 0.32, support.z + sRightZ * w - sFwdZ * 0.32, 0.24 + extra);
+      pushCandidate(support.x - sRightX * w - sFwdX * 0.32, support.z - sRightZ * w - sFwdZ * 0.32, 0.24 + extra);
+    }
   }
 
-  let bestSpot: { x: number; z: number } | null = null;
-  let bestPen = Infinity;
+  const hasPref = Math.hypot(preferDirX, preferDirZ) > 1e-3;
+  const prefNormX = hasPref ? preferDirX / Math.hypot(preferDirX, preferDirZ) : 0;
+  const prefNormZ = hasPref ? preferDirZ / Math.hypot(preferDirX, preferDirZ) : 0;
+
+  const clearCandidates: Array<{ x: number; z: number; score: number }> = [];
   for (const spot of candidates) {
     const pen = getContinuousCollisionPenetration(state, standingProbe, spot.x, spot.z);
     if (pen <= 1e-4) {
-      bestSpot = spot;
-      break;
-    }
-    if (pen < bestPen) {
-      bestPen = pen;
-      bestSpot = spot;
+      const dx = spot.x - actor.x;
+      const dz = spot.z - actor.z;
+      const dist = Math.hypot(dx, dz) || 1;
+      const align = hasPref ? (dx * prefNormX + dz * prefNormZ) / dist : 0;
+      // Menor score = melhor: prioriza direção pedida pelo jogador, depois distância curta e prioridade natural
+      const score = spot.priority + dist * 0.35 - align * 0.9;
+      clearCandidates.push({ x: spot.x, z: spot.z, score });
     }
   }
-  if (bestSpot) {
-    patch.x = Number(bestSpot.x.toFixed(3));
-    patch.z = Number(bestSpot.z.toFixed(3));
+
+  if (clearCandidates.length > 0) {
+    clearCandidates.sort((a, b) => a.score - b.score);
+    patch.x = Number(clearCandidates[0].x.toFixed(3));
+    patch.z = Number(clearCandidates[0].z.toFixed(3));
+    return patch;
+  }
+
+  // Fallback garantido: busca em anéis ao redor até achar um ponto 100% livre
+  const fallbackClear = findNearestClearPosition(state, actor, actor.x, actor.z, preferDirX, preferDirZ, 2.8);
+  if (fallbackClear) {
+    patch.x = fallbackClear.x;
+    patch.z = fallbackClear.z;
   }
   return patch;
 }

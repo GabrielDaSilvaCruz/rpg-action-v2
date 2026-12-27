@@ -918,9 +918,14 @@ function createWeaponSlot(
   } else if (option.kind === 'bow') {
     handPos = new THREE.Vector3(0, 0.085, 0.015);
     handRot = hand === 'left' ? new THREE.Euler(Math.PI / 2, 0, Math.PI) : new THREE.Euler(Math.PI / 2, 0, 0);
-    // Arco atravessado na diagonal nas costas
-    backPos = new THREE.Vector3(0.02, 0.04, -0.17);
-    backRot = new THREE.Euler(0, Math.PI / 2, -0.45);
+    // Arco deitado plano na diagonal das costas (plano X-Y paralelo às costas, nunca atravessando o tronco/pernas)
+    if (hand === 'left') {
+      backPos = new THREE.Vector3(-0.04, 0.06, -0.215);
+      backRot = new THREE.Euler(0, 0, -0.48);
+    } else {
+      backPos = new THREE.Vector3(0.04, 0.06, -0.215);
+      backRot = new THREE.Euler(0, Math.PI, -0.48);
+    }
   } else {
     handPos = new THREE.Vector3(0, 0.085, 0.015);
     handRot = new THREE.Euler(Math.PI / 2, 0, 0);

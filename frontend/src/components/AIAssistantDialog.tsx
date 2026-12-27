@@ -16,9 +16,11 @@ import {
   AiProviderId,
   AiProviderSettings,
   AiTaskId,
+  OllamaStatus,
   askAiAssistant,
   deleteAiProviderSettings,
   getAiProviderSettings,
+  getOllamaStatus,
   loginAiAccount,
   registerAiAccount,
   saveAiProviderSettings,
@@ -45,6 +47,11 @@ const PROVIDERS: {
   defaultModel: string;
   defaultBaseUrl?: string;
 }[] = [
+  {
+    id: 'ollama',
+    label: 'Ollama Local (grátis / ilimitado)',
+    defaultModel: 'qwen2.5:3b',
+  },
   {
     id: 'groq',
     label: 'Groq (rápido / grátis)',
@@ -383,11 +390,12 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [settings, setSettings] = useState<AiProviderSettings[]>([]);
-  const [provider, setProvider] = useState<AiProviderId>('groq');
-  const [editProvider, setEditProvider] = useState<AiProviderId>('groq');
-  const [model, setModel] = useState('llama-3.1-8b-instant');
+  const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
+  const [provider, setProvider] = useState<AiProviderId>('ollama');
+  const [editProvider, setEditProvider] = useState<AiProviderId>('ollama');
+  const [model, setModel] = useState('qwen2.5:3b');
   const [apiKey, setApiKey] = useState('');
-  const [baseUrl, setBaseUrl] = useState('https://api.groq.com/openai/v1');
+  const [baseUrl, setBaseUrl] = useState('');
   const availableTasks = useMemo(
     () => TASKS.filter((item) => role === 'gm' || !item.gmOnly),
     [role]
@@ -483,6 +491,13 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
       .finally(() => {
         if (active) setLoadingSettings(false);
       });
+    getOllamaStatus(token)
+      .then((status) => {
+        if (active) setOllamaStatus(status);
+      })
+      .catch(() => {
+        if (active) setOllamaStatus(null);
+      });
     return () => {
       active = false;
     };
@@ -490,10 +505,14 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
 
   useEffect(() => {
     const info = PROVIDERS.find((item) => item.id === editProvider);
-    setModel(selectedProviderSettings?.model || info?.defaultModel || '');
+    const fallbackModel =
+      editProvider === 'ollama' && ollamaStatus?.activeModel
+        ? ollamaStatus.activeModel
+        : info?.defaultModel || '';
+    setModel(selectedProviderSettings?.model || fallbackModel);
     setBaseUrl(selectedProviderSettings?.baseUrl || info?.defaultBaseUrl || '');
     setApiKey('');
-  }, [editProvider, selectedProviderSettings?.model, selectedProviderSettings?.baseUrl]);
+  }, [editProvider, selectedProviderSettings?.model, selectedProviderSettings?.baseUrl, ollamaStatus?.activeModel]);
 
   const submitAccount = async (event: FormEvent) => {
     event.preventDefault();
@@ -904,6 +923,21 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                         className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-3 py-2 text-sm text-white"
                       />
                       <datalist id={`ai-models-${editProvider}`}>
+                        {editProvider === 'ollama' && (
+                          <>
+                            {Array.from(
+                              new Set([
+                                ...(ollamaStatus?.models || []),
+                                'qwen2.5:3b',
+                                'qwen2.5:1.5b',
+                                'gemma3:4b',
+                                'llama3.2:3b',
+                              ])
+                            ).map((name) => (
+                              <option key={name} value={name} />
+                            ))}
+                          </>
+                        )}
                         {editProvider === 'gemini' && (
                           <>
                             <option value="gemini-2.5-flash" />
@@ -1002,29 +1036,67 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                       ))}
                     </div>
                     <p className="text-[10px] leading-relaxed text-sky-300/80">
-                      Uso automático: <strong>Groq (llama-3.1-8b-instant)</strong> é priorizada nas falas dos NPCs; <strong>Google Gemini (gemini-2.5-flash)</strong> é selecionado automaticamente no Mapear Rig (4 Fotos) e mapas.
+                      Uso automático: <strong>Ollama Local (grátis e ilimitado)</strong> é priorizado nas falas dos NPCs quando online; <strong>Groq</strong> e os demais provedores entram como reserva; <strong>Google Gemini</strong> é priorizado no Mapear Rig (4 Fotos).
                     </p>
-                    <label className="block text-xs text-stone-300">
-                      Chave da API
-                      <input
-                        type="password"
-                        autoComplete="new-password"
-                        required={!selectedProviderSettings}
-                        value={apiKey}
-                        onChange={(event) => setApiKey(event.target.value)}
-                        placeholder={
-                          selectedProviderSettings
-                            ? 'Configurada; deixe vazio para manter ou informe uma nova'
-                            : 'Cole a chave de API do provedor'
-                        }
-                        className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-3 py-2 text-sm text-white"
-                      />
-                    </label>
-                    <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-stone-500">
-                      <KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                      Chaves são criptografadas no backend. Use o app em HTTPS; nunca compartilhe
-                      sua chave no chat.
-                    </p>
+                    {editProvider === 'ollama' ? (
+                      <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 p-2.5 text-[11px] text-emerald-200 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold">
+                            {ollamaStatus?.online
+                              ? '● Ollama local online (sem chave de API)'
+                              : '○ Ollama local offline'}
+                          </span>
+                          {ollamaStatus?.hasEmbedModel && (
+                            <span className="rounded bg-emerald-900/60 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                              RAG ativo
+                            </span>
+                          )}
+                        </div>
+                        {ollamaStatus?.models && ollamaStatus.models.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-stone-400">Instalados:</span>
+                            {ollamaStatus.models.map((m) => (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() => setModel(m)}
+                                className={`rounded-full border px-2 py-0.5 text-[10px] cursor-pointer ${
+                                  model === m
+                                    ? 'border-amber-400 bg-amber-950/50 text-amber-200 font-semibold'
+                                    : 'border-emerald-500/40 bg-emerald-950/40 text-emerald-200 hover:bg-emerald-900/50'
+                                }`}
+                              >
+                                {m}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        <label className="block text-xs text-stone-300">
+                          Chave da API
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            required={!selectedProviderSettings}
+                            value={apiKey}
+                            onChange={(event) => setApiKey(event.target.value)}
+                            placeholder={
+                              selectedProviderSettings
+                                ? 'Configurada; deixe vazio para manter ou informe uma nova'
+                                : 'Cole a chave de API do provedor'
+                            }
+                            className="mt-1 w-full rounded-lg border border-stone-700 bg-[#090c11] px-3 py-2 text-sm text-white"
+                          />
+                        </label>
+                        <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-stone-500">
+                          <KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                          Chaves são criptografadas no backend. Use o app em HTTPS; nunca compartilhe
+                          sua chave no chat.
+                        </p>
+                      </>
+                    )}
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="submit"

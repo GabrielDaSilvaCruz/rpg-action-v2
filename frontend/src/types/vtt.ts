@@ -309,6 +309,23 @@ export interface AdventureProgress {
   };
 }
 
+export type NpcAttitude =
+  | 'hostil'
+  | 'desconfiado'
+  | 'indiferente'
+  | 'amigavel'
+  | 'aliado'
+  | 'devoto';
+
+export interface NpcRelationship {
+  trust: number;
+  respect: number;
+  fear: number;
+  attitude: NpcAttitude;
+  lastReason?: string;
+  updatedAt: number;
+}
+
 export interface MiniatureData {
   id: string;
   name: string;
@@ -399,6 +416,8 @@ export interface MiniatureData {
   survival?: SurvivalStats;
   /** Impede coletar a mesma criatura derrotada mais de uma vez. */
   carcassHarvested?: boolean;
+  /** Relação/confiança deste NPC com outros personagens (miniId -> status). */
+  relationships?: Record<string, NpcRelationship>;
 }
 
 export interface RoomUser {
@@ -448,16 +467,27 @@ export interface BlockedMovementLogEntry {
   targetZ: number;
 }
 
+export interface WildlifeTarget {
+  id: string;
+  kind: 'bird' | 'fish';
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+}
+
 export interface BowShot {
   attackerId: string;
   sceneId: string;
   camera: number[];
   direction: number[];
   charge: number;
+  wildlifeTarget?: WildlifeTarget;
 }
 
 export interface AttackEffectEvent {
   arrow?: { fromY: number; toY: number; arc: number; flightMs: number; charge: number; contact: boolean };
+  wildlifeHit?: { id: string; kind: 'bird' | 'fish'; name: string };
   id: string;
   fromX: number;
   fromZ: number;
@@ -817,7 +847,9 @@ export type ClientMessage =
       };
     }
   | { type: 'dice:roll'; payload: { die: number; modifier?: number; count?: number; label?: string } }
-  | { type: 'combat:start'; payload?: { sceneId?: string } }
+  | { type: 'combat:start'; payload?: { sceneId?: string; participantIds?: string[] } }
+  | { type: 'combat:add_participant'; payload: { miniId: string; enemyOfId?: string } }
+  | { type: 'combat:remove_participant'; payload: { miniId: string } }
   | { type: 'combat:start_training'; payload?: { sceneId?: string; dummyId?: string } }
   | { type: 'combat:roll'; payload: { miniId: string } }
   | { type: 'combat:roll_monsters' }
@@ -869,7 +901,17 @@ export type ServerMessage =
   | { type: 'annotation:created'; payload: { annotation: MapAnnotation; sceneId?: string } }
   | { type: 'annotation:updated'; payload: { annotation: MapAnnotation; sceneId?: string } }
   | { type: 'annotation:deleted'; payload: { id: string; sceneId?: string } }
-  | { type: 'bow:impact'; payload: { sceneId: string; targetName: string; damage: number; surprise: boolean } }
+  | {
+      type: 'bow:impact';
+      payload: {
+        sceneId: string;
+        targetName: string;
+        damage: number;
+        surprise: boolean;
+        wildlifeKind?: 'bird' | 'fish';
+        lootSummary?: string;
+      };
+    }
   | { type: 'attack:triggered'; payload: { effect: AttackEffectEvent; sceneId?: string } }
   | { type: 'npc:say'; payload: NpcSpeechEvent }
   | { type: 'ruler:updated'; payload: { ruler: RulerMeasurement } }

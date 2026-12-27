@@ -13,6 +13,7 @@ import {
 } from 'class-validator';
 
 export const AI_PROVIDERS = [
+  'ollama',
   'openai',
   'gemini',
   'anthropic',

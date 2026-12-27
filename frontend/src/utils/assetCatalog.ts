@@ -296,9 +296,9 @@ const MONSTER_ITEMS: CuratedAssetItem[] = [
 
 const TAVERN_ITEMS: CuratedAssetItem[] = [
   makePropItem('q-tavern-table', 'Mesa Grande de Taverna', 'tavern', 'props/table_large.glb', { footprint: 2, collisionWidth: 2, collisionDepth: 1, description: 'Mesa rústica de madeira para taverna ou salão.' }),
-  makePropItem('q-tavern-chair', 'Cadeira de Madeira', 'tavern', 'props/chair.glb', { footprint: 1, scaleMultiplier: 0.72, collision: true, collisionWidth: 0.65, collisionDepth: 0.65 }),
-  makePropItem('q-tavern-bench', 'Banco de Taverna', 'tavern', 'props/bench.glb', { footprint: 1, scaleMultiplier: 0.9, collision: true, collisionWidth: 1.25, collisionDepth: 0.5 }),
-  makePropItem('q-tavern-stool', 'Banqueta', 'tavern', 'props/stool.glb', { footprint: 0.5, scaleMultiplier: 0.9, collision: true, collisionWidth: 0.5, collisionDepth: 0.5 }),
+  makePropItem('q-tavern-chair', 'Cadeira de Madeira', 'tavern', 'props/chair.glb', { footprint: 1, scaleMultiplier: 0.72, collision: true, collisionWidth: 0.56, collisionDepth: 0.56 }),
+  makePropItem('q-tavern-bench', 'Banco de Taverna', 'tavern', 'props/bench.glb', { footprint: 1, scaleMultiplier: 0.9, collision: true, collisionWidth: 1.12, collisionDepth: 0.4 }),
+  makePropItem('q-tavern-stool', 'Banqueta', 'tavern', 'props/stool.glb', { footprint: 0.5, scaleMultiplier: 0.9, collision: true, collisionWidth: 0.42, collisionDepth: 0.42 }),
   makePropItem('q-tavern-barrel', 'Barril de Madeira', 'tavern', 'props/barrel.glb', { footprint: 1, scaleMultiplier: 0.78 }),
   makePropItem('q-tavern-barrel-apples', 'Barril de Maçãs', 'tavern', 'props/barrel_apples.glb', { footprint: 1, scaleMultiplier: 0.8 }),
   makePropItem('q-tavern-barrel-holder', 'Suporte de Barril', 'tavern', 'props/barrel_holder.glb', { footprint: 1, scaleMultiplier: 0.85 }),

@@ -435,6 +435,67 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
 
               {tab === 'armor' && (
                 <div className="space-y-4">
+                  {/* Ações rápidas de vestimenta */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateDraft({
+                          torso: 'none',
+                          arms: 'none',
+                          legs: 'none',
+                          boots: 'none',
+                          hood: false,
+                          pauldrons: false,
+                          bracers: false,
+                          belts: false,
+                          kneepads: false,
+                          scarfTint: '',
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-rose-500/50 bg-rose-950/40 text-rose-200 hover:bg-rose-900/50 cursor-pointer"
+                    >
+                      Tirar todas as roupas
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateDraft({
+                          torso: 'peasant',
+                          arms: 'peasant',
+                          legs: 'peasant',
+                          boots: 'peasant',
+                          hood: false,
+                          pauldrons: false,
+                          bracers: false,
+                          belts: false,
+                          kneepads: false,
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-amber-500/40 bg-amber-950/30 text-amber-200 hover:bg-amber-900/40 cursor-pointer"
+                    >
+                      Vestir túnica leve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateDraft({
+                          torso: 'ranger',
+                          arms: 'ranger',
+                          legs: 'ranger',
+                          boots: 'ranger',
+                          pauldrons: true,
+                          bracers: true,
+                          belts: true,
+                          kneepads: true,
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-emerald-500/40 bg-emerald-950/30 text-emerald-200 hover:bg-emerald-900/40 cursor-pointer"
+                    >
+                      Vestir armadura completa
+                    </button>
+                  </div>
+
                   {/* Main armor slots */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {(

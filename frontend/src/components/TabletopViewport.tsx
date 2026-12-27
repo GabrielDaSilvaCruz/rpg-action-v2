@@ -85,6 +85,7 @@ import {
 } from '../engine/skyEnvironments';
 import { audioSynth, FootstepSurface } from '../engine/audioSynth';
 import {
+  computeDepenetrationStep,
   getContinuousCollisionPenetration,
   getMiniGridBounds,
   getMiniCollisionDimensions,
@@ -264,6 +265,7 @@ interface MiniVisualEntry {
   jumpOffsetY?: number;
   jumpVelY?: number;
   lastActionSeq?: number;
+  lastEmoteAt?: number;
   conversationPartnerId?: string;
   /** Velocidade visual suavizada (casas/s) para escolher andar x correr. */
   speedSmooth?: number;
@@ -6492,6 +6494,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           existing.restingOnId = nextRestingOnId;
           if (mini.actionAnim && mini.actionAnim.seq && mini.actionAnim.seq !== existing.lastActionSeq) {
             existing.lastActionSeq = mini.actionAnim.seq;
+            existing.lastEmoteAt = performance.now();
             const kind = mini.actionAnim.kind;
             if (kind === 'sheath') existing.alertUntil = 0;
             else if (kind === 'pickup') existing.animControl?.playPickup?.();
@@ -7012,12 +7015,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       ctx.lineTo(x0, y0 + r);
       ctx.quadraticCurveTo(x0, y0, x0 + r, y0);
       ctx.closePath();
-      ctx.fillStyle = speech.shout ? '#fff1ee' : '#f7efd8';
+      const isMusic = speech.text.includes('♪');
+      ctx.fillStyle = speech.shout ? '#fff1ee' : isMusic ? '#fef6dc' : '#f7efd8';
       ctx.fill();
       ctx.lineWidth = 4;
-      ctx.strokeStyle = speech.shout ? '#b91c1c' : '#4a3520';
+      ctx.strokeStyle = speech.shout ? '#b91c1c' : isMusic ? '#b45309' : '#4a3520';
       ctx.stroke();
-      ctx.fillStyle = speech.shout ? '#7f1d1d' : '#2b1d10';
+      ctx.fillStyle = speech.shout ? '#7f1d1d' : isMusic ? '#78350f' : '#2b1d10';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       lines.forEach((l, i) => {
@@ -9650,7 +9654,17 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               const canZ = curPen <= 1e-4 ? zPen <= 1e-4 : zPen < curPen - 1e-4;
               if (canX && (!canZ || xPen <= zPen)) nextZ = curZ;
               else if (canZ) nextX = curX;
-              else {
+              else if (curPen > 1e-4) {
+                // Personagem ficou encavalado em um banco/móvel: desliza suavemente para fora
+                const escape = computeDepenetrationStep(state, actor, curX, curZ);
+                if (escape) {
+                  nextX = escape.x;
+                  nextZ = escape.z;
+                } else {
+                  nextX = curX;
+                  nextZ = curZ;
+                }
+              } else {
                 nextX = curX;
                 nextZ = curZ;
               }
@@ -9761,7 +9775,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               const canZ = curPen <= 1e-4 ? zPen <= 1e-4 : zPen < curPen - 1e-4;
               if (canX && (!canZ || xPen <= zPen)) nextZ = curZ;
               else if (canZ) nextX = curX;
-              else {
+              else if (curPen > 1e-4) {
+                const escape = computeDepenetrationStep(state, actor, curX, curZ);
+                if (escape) {
+                  nextX = escape.x;
+                  nextZ = escape.z;
+                } else {
+                  nextX = curX;
+                  nextZ = curZ;
+                }
+              } else {
                 nextX = curX;
                 nextZ = curZ;
               }
@@ -10469,8 +10492,18 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         // Conversa automatica por proximidade acontece so entre NPCs/monstros.
         // Personagens de jogador so giram e conversam ao clicar para interagir
         // (activeNpcInteraction abaixo).
+        const nowEmoteCheck = performance.now();
         const availableActors = Array.from(miniEntries.entries()).filter(([id, entry]) => {
-          if (!entry.isCharacter || entry.pose === 'lying' || !isNpcActor(id)) return false;
+          if (
+            !entry.isCharacter ||
+            entry.pose === 'lying' ||
+            entry.pose === 'sitting' ||
+            entry.animControl?.isDancing?.() ||
+            nowEmoteCheck - (entry.lastEmoteAt || 0) < 4200 ||
+            !isNpcActor(id)
+          ) {
+            return false;
+          }
           const moveDistance = Math.hypot(
             entry.targetX - entry.group.position.x,
             entry.targetZ - entry.group.position.z

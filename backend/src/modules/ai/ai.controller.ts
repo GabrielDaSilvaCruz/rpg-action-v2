@@ -22,6 +22,11 @@ export class AiController {
     return this.aiService.getSettings(user.id);
   }
 
+  @Get('ollama/status')
+  getOllamaStatus() {
+    return this.aiService.getLocalOllamaStatus();
+  }
+
   @Put('settings')
   saveSettings(@AiUser() user: { id: string }, @Body() dto: SaveAiProviderDto) {
     return this.aiService.saveSettings(user.id, dto);

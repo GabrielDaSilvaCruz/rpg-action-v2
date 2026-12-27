@@ -8,6 +8,7 @@ import {
   Heart,
   Package,
   Shield,
+  Shirt,
   Sparkles,
   Swords,
   X,
@@ -38,6 +39,172 @@ interface InventoryModalProps {
 }
 
 type BagCategory = 'all' | 'weapons' | 'armor' | 'potions' | 'misc';
+
+const UNDRESS_PATCH: Partial<ModularEquipmentConfig> = {
+  torso: 'none',
+  arms: 'none',
+  legs: 'none',
+  boots: 'none',
+  hood: false,
+  pauldrons: false,
+  bracers: false,
+  belts: false,
+  kneepads: false,
+  scarfTint: '',
+};
+
+type OutfitPartKey =
+  | 'torso'
+  | 'arms'
+  | 'legs'
+  | 'boots'
+  | 'hood'
+  | 'pauldrons'
+  | 'bracers'
+  | 'belts'
+  | 'kneepads'
+  | 'scarfTint';
+
+function buildWornOutfitItems(eq: ModularEquipmentConfig): InventoryItem[] {
+  const items: InventoryItem[] = [];
+  const styleLabel = (s?: string) => (s === 'ranger' ? 'de Armadura' : 'Leve');
+  if (eq.torso && eq.torso !== 'none') {
+    items.push({
+      id: `eq-cloth-torso-${eq.torso}`,
+      name: eq.torso === 'ranger' ? 'Peitoral de Armadura' : 'Túnica de Tecido',
+      kind: 'armor',
+      quantity: 1,
+      armorPatch: { torso: eq.torso },
+      description: `Vestimenta superior (${styleLabel(eq.torso)}) equipada no torso.`,
+    });
+  }
+  if (eq.arms && eq.arms !== 'none') {
+    items.push({
+      id: `eq-cloth-arms-${eq.arms}`,
+      name: eq.arms === 'ranger' ? 'Mangas de Armadura' : 'Mangas de Túnica',
+      kind: 'armor',
+      quantity: 1,
+      armorPatch: { arms: eq.arms },
+      description: `Proteção/mangas dos braços (${styleLabel(eq.arms)}).`,
+    });
+  }
+  if (eq.legs && eq.legs !== 'none') {
+    items.push({
+      id: `eq-cloth-legs-${eq.legs}`,
+      name: eq.legs === 'ranger' ? 'Calças Reforçadas' : 'Calças de Tecido',
+      kind: 'armor',
+      quantity: 1,
+      armorPatch: { legs: eq.legs },
+      description: `Vestimenta inferior (${styleLabel(eq.legs)}) equipada nas pernas.`,
+    });
+  }
+  if (eq.boots && eq.boots !== 'none') {
+    items.push({
+      id: `eq-cloth-boots-${eq.boots}`,
+      name: eq.boots === 'ranger' ? 'Botas de Armadura' : 'Botas de Viagem',
+      kind: 'armor',
+      quantity: 1,
+      armorPatch: { boots: eq.boots },
+      description: `Calçado (${styleLabel(eq.boots)}) equipado nos pés.`,
+    });
+  }
+  if (eq.hood) {
+    items.push({
+      id: 'eq-cloth-hood',
+      name: 'Capuz de Viajante',
+      kind: 'armor',
+      quantity: 1,
+      armorPatch: { hood: true },
+      description: 'Capuz modular equipado na cabeça.',
+    });
+  }
+  if (eq.pauldrons) {
+    items.push({
+      id: 'eq-cloth-pauldrons',
+      name: 'Ombreiras',
+      kind: 'armor',
+      quantity: 1,
+      armorPatch: { pauldrons: true },
+      description: 'Proteção modular equipada nos ombros.',
+    });
+  }
+  if (eq.bracers) {
+    items.push({
+      id: 'eq-cloth-bracers',
+      name: 'Braçadeiras',
+      kind: 'armor',
+      quantity: 1,
+      armorPatch: { bracers: true },
+      description: 'Proteção modular equipada nos antebraços.',
+    });
+  }
+  if (eq.belts) {
+    items.push({
+      id: 'eq-cloth-belts',
+      name: 'Cintos e Bolsas',
+      kind: 'armor',
+      quantity: 1,
+      armorPatch: { belts: true },
+      description: 'Cinto de aventura equipado na cintura.',
+    });
+  }
+  if (eq.kneepads) {
+    items.push({
+      id: 'eq-cloth-kneepads',
+      name: 'Joelheiras',
+      kind: 'armor',
+      quantity: 1,
+      armorPatch: { kneepads: true },
+      description: 'Proteção modular equipada nos joelhos.',
+    });
+  }
+  if (eq.scarfTint) {
+    items.push({
+      id: 'eq-cloth-scarf',
+      name: 'Gola com Broche',
+      kind: 'armor',
+      quantity: 1,
+      armorPatch: { scarfTint: eq.scarfTint },
+      description: 'Gola ornamental de tecido presa com broche.',
+    });
+  }
+  return items;
+}
+
+function isArmorPatchEquipped(
+  patch: Partial<ModularEquipmentConfig> | undefined,
+  eq: ModularEquipmentConfig
+): boolean {
+  if (!patch) return false;
+  const entries = Object.entries(patch) as Array<[keyof ModularEquipmentConfig, unknown]>;
+  if (entries.length === 0) return false;
+  return entries.every(([key, val]) => {
+    if (val === undefined) return true;
+    return eq[key] === val;
+  });
+}
+
+function buildUnequipArmorPatch(
+  patch: Partial<ModularEquipmentConfig>
+): Partial<ModularEquipmentConfig> {
+  const out: Partial<ModularEquipmentConfig> = {};
+  for (const key of Object.keys(patch) as OutfitPartKey[]) {
+    if (key === 'torso' || key === 'arms' || key === 'legs' || key === 'boots') {
+      out[key] = 'none';
+    } else if (key === 'scarfTint') {
+      out.scarfTint = '';
+    } else if (
+      key === 'hood' ||
+      key === 'pauldrons' ||
+      key === 'bracers' ||
+      key === 'belts' ||
+      key === 'kneepads'
+    ) {
+      out[key] = false;
+    }
+  }
+  return out;
+}
 
 function resolveItemModelUrl(item: InventoryItem): string {
   if (item.modelUrl) return item.modelUrl;
@@ -119,8 +286,19 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     };
     injectEquipped(currentEq.leftHandWeapon);
     injectEquipped(currentEq.rightHandWeapon);
+    if (isModular) {
+      for (const worn of buildWornOutfitItems(currentEq)) {
+        const sameExists = list.some(
+          (it) =>
+            it.kind === 'armor' &&
+            it.armorPatch &&
+            JSON.stringify(it.armorPatch) === JSON.stringify(worn.armorPatch)
+        );
+        if (!sameExists) list.push(worn);
+      }
+    }
     return list;
-  }, [rawInventory, currentEq.rightHandWeapon, currentEq.leftHandWeapon]);
+  }, [rawInventory, currentEq, isModular]);
 
   const [category, setCategory] = useState<BagCategory>('all');
   const [selectedId, setSelectedId] = useState<string>('');
@@ -222,11 +400,40 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       return;
     }
     if (item.kind === 'armor' && item.armorPatch) {
-      onUpdateMini(mini.id, {
-        modularEquipment: { ...currentEq, ...item.armorPatch },
-        actionAnim: { kind: 'interact', seq: Date.now() },
-      });
-      notify(`Vestiu ${item.name}!`);
+      const alreadyWearing = isArmorPatchEquipped(item.armorPatch, currentEq);
+      if (alreadyWearing) {
+        const removePatch = buildUnequipArmorPatch(item.armorPatch);
+        const alreadySaved = rawInventory.some(
+          (it) =>
+            it.kind === 'armor' &&
+            it.armorPatch &&
+            JSON.stringify(it.armorPatch) === JSON.stringify(item.armorPatch)
+        );
+        const nextInv = alreadySaved
+          ? rawInventory
+          : [
+              ...rawInventory,
+              {
+                ...item,
+                id: item.id.startsWith('eq-cloth-')
+                  ? `inv-cloth-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+                  : item.id,
+                quantity: 1,
+              },
+            ];
+        onUpdateMini(mini.id, {
+          modularEquipment: { ...currentEq, ...removePatch },
+          inventory: nextInv,
+          actionAnim: { kind: 'interact', seq: Date.now() },
+        });
+        notify(`Tirou ${item.name} e guardou na bolsa.`);
+      } else {
+        onUpdateMini(mini.id, {
+          modularEquipment: { ...currentEq, ...item.armorPatch },
+          actionAnim: { kind: 'interact', seq: Date.now() },
+        });
+        notify(`Vestiu ${item.name}!`);
+      }
       return;
     }
     if (!item.weaponId) return;
@@ -270,7 +477,9 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     if (!canEdit || !selectedAlly) return;
     const isSyntheticEquipped = item.id.startsWith('eq-');
     const nextInv = isSyntheticEquipped
-      ? rawInventory.filter((it) => it.weaponId !== item.weaponId)
+      ? item.weaponId
+        ? rawInventory.filter((it) => it.weaponId !== item.weaponId)
+        : rawInventory
       : rawInventory
           .map((it) => (it.id === item.id ? { ...it, quantity: (it.quantity || 1) - 1 } : it))
           .filter((it) => (it.quantity || 0) > 0);
@@ -282,6 +491,13 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       if (nextEq.rightHandWeapon === item.weaponId) nextEq.rightHandWeapon = 'none';
       if (nextEq.leftHandWeapon === item.weaponId) nextEq.leftHandWeapon = 'none';
       giverPatch.modularEquipment = nextEq;
+    } else if (
+      item.kind === 'armor' &&
+      item.armorPatch &&
+      isModular &&
+      isArmorPatchEquipped(item.armorPatch, currentEq)
+    ) {
+      giverPatch.modularEquipment = { ...currentEq, ...buildUnequipArmorPatch(item.armorPatch) };
     }
     onUpdateMini(mini.id, giverPatch);
 
@@ -325,7 +541,9 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     if (!canEdit || !onDropItem) return;
     const isSyntheticEquipped = item.id.startsWith('eq-');
     const nextInv = isSyntheticEquipped
-      ? rawInventory.filter((it) => it.weaponId !== item.weaponId)
+      ? item.weaponId
+        ? rawInventory.filter((it) => it.weaponId !== item.weaponId)
+        : rawInventory
       : rawInventory
           .map((it) => (it.id === item.id ? { ...it, quantity: (it.quantity || 1) - 1 } : it))
           .filter((it) => (it.quantity || 0) > 0);
@@ -337,6 +555,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       if (nextEq.rightHandWeapon === item.weaponId) nextEq.rightHandWeapon = 'none';
       if (nextEq.leftHandWeapon === item.weaponId) nextEq.leftHandWeapon = 'none';
       patch.modularEquipment = nextEq;
+    } else if (item.kind === 'armor' && item.armorPatch && isModular && isArmorPatchEquipped(item.armorPatch, currentEq)) {
+      patch.modularEquipment = { ...currentEq, ...buildUnequipArmorPatch(item.armorPatch) };
     }
     onUpdateMini(mini.id, patch);
     onDropItem(mini, { ...item, quantity: 1 });
@@ -401,11 +621,60 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     { id: 'misc', label: 'Outros', icon: Sparkles, count: displayItems.filter((i) => i.kind === 'misc' || i.kind === 'coins').length },
   ];
 
+  const hasAnyClothesWorn = useMemo(
+    () => isModular && buildWornOutfitItems(currentEq).length > 0,
+    [isModular, currentEq]
+  );
+
+  const handleToggleAllClothes = () => {
+    if (!canEdit || !isModular) return;
+    if (hasAnyClothesWorn) {
+      const wornItems = buildWornOutfitItems(currentEq);
+      let nextInv = [...rawInventory];
+      for (const worn of wornItems) {
+        const exists = nextInv.some(
+          (it) =>
+            it.kind === 'armor' &&
+            it.armorPatch &&
+            JSON.stringify(it.armorPatch) === JSON.stringify(worn.armorPatch)
+        );
+        if (!exists) {
+          nextInv.push({
+            ...worn,
+            id: `inv-cloth-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          });
+        }
+      }
+      onUpdateMini(mini.id, {
+        modularEquipment: { ...currentEq, ...UNDRESS_PATCH },
+        inventory: nextInv,
+        actionAnim: { kind: 'interact', seq: Date.now() },
+      });
+      notify('Roupas tiradas e guardadas na bolsa!');
+    } else {
+      const savedArmorPatches = rawInventory
+        .filter((it) => it.kind === 'armor' && it.armorPatch)
+        .map((it) => it.armorPatch!);
+      const merged: Partial<ModularEquipmentConfig> =
+        savedArmorPatches.length > 0
+          ? Object.assign({}, ...savedArmorPatches)
+          : { torso: 'peasant', arms: 'peasant', legs: 'peasant', boots: 'peasant' };
+      onUpdateMini(mini.id, {
+        modularEquipment: { ...currentEq, ...merged },
+        actionAnim: { kind: 'interact', seq: Date.now() },
+      });
+      notify('Roupas vestidas novamente!');
+    }
+  };
+
   const isSelectedRight = Boolean(
     selectedItem?.weaponId && currentEq.rightHandWeapon === selectedItem.weaponId
   );
   const isSelectedLeft = Boolean(
     selectedItem?.weaponId && currentEq.leftHandWeapon === selectedItem.weaponId
+  );
+  const isSelectedArmorWorn = Boolean(
+    selectedItem?.kind === 'armor' && isArmorPatchEquipped(selectedItem.armorPatch, currentEq)
   );
   const selectedWeaponMeta = selectedItem?.weaponId
     ? QUATERNIUS_WEAPONS.find((w) => w.id === selectedItem.weaponId)
@@ -493,6 +762,9 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                   const isSel = selectedItem?.id === item.id;
                   const eqR = Boolean(item.weaponId && currentEq.rightHandWeapon === item.weaponId);
                   const eqL = Boolean(item.weaponId && currentEq.leftHandWeapon === item.weaponId);
+                  const eqArmor = Boolean(
+                    item.kind === 'armor' && isArmorPatchEquipped(item.armorPatch, currentEq)
+                  );
                   return (
                     <button
                       key={item.id}
@@ -508,7 +780,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                       <div className="flex items-center gap-2 min-w-0">
                         <span
                           className={`text-xs font-bold w-3 shrink-0 ${
-                            eqR || eqL ? 'text-amber-400' : 'text-transparent'
+                            eqR || eqL || eqArmor ? 'text-amber-400' : 'text-transparent'
                           }`}
                         >
                           ▸
@@ -527,6 +799,11 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                         {eqL && (
                           <span className="px-1.5 py-0.5 text-[10px] rounded bg-sky-500/20 text-sky-200 border border-sky-500/40 font-semibold">
                             Esq.
+                          </span>
+                        )}
+                        {eqArmor && (
+                          <span className="px-1.5 py-0.5 text-[10px] rounded bg-emerald-500/20 text-emerald-200 border border-emerald-500/40 font-semibold">
+                            Vestido
                           </span>
                         )}
                         {(item.kind === 'potion_hp' || item.kind === 'potion_mp') && (
@@ -683,10 +960,16 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                     <button
                       type="button"
                       onClick={() => handleToggleEquip(selectedItem)}
-                      className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-stone-950 cursor-pointer"
+                      className={`w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg cursor-pointer ${
+                        isSelectedArmorWorn
+                          ? 'bg-stone-700 hover:bg-stone-600 text-stone-100'
+                          : 'bg-emerald-500 hover:bg-emerald-400 text-stone-950'
+                      }`}
                     >
-                      <Shield className="w-4 h-4" />
-                      <span>[E] Vestir Armadura</span>
+                      <Shirt className="w-4 h-4" />
+                      <span>
+                        {isSelectedArmorWorn ? '[E] Tirar Peça (Guardar na Bolsa)' : '[E] Vestir Peça'}
+                      </span>
                     </button>
                   )}
 
@@ -800,6 +1083,23 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
               <Coins className="w-3.5 h-3.5" />
               <span>{gold} PO</span>
             </div>
+
+            {isModular && (
+              <button
+                type="button"
+                onClick={handleToggleAllClothes}
+                disabled={!canEdit}
+                title="Tirar todas as roupas/armaduras externas (guarda na bolsa) ou vestir novamente"
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer disabled:opacity-60 ${
+                  hasAnyClothesWorn
+                    ? 'bg-rose-950/50 border-rose-500/50 text-rose-200 hover:bg-rose-900/60'
+                    : 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200 hover:bg-emerald-900/60'
+                }`}
+              >
+                <Shirt className="w-3 h-3" />
+                <span>{hasAnyClothesWorn ? 'Tirar Roupas' : 'Vestir Roupas'}</span>
+              </button>
+            )}
 
             {isModular && (
               <button

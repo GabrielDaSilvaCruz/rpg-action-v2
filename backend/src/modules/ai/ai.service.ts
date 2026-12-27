@@ -4,6 +4,7 @@ import {
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
@@ -47,6 +48,14 @@ interface CallOptions {
   preferLocal?: boolean;
   /** Pede ao provedor compativel para nao "pensar" antes de responder (falas curtas). */
   disableThinking?: boolean;
+  /** Forca saida JSON valida (ou JSON Schema exato) no Ollama local. */
+  formatJson?: boolean;
+  /** JSON Schema estruturado para o sampler do Ollama local (ex.: {"fala":"..."}). */
+  formatSchema?: Record<string, unknown>;
+  /** Janela de contexto customizada para Ollama local (menor = mais rapido na CPU). */
+  numCtx?: number;
+  /** Sinal opcional para cancelar uma fala ambiente quando o jogador fala diretamente. */
+  signal?: AbortSignal;
 }
 
 interface GeminiResponse {
@@ -207,7 +216,7 @@ setInterval(() => {
 }, 30000).unref();
 
 @Injectable()
-export class AiService {
+export class AiService implements OnModuleInit {
   private readonly quickCredentialsCache = new Map<
     string,
     {
@@ -215,8 +224,14 @@ export class AiService {
       expiresAt: number;
     }
   >();
+  /** Cancela fala ambiente no Ollama local assim que o jogador inicia conversa direta. */
+  private activeAmbientOllamaAbort: AbortController | null = null;
 
   constructor(private readonly prisma: PrismaService) {}
+
+  onModuleInit() {
+    void this.warmupLocalOllama();
+  }
 
   async getSettings(userId: string) {
     const settings = await this.prisma.aiProviderCredential.findMany({
@@ -238,6 +253,22 @@ export class AiService {
         configured: true,
       });
     }
+    const ollamaStatus = await this.getLocalOllamaStatus();
+    if (ollamaStatus.enabled && ollamaStatus.online) {
+      const existingIdx = mapped.findIndex((s) => s.provider === 'ollama');
+      if (existingIdx > 0) {
+        const [entry] = mapped.splice(existingIdx, 1);
+        mapped.unshift(entry);
+      } else if (existingIdx === -1) {
+        mapped.unshift({
+          provider: 'ollama',
+          model: ollamaStatus.activeModel,
+          baseUrl: null,
+          updatedAt: new Date(),
+          configured: true,
+        });
+      }
+    }
     return mapped;
   }
 
@@ -250,7 +281,7 @@ export class AiService {
       where: { userId_provider: { userId, provider: dto.provider } },
     });
     const submittedKey = dto.apiKey?.trim();
-    if (!submittedKey && !existing) {
+    if (dto.provider !== 'ollama' && !submittedKey && !existing) {
       throw new BadRequestException('Informe a chave de API para configurar este provedor.');
     }
 
@@ -260,14 +291,19 @@ export class AiService {
       kafox: 'https://api.kafox.dev/v1',
     };
     const baseUrl =
-      dto.provider === 'openai-compatible'
-        ? this.validateCustomBaseUrl(dto.baseUrl)
-        : dto.provider === 'kafox' || dto.provider === 'groq' || dto.provider === 'openrouter'
-          ? this.validateCustomBaseUrl(dto.baseUrl?.trim() || defaultBaseUrls[dto.provider])
-          : null;
-    const encryptedApiKey = submittedKey
-      ? this.encryptApiKey(submittedKey)
-      : existing!.encryptedApiKey;
+      dto.provider === 'ollama'
+        ? null
+        : dto.provider === 'openai-compatible'
+          ? this.validateCustomBaseUrl(dto.baseUrl)
+          : dto.provider === 'kafox' || dto.provider === 'groq' || dto.provider === 'openrouter'
+            ? this.validateCustomBaseUrl(dto.baseUrl?.trim() || defaultBaseUrls[dto.provider])
+            : null;
+    const encryptedApiKey =
+      dto.provider === 'ollama'
+        ? this.encryptApiKey('__local_ollama__')
+        : submittedKey
+          ? this.encryptApiKey(submittedKey)
+          : existing!.encryptedApiKey;
     const saved = await this.prisma.aiProviderCredential.upsert({
       where: { userId_provider: { userId, provider: dto.provider } },
       create: {
@@ -285,6 +321,10 @@ export class AiService {
       select: { provider: true, model: true, baseUrl: true, updatedAt: true },
     });
     this.quickLineCooldown.delete(`${userId}:${dto.provider}`);
+    if (dto.provider === 'ollama') {
+      this.quickLineCooldown.delete('__local__:ollama');
+      this.ollamaDetectedModel = null;
+    }
     this.quickCredentialsCache.delete(userId);
     return { ...saved, configured: true };
   }
@@ -311,8 +351,9 @@ export class AiService {
     const credential = await this.prisma.aiProviderCredential.findUnique({
       where: { userId_provider: { userId, provider: dto.provider } },
     });
+    const localOllama = dto.provider === 'ollama' ? this.getLocalOllamaConfig() : null;
     const serverGroq = !credential && dto.provider === 'groq' ? this.getServerDefaultGroq() : null;
-    if (!credential && !serverGroq) {
+    if (!credential && !serverGroq && !localOllama) {
       throw new NotFoundException('Configure a chave deste provedor antes de iniciar o chat.');
     }
 
@@ -352,6 +393,33 @@ export class AiService {
       content,
       ...(imageDataUrl ? { imageDataUrl } : {}),
     }));
+    if (dto.provider === 'ollama') {
+      const ollama = this.getLocalOllamaConfig();
+      if (!ollama) {
+        throw new BadGatewayException('Ollama local está desabilitado no servidor.');
+      }
+      const chosenModel = await this.resolveOllamaModel(
+        ollama.baseUrl,
+        credential?.model || ollama.preferredModel
+      );
+      return {
+        content: await this.callLocalOllama(
+          ollama.baseUrl,
+          chosenModel,
+          messages,
+          systemPrompt,
+          {
+            maxTokens: dto.task === 'scenario' ? 3000 : 2000,
+            numCtx:
+              dto.task === 'scenario'
+                ? Math.max(4096, Number(process.env.OLLAMA_NUM_CTX) || 3072)
+                : Number(process.env.OLLAMA_NUM_CTX) || 3072,
+            timeoutMs: 120000,
+            temperature: dto.task === 'rig-map' ? 0.2 : 0.65,
+          }
+        ),
+      };
+    }
     if (!credential && serverGroq) {
       return {
         content: await this.callOpenAiCompatible(
@@ -366,7 +434,7 @@ export class AiService {
     return { content: await this.callProvider(credential!, messages, systemPrompt) };
   }
 
-  private ollamaDetectedModel: { model: string; checkedAt: number } | null = null;
+  private ollamaDetectedModel: { model: string; models: string[]; checkedAt: number } | null = null;
 
   private getLocalOllamaConfig(): { baseUrl: string; preferredModel: string } | null {
     if (process.env.OLLAMA_ENABLED === 'false') return null;
@@ -377,39 +445,156 @@ export class AiService {
     return { baseUrl, preferredModel };
   }
 
-  /** Descobre automaticamente o modelo instalado no Ollama local (prefere qwen2.5:3b ou llama3.2:3b). */
+  private pickBestOllamaChatModel(names: string[], preferredModel: string): string {
+    if (preferredModel) {
+      const prefLower = preferredModel.toLowerCase();
+      const exact =
+        names.find((n) => n.toLowerCase() === prefLower) ||
+        names.find((n) => n.toLowerCase() === `${prefLower}:latest`) ||
+        names.find((n) => n.toLowerCase().startsWith(`${prefLower}:`));
+      if (exact) return exact;
+    }
+    return (
+      names.find((n) => /^qwen2\.5:1\.5b/i.test(n)) ||
+      names.find((n) => /^qwen2\.5:3b/i.test(n)) ||
+      names.find((n) => /^gemma3:4b/i.test(n)) ||
+      names.find((n) => /^qwen2\.5:7b/i.test(n)) ||
+      names.find((n) => /^llama3\.2:3b/i.test(n)) ||
+      names.find((n) => /^gemma3:1b/i.test(n)) ||
+      names.find((n) => /^llama3\.2:1b/i.test(n)) ||
+      names.find((n) => /^qwen2\.5:0\.5b/i.test(n)) ||
+      names.find((n) => /^qwen2\.5-coder:1\.5b/i.test(n)) ||
+      names.find((n) => !/embed/i.test(n)) ||
+      preferredModel ||
+      'qwen2.5:1.5b'
+    );
+  }
+
+  /** Status ao vivo do Ollama local + modelos instalados (exibido no painel de IA). */
+  async getLocalOllamaStatus(): Promise<{
+    enabled: boolean;
+    online: boolean;
+    activeModel: string;
+    models: string[];
+    embedModel: string;
+    hasEmbedModel: boolean;
+  }> {
+    const cfg = this.getLocalOllamaConfig();
+    const embedModel = (process.env.OLLAMA_EMBED_MODEL || 'nomic-embed-text').trim();
+    if (!cfg) {
+      return {
+        enabled: false,
+        online: false,
+        activeModel: '',
+        models: [],
+        embedModel,
+        hasEmbedModel: false,
+      };
+    }
+    const rootUrl = cfg.baseUrl.replace(/\/v1\/?$/i, '').replace(/\/+$/, '');
+    try {
+      const res = await fetch(`${rootUrl}/api/tags`, { signal: AbortSignal.timeout(2500) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as { models?: Array<{ name?: string }> };
+      const allNames = (data.models || []).map((m) => m.name || '').filter(Boolean);
+      const chatModels = allNames.filter((n) => !/embed/i.test(n));
+      const activeModel = this.pickBestOllamaChatModel(allNames, cfg.preferredModel);
+      const hasEmbedModel = allNames.some((n) =>
+        n.toLowerCase().startsWith(embedModel.toLowerCase())
+      );
+      this.ollamaDetectedModel = { model: activeModel, models: allNames, checkedAt: Date.now() };
+      return {
+        enabled: true,
+        online: true,
+        activeModel,
+        models: chatModels,
+        embedModel,
+        hasEmbedModel,
+      };
+    } catch {
+      return {
+        enabled: true,
+        online: false,
+        activeModel: cfg.preferredModel || 'qwen2.5:3b',
+        models: [],
+        embedModel,
+        hasEmbedModel: false,
+      };
+    }
+  }
+
+  private ollamaRuntimeOptions(numCtxOverride?: number): Record<string, number> {
+    const numGpuEnv = (process.env.OLLAMA_NUM_GPU || '').trim();
+    const numGpu = numGpuEnv !== '' ? Number(numGpuEnv) : undefined;
+    const numThread = Number(process.env.OLLAMA_NUM_THREAD) || 8;
+    const defaultCtx = Number(process.env.OLLAMA_NUM_CTX) || 3072;
+    const numCtx = Math.max(1536, numCtxOverride ?? defaultCtx);
+    return {
+      ...(numGpu !== undefined && Number.isFinite(numGpu) ? { num_gpu: numGpu } : {}),
+      ...(Number.isFinite(numThread) && numThread > 0 ? { num_thread: numThread } : {}),
+      num_ctx: numCtx,
+    };
+  }
+
+  /** Pré-carrega o modelo do Ollama local na memória ao iniciar o backend (sem bloquear). */
+  private async warmupLocalOllama(): Promise<void> {
+    const cfg = this.getLocalOllamaConfig();
+    if (!cfg) return;
+    const status = await this.getLocalOllamaStatus();
+    if (!status.online || !status.activeModel || status.models.length === 0) return;
+    const rootUrl = cfg.baseUrl.replace(/\/v1\/?$/i, '').replace(/\/+$/, '');
+    const keepAlive = (process.env.OLLAMA_KEEP_ALIVE || '20m').trim();
+    try {
+      await fetch(`${rootUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: status.activeModel,
+          messages: [],
+          keep_alive: keepAlive,
+          options: this.ollamaRuntimeOptions(),
+        }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (status.hasEmbedModel) {
+        await fetch(`${rootUrl}/api/embed`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            model: status.embedModel,
+            input: ['search_query: warmup'],
+            keep_alive: '30m',
+            options: { num_gpu: 0, num_thread: Number(process.env.OLLAMA_NUM_THREAD) || 8 },
+          }),
+          signal: AbortSignal.timeout(15_000),
+        }).catch(() => undefined);
+      }
+      console.log(`[AI] Ollama local pré-carregado: ${status.activeModel} (${status.models.length} modelo(s) de chat, RAG=${status.hasEmbedModel ? status.embedModel : 'off'})`);
+    } catch {
+      // ignora erro de warmup
+    }
+  }
+
+  /** Descobre automaticamente o modelo instalado no Ollama local (respeita preferencia se instalada). */
   private async resolveOllamaModel(baseUrl: string, preferredModel: string): Promise<string> {
-    if (preferredModel) return preferredModel;
     const now = Date.now();
     if (this.ollamaDetectedModel && now - this.ollamaDetectedModel.checkedAt < 60_000) {
-      return this.ollamaDetectedModel.model;
+      return this.pickBestOllamaChatModel(this.ollamaDetectedModel.models, preferredModel);
     }
-    const rootUrl = baseUrl.replace(/\/v1$/i, '');
+    const rootUrl = baseUrl.replace(/\/v1\/?$/i, '').replace(/\/+$/, '');
     try {
       const res = await fetch(`${rootUrl}/api/tags`, { signal: AbortSignal.timeout(2000) });
       if (res.ok) {
         const data = (await res.json()) as { models?: Array<{ name?: string }> };
         const names = (data.models || []).map((m) => m.name || '').filter(Boolean);
-        const picked =
-          // Modelo de conversa (não de código) primeiro: fala natural em português.
-          // Cabe inteiro na GPU de 2 GB (~4 s por fala); o 3B na CPU levava 15-80 s.
-          names.find((n) => /^qwen2\.5:1\.5b/i.test(n)) ||
-          names.find((n) => /^llama3\.2:3b/i.test(n)) ||
-          names.find((n) => /^qwen2\.5:3b/i.test(n)) ||
-          names.find((n) => /^qwen2\.5:0\.5b/i.test(n)) ||
-          names.find((n) => /^llama3\.2:1b/i.test(n)) ||
-          names.find((n) => /^qwen2\.5:1\.5b/i.test(n)) ||
-          names.find((n) => /^qwen2\.5-coder:1\.5b/i.test(n)) ||
-          names.find((n) => /^llama3\.2:3b/i.test(n)) ||
-          names.find((n) => !/embed/i.test(n)) ||
-          'qwen2.5-coder:1.5b';
-        this.ollamaDetectedModel = { model: picked, checkedAt: now };
+        const picked = this.pickBestOllamaChatModel(names, preferredModel);
+        this.ollamaDetectedModel = { model: picked, models: names, checkedAt: now };
         return picked;
       }
     } catch {
       // ignora erro de tags e usa padrao
     }
-    return 'qwen2.5:3b';
+    return preferredModel || 'qwen2.5:3b';
   }
 
   private async callLocalOllama(
@@ -419,20 +604,22 @@ export class AiService {
     systemPrompt: string,
     opts: CallOptions = {}
   ): Promise<string> {
-    // Usa o endpoint nativo /api/chat do Ollama para controlar num_gpu (padrao 0 = CPU, 0% GPU!)
-    // e num_ctx reduzido (1024), evitando travar a placa de video do jogo 3D.
+    // Usa o endpoint nativo /api/chat do Ollama mantendo num_ctx/num_thread/num_gpu consistentes
+    // entre warmup e chamadas (evita recarregar o modelo) e format JSON Schema quando estruturado.
     const rootUrl = baseUrl.replace(/\/v1\/?$/, '').replace(/\/+$/, '');
-    const numGpuEnv = process.env.OLLAMA_NUM_GPU;
-    const numGpu = numGpuEnv !== undefined && numGpuEnv !== '' ? Number(numGpuEnv) : 0;
-    // Contexto pequeno cortava a ficha/personalidade do NPC (o Ollama descarta o começo do prompt).
-    // Ficha completa (resumo + contexto de até 4000 caracteres) precisa de folga: mínimo 4096.
-    const numCtx = Math.max(4096, Number(process.env.OLLAMA_NUM_CTX) || 4096);
-    // Recarregar o modelo custa ~35 s na CPU: mantém carregado entre conversas.
-    const keepAlive = (process.env.OLLAMA_KEEP_ALIVE || '15m').trim();
-    const formatted = this.formatOpenAiMessages(messages, systemPrompt).map((m) => ({
-      role: m.role,
-      content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
-    }));
+    const keepAlive = (process.env.OLLAMA_KEEP_ALIVE || '20m').trim();
+    const formatted = [
+      { role: 'system', content: systemPrompt },
+      ...messages.map((m) => {
+        const img = this.parseImageDataUrl(m.imageDataUrl);
+        return {
+          role: m.role,
+          content: m.content,
+          ...(img && m.role === 'user' ? { images: [img.base64] } : {}),
+        };
+      }),
+    ];
+    const formatValue = opts.formatSchema ?? (opts.formatJson ? 'json' : undefined);
     const data = (await this.postJson(
       `${rootUrl}/api/chat`,
       {},
@@ -441,12 +628,12 @@ export class AiService {
         messages: formatted,
         stream: false,
         keep_alive: keepAlive,
+        ...(formatValue ? { format: formatValue } : {}),
         options: {
-          ...(Number.isFinite(numGpu) ? { num_gpu: numGpu } : {}),
-          num_ctx: numCtx,
+          ...this.ollamaRuntimeOptions(opts.numCtx),
           num_predict: opts.maxTokens ?? 120,
-          temperature: opts.temperature ?? 0.85,
-          top_p: 0.92,
+          temperature: opts.temperature ?? 0.65,
+          top_p: 0.9,
           repeat_penalty: 1.15,
         },
       },
@@ -493,46 +680,25 @@ export class AiService {
     userId: string,
     systemPrompt: string,
     userPrompt: string,
-    opts: { maxTokens?: number; timeoutMs?: number; temperature?: number; preferLocal?: boolean } = {}
+    opts: {
+      maxTokens?: number;
+      timeoutMs?: number;
+      temperature?: number;
+      preferLocal?: boolean;
+      formatJson?: boolean;
+      formatSchema?: Record<string, unknown>;
+      numCtx?: number;
+      priority?: 'player' | 'ambient';
+      signal?: AbortSignal;
+    } = {}
   ): Promise<string | null> {
     const now = Date.now();
-    // Ordem: 1) provedores online da conta (melhor qualidade de fala),
-    // 2) Groq padrao do servidor, 3) Ollama local como reserva.
-    const tryLocalOllama = async (): Promise<string | null> => {
-      const ollama = this.getLocalOllamaConfig();
-      if (!ollama) return null;
-      const ollamaKey = '__local__:ollama';
-      const cd = this.quickLineCooldown.get(ollamaKey);
-      if (cd && cd.until > Date.now()) return null;
-      const startedAt = Date.now();
-      try {
-        const model = await this.resolveOllamaModel(ollama.baseUrl, ollama.preferredModel);
-        const text = await this.callLocalOllama(
-          ollama.baseUrl,
-          model,
-          [{ role: 'user', content: userPrompt }],
-          systemPrompt,
-          { maxTokens: opts.maxTokens ?? 400, timeoutMs: opts.timeoutMs ?? 15000 }
-        );
-        this.quickLineCooldown.delete(ollamaKey);
-        console.log(`[AI] fala rapida ok em ollama/${model} (reserva local, ${Date.now() - startedAt}ms)`);
-        return text;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        // Ollama fora do ar: pausa 30s.
-        this.quickLineCooldown.set(ollamaKey, { until: Date.now() + 30_000, strikes: 1 });
-        console.warn(`[AI] Ollama local indisponivel (${msg.slice(0, 100)}).`);
-        return null;
-      }
-    };
-    // Cada provedor online tem no maximo 10s, para sobrar tempo para a reserva.
-    const cloudTimeout = Math.min(opts.timeoutMs ?? 15000, 10_000);
-
-    if (opts.preferLocal) {
-      const local = await tryLocalOllama();
-      if (local) return local;
+    const isPlayerPriority = opts.priority === 'player';
+    if (isPlayerPriority && this.activeAmbientOllamaAbort) {
+      // Conversa do jogador passa na frente na hora: libera o slot do Ollama em <50ms.
+      this.activeAmbientOllamaAbort.abort();
+      this.activeAmbientOllamaAbort = null;
     }
-
     let credentials: Awaited<ReturnType<PrismaService['aiProviderCredential']['findMany']>> = [];
     if (userId !== '__server_default__') {
       const cachedCreds = this.quickCredentialsCache.get(userId);
@@ -546,12 +712,86 @@ export class AiService {
         this.quickCredentialsCache.set(userId, { rows: credentials, expiresAt: now + 20_000 });
       }
     }
+    const savedOllamaModel = credentials.find((c) => c.provider === 'ollama')?.model?.trim() || '';
+
+    let ambientAborted = false;
+    const tryLocalOllama = async (): Promise<string | null> => {
+      const ollama = this.getLocalOllamaConfig();
+      if (!ollama) return null;
+      const ollamaKey = '__local__:ollama';
+      const cd = this.quickLineCooldown.get(ollamaKey);
+      // Conversa direta do jogador sempre tenta o Ollama (nunca fica muda por pausa antiga).
+      if (!isPlayerPriority && cd && cd.until > Date.now()) return null;
+      const startedAt = Date.now();
+      const ambientController = opts.priority === 'ambient' ? new AbortController() : null;
+      if (ambientController) {
+        this.activeAmbientOllamaAbort = ambientController;
+      }
+      const combinedCallSignal =
+        ambientController && opts.signal
+          ? AbortSignal.any([ambientController.signal, opts.signal])
+          : ambientController?.signal ?? opts.signal;
+      try {
+        const model = await this.resolveOllamaModel(
+          ollama.baseUrl,
+          savedOllamaModel || ollama.preferredModel
+        );
+        const text = await this.callLocalOllama(
+          ollama.baseUrl,
+          model,
+          [{ role: 'user', content: userPrompt }],
+          systemPrompt,
+          {
+            maxTokens: opts.maxTokens ?? 110,
+            timeoutMs: opts.timeoutMs ?? (isPlayerPriority ? 35000 : 22000),
+            temperature: opts.temperature ?? 0.5,
+            formatJson: opts.formatJson,
+            formatSchema: opts.formatSchema,
+            numCtx: opts.numCtx,
+            signal: combinedCallSignal,
+          }
+        );
+        this.quickLineCooldown.delete(ollamaKey);
+        console.log(
+          `[AI] fala rapida ok em ollama/${model} (${isPlayerPriority ? 'jogador' : 'ambiente'}, ${Date.now() - startedAt}ms)`
+        );
+        return text;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (combinedCallSignal?.aborted || msg === '__AMBIENT_ABORTED__') {
+          ambientAborted = true;
+          return null;
+        }
+        const isTimeout = /tempo esgotado|TimeoutError/i.test(msg);
+        // Só pausa Ollama quando o serviço está realmente offline (recusou conexão);
+        // um timeout pontual sob carga NUNCA derruba as próximas conversas do jogador.
+        if (!isTimeout) {
+          this.quickLineCooldown.set(ollamaKey, { until: Date.now() + 12_000, strikes: 1 });
+        }
+        console.warn(`[AI] Ollama local falhou (${msg.slice(0, 100)}).`);
+        return null;
+      } finally {
+        if (ambientController && this.activeAmbientOllamaAbort === ambientController) {
+          this.activeAmbientOllamaAbort = null;
+        }
+      }
+    };
+    // Cada provedor online tem no maximo 10s, para sobrar tempo para a reserva.
+    const cloudTimeout = Math.min(opts.timeoutMs ?? 15000, 10_000);
+
+    if (opts.preferLocal) {
+      const local = await tryLocalOllama();
+      if (local) return local;
+      if (ambientAborted) return null;
+    }
+
+    const cloudCredentials = credentials.filter((c) => c.provider !== 'ollama');
     const serverGroq = this.getServerDefaultGroq();
-    if (!credentials.length && !serverGroq) return tryLocalOllama();
+    if (!cloudCredentials.length && !serverGroq) return opts.preferLocal ? null : tryLocalOllama();
     // Prioriza Groq quando configurado (rapido e cota generosa para falas de NPC)
     const ordered = [
-      ...credentials.filter((c) => c.provider === 'groq'),
-      ...credentials.filter((c) => c.provider !== 'groq'),
+      ...cloudCredentials.filter((c) => c.provider === 'groq'),
+      ...cloudCredentials.filter((c) => c.provider !== 'groq'),
     ];
     const available = ordered.filter((c) => {
       const cd = this.quickLineCooldown.get(`${userId}:${c.provider}`);
@@ -586,10 +826,11 @@ export class AiService {
         return text;
       } catch (err) {
         lastError = err;
-        if (this.isAuthError(err)) {
-          // Chave recusada nao melhora sozinha: pausa 10 min para nao atrasar toda fala.
+        if (this.isAuthError(err) || err instanceof BadRequestException) {
+          // Chave recusada ou URL/IP invalido nao melhora sozinho: pausa 10 min.
           this.quickLineCooldown.set(key, { until: Date.now() + 10 * 60_000, strikes: 1 });
-          console.warn(`[AI] Chave de ${credential.provider} recusada; ignorando esse provedor por 10 min.`);
+          const message = err instanceof Error ? err.message : String(err);
+          console.warn(`[AI] Provedor ${credential.provider} pausado por 10 min: ${message.slice(0, 100)}`);
           continue;
         }
         if (!this.isLimitError(err)) {
@@ -663,6 +904,7 @@ export class AiService {
       select: { provider: true },
     });
     return credentials.some((c) => {
+      if (c.provider === 'ollama') return false;
       const cd = this.quickLineCooldown.get(`${userId}:${c.provider}`);
       return !cd || cd.until <= now;
     });
@@ -969,18 +1211,23 @@ export class AiService {
     try {
       const retryDelays = opts.noRetry ? [] : [2000, 5000, 9000];
       for (let attempt = 0; ; attempt += 1) {
+        const timeoutSig = AbortSignal.timeout(opts.timeoutMs ?? 90000);
+        const combinedSignal = opts.signal ? AbortSignal.any([timeoutSig, opts.signal]) : timeoutSig;
         response = await fetch(url, {
           method: 'POST',
           headers: { 'content-type': 'application/json', ...headers },
           body: JSON.stringify(body),
           redirect: 'error',
-          signal: AbortSignal.timeout(opts.timeoutMs ?? 90000),
+          signal: combinedSignal,
         });
         const transient = [429, 500, 502, 503, 504].includes(response.status);
         if (!transient || attempt >= retryDelays.length) break;
         await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
       }
     } catch (error) {
+      if (opts.signal?.aborted) {
+        throw new Error('__AMBIENT_ABORTED__');
+      }
       const err = error as { name?: string; cause?: { code?: string; message?: string } };
       console.error('[AI] Falha ao conectar ao provedor:', err?.name, err?.cause?.code, err?.cause?.message);
       const reason =
