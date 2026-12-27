@@ -190,13 +190,21 @@ export function getBedCapacity(bed: MiniatureData): number {
   return /(casal|double|queen|king)/.test(identityOf(bed)) ? 2 : 1;
 }
 
+export function getBedOffset(slot: number, capacity: number) {
+  return capacity >= 2 ? (slot === 0 ? -0.3 : 0.3) : 0;
+}
+
+export function getSeatOffset(slot: number, capacity: number) {
+  return capacity >= 2 ? (slot === 0 ? -0.34 : 0.34) : 0;
+}
+
 export function getSeatAnchor(
   chair: MiniatureData,
   slot = 0,
   capacity = 1
 ): { seatX: number; seatZ: number } {
   const chairRotY = Number.isFinite(chair.rotationY) ? chair.rotationY : 0;
-  const lateralOffset = capacity >= 2 ? (slot === 0 ? -0.34 : 0.34) : 0;
+  const lateralOffset = getSeatOffset(slot, capacity);
   return {
     seatX: chair.x + Math.cos(chairRotY) * lateralOffset,
     seatZ: chair.z - Math.sin(chairRotY) * lateralOffset,
@@ -349,10 +357,8 @@ export function resolveSeatFacing(
 }
 
 /**
- * Calcula posição e orientação exatas para o personagem sentar no móvel.
- * Como o clipe Sitting_Idle_Loop recua a pelve em ~0,25u no eixo -Z local,
- * o root lógico é posicionado um pouco à frente do centro do assento (+Z da orientação)
- * para o personagem ficar de frente na direção certa com o quadril sobre o assento.
+ * Posiciona os pés à frente do assento. O ajuste da pelve é feito no
+ * modelo animado, pois o recuo do quadril varia com o porte do personagem.
  */
 export function computeSeatPlacement(
   actor: MiniatureData,
@@ -363,8 +369,6 @@ export function computeSeatPlacement(
 ): Partial<MiniatureData> {
   const seatRotY = resolveSeatFacing(actor, chair, miniatures);
   const { seatX, seatZ } = getSeatAnchor(chair, slot, capacity);
-  // Deslocamento frontal compensa exatamente o recuo da pelve (-0.256u) em Sitting_Enter/Sitting_Idle
-  // (+0.045u extras em cadeiras com encosto para as costas apoiarem no encosto sem atravessar).
   const forwardOffset = isStoolProp(chair) || isBenchProp(chair) ? 0.256 : 0.301;
   return {
     x: Number((seatX + Math.sin(seatRotY) * forwardOffset).toFixed(3)),
@@ -568,7 +572,7 @@ export function computeBedPlacement(
   capacity = 1
 ): Partial<MiniatureData> {
   const bedRotation = Number.isFinite(bed.rotationY) ? bed.rotationY : 0;
-  const sideOffset = capacity >= 2 ? (slot === 0 ? -0.3 : 0.3) : 0;
+  const sideOffset = getBedOffset(slot, capacity);
   return {
     x: Number((bed.x + Math.cos(bedRotation) * sideOffset).toFixed(3)),
     z: Number((bed.z - Math.sin(bedRotation) * sideOffset).toFixed(3)),

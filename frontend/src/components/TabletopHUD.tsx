@@ -2495,7 +2495,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               type="button"
               onClick={() => onSetToolMode('game')}
               aria-pressed={toolMode === 'game'}
-              title="Modo Game (estilo RE5): W/S frente e trás, A/D ou mouse giram, Shift corre, Shift+S giro de 180° (clique direito trava o mouse e Esc solta)"
+              title="Modo Game · W/S para andar, A/D para girar e Shift para correr. Com arco, segure o botão direito para mirar e puxe e solte o esquerdo para disparar."
               className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
                 toolMode === 'game'
                   ? 'bg-emerald-500/25 text-emerald-300 font-semibold'
@@ -6114,6 +6114,13 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 <p className="text-stone-300">• <strong>Botão direito + arrastar:</strong> girar câmera</p>
                 <p className="text-stone-300">• <strong>Scroll:</strong> aproximar / afastar zoom</p>
                 <p className="text-stone-300">• <strong>Botão Ombro:</strong> visão 3ª pessoa seguindo seu herói</p>
+              </div>
+              <div className="rounded-xl border border-amber-800/50 bg-[#0b0e14] p-3 space-y-1">
+                <p className="font-semibold text-amber-200">Arco e caça no Modo Game</p>
+                <p>Abra a mochila com <strong>I</strong> para equipar o arco e fabricar flechas.</p>
+                <p>Segure o botão direito para mirar. Puxe o esquerdo e solte para disparar. Solte o direito primeiro para cancelar.</p>
+                <p>Agache com <strong>C</strong> e acerte por trás para causar dano dobrado antes do combate.</p>
+                <p>Chegue perto do monstro abatido e pressione <strong>Enter</strong> para recolher carne e couro.</p>
               </div>
               <div className="rounded-xl border border-stone-800 bg-[#0b0e14] p-3 space-y-1">
                 <p className="font-semibold text-sky-300">🧙 Mover & Girar</p>

@@ -20,6 +20,8 @@ import {
   QUATERNIUS_WEAPONS,
 } from '../engine/modularCharacter';
 import { ModelPreview3D } from './ModelPreview3D';
+import { ARROW_BATCH, ARROW_RECIPE, arrowCount, craftArrows, equippedBow } from '../utils/archery';
+import { countItem } from '../utils/inventory';
 
 interface InventoryModalProps {
   mini: MiniatureData;
@@ -750,6 +752,34 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
           </div>
         </div>
 
+        {isModular && (
+          <div className="shrink-0 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-amber-700/30 bg-[#171910] px-4 py-2 text-xs text-stone-300">
+            <strong className="text-amber-200">Flechas de caça · {arrowCount(rawInventory)}</strong>
+            <div className="flex-1 min-w-52">
+              {ARROW_RECIPE.map(part => (
+                <span key={part.name} className={countItem(rawInventory, part.name) < part.quantity ? 'text-orange-300 mr-3' : 'text-emerald-300 mr-3'}>
+                  {part.name} {countItem(rawInventory, part.name)}/{part.quantity}
+                </span>
+              ))}
+              <div className="mt-1 text-[11px]">
+                {equippedBow(mini)
+                  ? 'Modo Game · Segure o direito ou LT para mirar. Puxe e solte o esquerdo ou RT para atirar. Agache e acerte por trás para surpreender.'
+                  : 'Equipe um arco em uma das mãos. O comerciante vende arcos, flechas e tábuas.'}
+              </div>
+            </div>
+            <button type="button"
+              disabled={!canEdit || ARROW_RECIPE.some(p => countItem(rawInventory, p.name) < p.quantity)}
+              className="rounded-lg border border-amber-500/40 bg-amber-900/40 px-3 py-2 font-semibold text-amber-100 hover:bg-amber-800/50 disabled:opacity-50"
+              onClick={() => {
+                const inventory = craftArrows(rawInventory);
+                if (!inventory) return;
+                onUpdateMini(mini.id, { inventory });
+                notify(`Você fabricou ${ARROW_BATCH} flechas de caça.`);
+              }}>
+              Fabricar {ARROW_BATCH} flechas
+            </button>
+          </div>
+        )}
         {/* Rodapé estilo Skyrim: Barra de HP, Ouro, Status de Armas (Costas vs Mãos) e Customizador */}
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 px-3 sm:px-5 py-2.5 border-t border-stone-800 bg-[#0d111a]">
           <div className="flex flex-wrap items-center gap-2.5 sm:gap-4">

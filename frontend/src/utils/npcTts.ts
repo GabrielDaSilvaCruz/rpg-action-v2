@@ -317,12 +317,10 @@ class NpcTts {
     // "…", "...", "?!" etc.: nada para falar.
     if (!/\p{L}/u.test(text)) return;
     const item: QueueItem = { ...req, text, at: Date.now() };
-    // Já começa a baixar o áudio enquanto a fala anterior toca.
-    item.audio = new Audio();
-    item.audio.preload = 'auto';
-    item.audio.src = speechUrl(item);
+    // Longe demais para ouvir: descarta já no cliente antes de chamar /api/tts no servidor.
+    if (this.volumeFor(item) < 0.03) return;
     this.queue.push(item);
-    // Fila curta: se muita gente fala ao mesmo tempo, as falas velhas saem.
+    // Fila curta: se muita gente fala ao mesmo tempo, as falas velhas saem antes de baixar áudio.
     while (this.queue.length > 3) {
       const dropped = this.queue.shift();
       dropped?.audio?.removeAttribute('src');
@@ -333,16 +331,17 @@ class NpcTts {
   private pump() {
     if (this.current) return;
     let item = this.queue.shift();
-    while (item && Date.now() - item.at > MAX_WAIT_MS) {
-      item.audio?.removeAttribute('src');
-      item = this.queue.shift();
-    }
-    // Longe demais para ouvir: pula a fala (o balão continua na tela).
-    while (item && this.volumeFor(item) < 0.03) {
+    while (item && (Date.now() - item.at > MAX_WAIT_MS || this.volumeFor(item) < 0.03)) {
       item.audio?.removeAttribute('src');
       item = this.queue.shift();
     }
     if (!item) return;
+    // Só cria o Audio e requisita /api/tts quando esta fala realmente vai tocar agora.
+    if (!item.audio) {
+      item.audio = new Audio();
+      item.audio.preload = 'auto';
+      item.audio.src = speechUrl(item);
+    }
     this.current = item;
     let finished = false;
     const audio = item.audio!;

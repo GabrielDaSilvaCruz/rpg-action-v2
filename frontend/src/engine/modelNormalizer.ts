@@ -27,13 +27,16 @@ const inFlightModelParses = new Map<string, Promise<THREE.Object3D>>();
 const inFlightModelLoads = new Map<string, Promise<THREE.Object3D>>();
 const sharedTextureCache = new Map<
   string,
-  { texture: THREE.Texture; canonicalAssetKey: string }
+  { texture: THREE.Texture; canonicalAssetKeys: Set<string> }
 >();
 const MAX_MODEL_TEXTURE_DIM = 512;
-const MAX_PARSED_MODEL_CACHE = 96;
-const MAX_CONCURRENT_MODEL_LOADS = 2;
+const MAX_INACTIVE_MODEL_CACHE = 16;
+const MAX_CONCURRENT_MODEL_LOADS = 4;
+const MODEL_DISK_CACHE_NAME = 'rpg-vtt-glb-bytes-v1';
 let activeModelLoads = 0;
-const pendingModelLoadSlots: Array<{ key: string; priority: boolean; start: () => void }> = [];
+const pendingModelLoadSlots: Array<{ key: string; priority: number; start: () => void }> = [];
+let activeSceneAssetKeys = new Set<string>();
+let activeSceneCanonicalKeys = new Set<string>();
 const stlLoader = new STLLoader();
 
 export type ModelLodLevel = 'high' | 'medium' | 'low';
@@ -66,7 +69,7 @@ export function resolveModelLodSource(
     : { assetId: variant, remoteUrl, level };
 }
 
-async function acquireModelLoadSlot(key: string, priority: boolean): Promise<void> {
+async function acquireModelLoadSlot(key: string, priority: number): Promise<void> {
   if (activeModelLoads < MAX_CONCURRENT_MODEL_LOADS) {
     activeModelLoads += 1;
     return;
@@ -79,8 +82,13 @@ async function acquireModelLoadSlot(key: string, priority: boolean): Promise<voi
 
 function releaseModelLoadSlot() {
   if (pendingModelLoadSlots.length) {
-    const firstPriority = pendingModelLoadSlots.findIndex(item => item.priority);
-    const [next] = pendingModelLoadSlots.splice(Math.max(0, firstPriority), 1);
+    let bestIdx = 0;
+    for (let i = 1; i < pendingModelLoadSlots.length; i += 1) {
+      if (pendingModelLoadSlots[i].priority < pendingModelLoadSlots[bestIdx].priority) {
+        bestIdx = i;
+      }
+    }
+    const [next] = pendingModelLoadSlots.splice(bestIdx, 1);
     next.start();
   } else {
     activeModelLoads = Math.max(0, activeModelLoads - 1);
@@ -181,10 +189,88 @@ function downscaleOversizedTextures(root: THREE.Object3D, maxDim = MAX_MODEL_TEX
   });
 }
 
+let texHashCanvas: HTMLCanvasElement | null = null;
+let texHashCtx: CanvasRenderingContext2D | null = null;
+
+function computeTextureFingerprint(texture: THREE.Texture): string | null {
+  if (typeof document === 'undefined') return null;
+  const img = texture.image as
+    | (CanvasImageSource & { width?: number; height?: number })
+    | undefined;
+  const w = img?.width || 0;
+  const h = img?.height || 0;
+  if (!img || w <= 0 || h <= 0) return null;
+
+  try {
+    if (!texHashCanvas) {
+      texHashCanvas = document.createElement('canvas');
+      texHashCtx = texHashCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    if (!texHashCanvas || !texHashCtx) return null;
+    if (texHashCanvas.width !== w) texHashCanvas.width = w;
+    if (texHashCanvas.height !== h) texHashCanvas.height = h;
+    texHashCtx.clearRect(0, 0, w, h);
+    texHashCtx.drawImage(img, 0, 0, w, h);
+    const data = texHashCtx.getImageData(0, 0, w, h).data;
+    let h1 = 0x811c9dc5;
+    let h2 = 5381;
+    for (let i = 0; i < data.length; i += 1) {
+      const b = data[i];
+      h1 ^= b;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 = ((h2 << 5) + h2 + b) | 0;
+    }
+    return [
+      'tex',
+      w,
+      h,
+      texture.colorSpace,
+      texture.flipY ? 1 : 0,
+      texture.wrapS,
+      texture.wrapT,
+      texture.magFilter,
+      texture.minFilter,
+      Number(texture.repeat.x.toFixed(4)),
+      Number(texture.repeat.y.toFixed(4)),
+      Number(texture.offset.x.toFixed(4)),
+      Number(texture.offset.y.toFixed(4)),
+      (h1 >>> 0).toString(36),
+      (h2 >>> 0).toString(36),
+    ].join(':');
+  } catch {
+    return null;
+  }
+}
+
+function isCanonicalKeyReferenced(canonicalKey: string): boolean {
+  if (activeSceneCanonicalKeys.has(canonicalKey)) return true;
+  for (const cachedKey of parsedModelCache.keys()) {
+    if (canonicalModelCacheKey(cachedKey) === canonicalKey) return true;
+  }
+  return false;
+}
+
+function evictUnreferencedSharedTextures(): void {
+  for (const [texKey, entry] of sharedTextureCache.entries()) {
+    let stillInUse = false;
+    for (const ck of entry.canonicalAssetKeys) {
+      if (isCanonicalKeyReferenced(ck) || isProtectedCoreKey(ck)) {
+        stillInUse = true;
+        break;
+      }
+    }
+    if (!stillInUse) {
+      closeTextureImage(entry.texture);
+      entry.texture.dispose();
+      sharedTextureCache.delete(texKey);
+    }
+  }
+}
+
 /**
- * Faz high/medium/low do mesmo GLB apontarem para as mesmas instancias de
- * THREE.Texture. A ordem das texturas permanece estavel porque a simplificacao
- * LOD altera apenas a geometria, preservando nos/materials do glTF.
+ * Reutiliza a mesma instancia de THREE.Texture entre LODs e entre modelos
+ * diferentes que carregam o mesmo atlas/textura (arvores, paredes, props, armas),
+ * evitando uploads repetidos na GPU.
  */
 function shareTexturesAcrossModelLods(root: THREE.Object3D, cacheKey: string) {
   const canonicalAssetKey = canonicalModelCacheKey(cacheKey);
@@ -215,13 +301,18 @@ function shareTexturesAcrossModelLods(root: THREE.Object3D, cacheKey: string) {
 
   const replacements = new Map<THREE.Texture, THREE.Texture>();
   for (const [texture, ordinal] of textureOrdinals) {
-    const sharedKey = `${canonicalAssetKey}::texture:${ordinal}`;
+    const fingerprint = computeTextureFingerprint(texture);
+    const sharedKey = fingerprint || `${canonicalAssetKey}::texture:${ordinal}`;
     const existing = sharedTextureCache.get(sharedKey);
     if (existing) {
+      existing.canonicalAssetKeys.add(canonicalAssetKey);
       replacements.set(texture, existing.texture);
     } else {
       texture.userData.__sharedTextureKey = sharedKey;
-      sharedTextureCache.set(sharedKey, { texture, canonicalAssetKey });
+      sharedTextureCache.set(sharedKey, {
+        texture,
+        canonicalAssetKeys: new Set([canonicalAssetKey]),
+      });
     }
   }
 
@@ -231,7 +322,7 @@ function shareTexturesAcrossModelLods(root: THREE.Object3D, cacheKey: string) {
   }
 
   // As referencias dos materiais ja foram trocadas; libera imediatamente as
-  // imagens duplicadas decodificadas durante o parse do segundo/terceiro LOD.
+  // imagens duplicadas decodificadas em excesso na memoria.
   for (const duplicate of replacements.keys()) {
     closeTextureImage(duplicate);
     duplicate.dispose();
@@ -244,48 +335,123 @@ dracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5
 gltfLoader.setDRACOLoader(dracoLoader);
 gltfLoader.setMeshoptDecoder(MeshoptDecoder);
 
-/**
- * Limpa do cache em memória (RAM/VRAM) todos os modelos 3D e buffers que NÃO estão
- * atualmente colocados no tabuleiro (RoomState), evitando vazamento de memória e sobrecarga do WebGL.
- */
-export function clearUnusedModelCache(placedMiniatures?: Record<string, { assetId?: string; remoteUrl?: string }>): {
-  clearedModels: number;
-  clearedBuffers: number;
-} {
-  const activeKeys = new Set<string>();
-  const activeCanonicalKeys = new Set<string>();
+function collectMiniCacheKeys(
+  placedMiniatures?: Record<
+    string,
+    {
+      assetId?: string;
+      remoteUrl?: string;
+      modularEquipment?: {
+        race?: string;
+        torso?: string;
+        arms?: string;
+        legs?: string;
+        boots?: string;
+        hair?: string;
+        beard?: boolean;
+        rightHandWeapon?: string;
+        leftHandWeapon?: string;
+      } | null;
+    }
+  >
+): { keys: Set<string>; canonicalKeys: Set<string> } {
+  const keys = new Set<string>();
+  const canonicalKeys = new Set<string>();
+  const addUrl = (url: string) => {
+    keys.add(url);
+    canonicalKeys.add(canonicalModelCacheKey(url));
+  };
 
   if (placedMiniatures) {
     for (const mini of Object.values(placedMiniatures)) {
       if (mini.assetId) {
-        activeKeys.add(mini.assetId);
-        activeKeys.add(`cat:${mini.assetId}`);
+        keys.add(mini.assetId);
+        keys.add(`cat:${mini.assetId}`);
         if (mini.assetId.startsWith('cat:')) {
-          activeKeys.add(mini.assetId.replace('cat:', ''));
+          keys.add(mini.assetId.replace('cat:', ''));
         }
-        activeCanonicalKeys.add(canonicalModelCacheKey(mini.assetId.replace(/^cat:/, '')));
+        canonicalKeys.add(canonicalModelCacheKey(mini.assetId.replace(/^cat:/, '')));
       }
       if (mini.remoteUrl) {
-        activeKeys.add(mini.remoteUrl);
-        activeCanonicalKeys.add(canonicalModelCacheKey(mini.remoteUrl));
+        addUrl(mini.remoteUrl);
+      }
+      const sig = `${mini.assetId || ''} ${mini.remoteUrl || ''}`;
+      if (sig.includes('dragon.glb') || sig.includes('q-monster-dragon')) {
+        addUrl('/models/quaternius/monsters/bat.glb');
+      }
+      if (sig.includes('wall_plaster_door.glb') || sig.includes('q-home-wall-door')) {
+        addUrl('/models/quaternius/village/door_round.glb');
+      }
+      const eq = mini.modularEquipment;
+      if (eq) {
+        const race = eq.race || '';
+        const gender = race.endsWith('_female') ? 'female' : 'male';
+        if (race) addUrl(`/models/quaternius/characters/${race}.glb`);
+        if (eq.torso === 'ranger' || eq.arms === 'ranger' || eq.legs === 'ranger' || eq.boots === 'ranger') {
+          addUrl(`/models/quaternius/outfits/${gender}_ranger.glb`);
+        }
+        if (eq.torso === 'peasant' || eq.arms === 'peasant' || eq.legs === 'peasant' || eq.boots === 'peasant') {
+          addUrl(`/models/quaternius/outfits/${gender}_peasant.glb`);
+        }
+        if (eq.hair && eq.hair !== 'none') {
+          addUrl(`/models/quaternius/hair/${eq.hair}.glb`);
+        }
+        if (eq.beard) {
+          addUrl('/models/quaternius/hair/hair_beard.glb');
+        }
+        if (eq.rightHandWeapon && eq.rightHandWeapon !== 'none') {
+          addUrl(`/models/quaternius/weapons/${eq.rightHandWeapon}.glb`);
+        }
+        if (eq.leftHandWeapon && eq.leftHandWeapon !== 'none') {
+          addUrl(`/models/quaternius/weapons/${eq.leftHandWeapon}.glb`);
+        }
       }
     }
   }
+  return { keys, canonicalKeys };
+}
 
-  const isProtectedModularKey = (k: string) =>
-    k.includes('/models/quaternius/characters/') ||
-    k.includes('/models/quaternius/outfits/') ||
-    k.includes('/models/quaternius/hair/') ||
-    k.includes('/models/quaternius/weapons/') ||
-    k.includes('/models/quaternius/textures/') ||
-    k.includes('/models/quaternius/animations/') ||
-    k.includes('/models/quaternius/nature/tree_1.glb') ||
-    k.includes('/models/quaternius/nature/pine_1.glb') ||
-    k.includes('/models/quaternius/nature/rock_1.glb');
+function isProtectedCoreKey(k: string): boolean {
+  return k.includes('/models/quaternius/animations/');
+}
+
+function isCacheKeyProtected(key: string): boolean {
+  return (
+    activeSceneAssetKeys.has(key) ||
+    activeSceneCanonicalKeys.has(canonicalModelCacheKey(key)) ||
+    isProtectedCoreKey(key)
+  );
+}
+
+/**
+ * Informa ao cache quais modelos estão visíveis no cenário atual para nunca serem
+ * descartados por LRU enquanto ainda estão renderizados no tabuleiro.
+ */
+export function setActiveSceneModelKeys(
+  placedMiniatures?: Parameters<typeof collectMiniCacheKeys>[0]
+): void {
+  const { keys, canonicalKeys } = collectMiniCacheKeys(placedMiniatures);
+  activeSceneAssetKeys = keys;
+  activeSceneCanonicalKeys = canonicalKeys;
+}
+
+/**
+ * Limpa do cache em memória (RAM/VRAM) todos os modelos 3D e buffers que NÃO estão
+ * atualmente visíveis no cenário atual, liberando imediatamente cenários antigos.
+ */
+export function clearUnusedModelCache(
+  placedMiniatures?: Parameters<typeof collectMiniCacheKeys>[0]
+): {
+  clearedModels: number;
+  clearedBuffers: number;
+} {
+  if (placedMiniatures) {
+    setActiveSceneModelKeys(placedMiniatures);
+  }
 
   let clearedModels = 0;
   for (const [key, obj] of parsedModelCache.entries()) {
-    if (!activeKeys.has(key) && !isProtectedModularKey(key)) {
+    if (!isCacheKeyProtected(key)) {
       obj.traverse((child) => {
         if ((child as THREE.Mesh).isMesh) {
           const mesh = child as THREE.Mesh;
@@ -304,24 +470,13 @@ export function clearUnusedModelCache(placedMiniatures?: Record<string, { assetI
 
   let clearedBuffers = 0;
   for (const key of Array.from(rawAssetCache.keys())) {
-    if (!activeKeys.has(key) && !isProtectedModularKey(key)) {
+    if (!isCacheKeyProtected(key)) {
       rawAssetCache.delete(key);
       clearedBuffers++;
     }
   }
 
-  for (const [key, entry] of sharedTextureCache) {
-    if (
-      activeCanonicalKeys.has(entry.canonicalAssetKey) ||
-      isProtectedModularKey(key) ||
-      isProtectedModularKey(entry.canonicalAssetKey)
-    ) {
-      continue;
-    }
-    closeTextureImage(entry.texture);
-    entry.texture.dispose();
-    sharedTextureCache.delete(key);
-  }
+  evictUnreferencedSharedTextures();
 
   return { clearedModels, clearedBuffers };
 }
@@ -414,6 +569,113 @@ function resolveAssetEndpoint(assetId?: string, remoteUrl?: string): string {
   throw new Error('Asset sem identificador ou URL.');
 }
 
+const MAX_DISK_CACHE_ENTRY_BYTES = 48 * 1024 * 1024;
+
+function resolveDiskCacheEndpoint(endpoint: string): string | null {
+  if (typeof window === 'undefined' || !('caches' in window) || !endpoint) {
+    return null;
+  }
+  try {
+    const parsed = new URL(endpoint, window.location.origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const p = parsed.pathname;
+    const isModelOrCatalog =
+      p.startsWith('/models/') ||
+      p.startsWith('/catalog-assets/') ||
+      p.startsWith('/uploads/');
+    const isAssetGet =
+      p.startsWith('/api/assets/') &&
+      !p.startsWith('/api/assets/chunk') &&
+      !p.startsWith('/api/assets/from-url') &&
+      !p.startsWith('/api/assets/drive-folder');
+    if (!isModelOrCatalog && !isAssetGet) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+async function readFromDiskCache(endpoint: string): Promise<ArrayBuffer | null> {
+  const cacheKey = resolveDiskCacheEndpoint(endpoint);
+  if (!cacheKey) {
+    return null;
+  }
+  try {
+    const cache = await window.caches.open(MODEL_DISK_CACHE_NAME);
+    const match = await cache.match(cacheKey);
+    if (!match) return null;
+    return await match.arrayBuffer();
+  } catch {
+    return null;
+  }
+}
+
+async function writeToDiskCache(endpoint: string, res: Response): Promise<void> {
+  const cacheKey = resolveDiskCacheEndpoint(endpoint);
+  if (!cacheKey || !res.ok || res.type === 'opaque') {
+    return;
+  }
+  const lenHeader = Number(res.headers.get('content-length') || 0);
+  if (Number.isFinite(lenHeader) && lenHeader > MAX_DISK_CACHE_ENTRY_BYTES) {
+    return;
+  }
+  try {
+    const cache = await window.caches.open(MODEL_DISK_CACHE_NAME);
+    await cache.put(cacheKey, res);
+  } catch {
+    // ignore quota / cache errors
+  }
+}
+
+/**
+ * Pré-aquece os bytes .glb no disco (CacheStorage) sem alocar RAM JS nem WebGL/VRAM,
+ * garantindo reabertura instantânea de cenários ao se aproximar de uma porta/portal.
+ */
+export async function prewarmAssetBytes(
+  assets: Array<{ assetId?: string; remoteUrl?: string }>
+): Promise<void> {
+  if (typeof window === 'undefined' || !('caches' in window)) return;
+  let cache: Cache;
+  try {
+    cache = await window.caches.open(MODEL_DISK_CACHE_NAME);
+  } catch {
+    return;
+  }
+  const endpoints: string[] = [];
+  const seen = new Set<string>();
+  for (const item of assets) {
+    try {
+      const key = item.remoteUrl || item.assetId || '';
+      if (key && (parsedModelCache.has(key) || rawAssetCache.has(key) || inFlightAssetFetches.has(key))) {
+        continue;
+      }
+      const ep = resolveAssetEndpoint(item.assetId, item.remoteUrl);
+      const cacheKey = resolveDiskCacheEndpoint(ep);
+      if (cacheKey && !seen.has(cacheKey)) {
+        seen.add(cacheKey);
+        endpoints.push(cacheKey);
+      }
+    } catch {
+      // ignore invalid
+    }
+  }
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < endpoints.length) {
+      const ep = endpoints[cursor++];
+      try {
+        const already = await cache.match(ep);
+        if (already) continue;
+        const res = await fetch(ep);
+        if (res.ok) await writeToDiskCache(ep, res);
+      } catch {
+        // ignore network hiccup on background prewarm
+      }
+    }
+  };
+  await Promise.all([worker(), worker()]);
+}
+
 export async function fetchAssetBuffer(
   assetId?: string,
   remoteUrl?: string
@@ -435,6 +697,11 @@ export async function fetchAssetBuffer(
   const endpoint = resolveAssetEndpoint(assetId, remoteUrl);
 
   const promise = (async () => {
+    const diskBuf = await readFromDiskCache(endpoint);
+    if (diskBuf) {
+      rawAssetCache.set(cacheKey, diskBuf);
+      return diskBuf;
+    }
     let res = await fetch(endpoint).catch(() => null);
     if ((!res || !res.ok) && remoteUrl && /^https:\/\/raw\.githubusercontent\.com\//i.test(remoteUrl)) {
       res = await fetch(remoteUrl);
@@ -442,6 +709,7 @@ export async function fetchAssetBuffer(
     if (!res || !res.ok) {
       throw new Error(`Erro ao baixar modelo 3D (${res ? res.status : 'rede'})`);
     }
+    void writeToDiskCache(endpoint, res.clone());
     const buf = await res.arrayBuffer();
     rawAssetCache.set(cacheKey, buf);
     return buf;
@@ -568,10 +836,18 @@ export async function parseRawModel(
         parsedModelCache.delete(cacheKey);
       }
       parsedModelCache.set(cacheKey, parsed);
-      // Limita o cache de modelos parseados (LRU) para evitar estourar RAM/VRAM ao navegar no catálogo
-      while (parsedModelCache.size > MAX_PARSED_MODEL_CACHE) {
-        const oldestKey = parsedModelCache.keys().next().value;
-        if (!oldestKey || oldestKey === cacheKey) break;
+      // Nunca descarta modelos ativos no cenário visível (evita texturas pretas/corrompidas);
+      // mantém um limite enxuto apenas para modelos inativos de prévia/catálogo.
+      const inactiveKeys: string[] = [];
+      for (const k of parsedModelCache.keys()) {
+        if (k !== cacheKey && !isCacheKeyProtected(k)) {
+          inactiveKeys.push(k);
+        }
+      }
+      let excess = inactiveKeys.length - MAX_INACTIVE_MODEL_CACHE;
+      let evIdx = 0;
+      while (excess > 0 && evIdx < inactiveKeys.length) {
+        const oldestKey = inactiveKeys[evIdx++];
         const oldestObj = parsedModelCache.get(oldestKey);
         if (oldestObj) {
           oldestObj.traverse((child) => {
@@ -584,6 +860,10 @@ export async function parseRawModel(
           });
         }
         parsedModelCache.delete(oldestKey);
+        excess -= 1;
+      }
+      if (evIdx > 0) {
+        evictUnreferencedSharedTextures();
       }
       // Libera o ArrayBuffer bruto da RAM assim que o modelo 3D já está em cache
       rawAssetCache.delete(cacheKey);
@@ -612,12 +892,15 @@ export async function loadAndParseAsset(
   format: ModelFormat,
   assetId?: string,
   remoteUrl?: string,
-  priority = false
+  priority: boolean | number = false
 ): Promise<THREE.Object3D> {
   const cacheKey = remoteUrl || assetId || '';
   if (!cacheKey) {
     throw new Error('Asset sem identificador ou URL.');
   }
+
+  const numericPriority =
+    typeof priority === 'number' ? priority : priority ? 0 : 2;
 
   const cached = parsedModelCache.get(cacheKey);
   if (cached) {
@@ -628,16 +911,13 @@ export async function loadAndParseAsset(
 
   const existingLoad = inFlightModelLoads.get(cacheKey);
   if (existingLoad) {
-    // An NPC may already have queued the same outfit as the local player.
-    if (priority) {
-      const pending = pendingModelLoadSlots.find(item => item.key === cacheKey);
-      if (pending) pending.priority = true;
-    }
+    const pending = pendingModelLoadSlots.find(item => item.key === cacheKey);
+    if (pending && numericPriority < pending.priority) pending.priority = numericPriority;
     return existingLoad;
   }
 
   const task = (async () => {
-    await acquireModelLoadSlot(cacheKey, priority);
+    await acquireModelLoadSlot(cacheKey, numericPriority);
     try {
       // Re-check after waiting: another request may have completed this asset
       // while this call was queued behind two larger models.
@@ -1393,6 +1673,16 @@ export function normalizeAndDimensionModel(
           options.stoneBump
         )
       : null;
+  if (overrideMat) {
+    overrideMat.userData.__clonedMaterial = true;
+    overrideMat.userData.__finishCacheKey = [
+      options.finish,
+      options.color,
+      options.stoneMap?.uuid || '',
+      options.stoneBump?.uuid || '',
+      options.resinBump?.uuid || '',
+    ].join(':');
+  }
 
   inner.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {

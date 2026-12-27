@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
+import { canAim } from './utils/archery';
 import {
   computeBedApproachPlan,
   computeSeatApproachPlan,
@@ -126,6 +127,7 @@ import { NpcTalkBox } from './components/NpcTalkBox';
 import {
   clearUnusedModelCache,
   loadAndParseAsset,
+  prewarmAssetBytes,
   resolveModelLodSource,
 } from './engine/modelNormalizer';
 import { webrtc } from './engine/webrtcManager';
@@ -608,6 +610,13 @@ export default function App() {
   viewSceneIdRef.current = viewSceneId;
 
   const wsRef = useRef<WebSocket | null>(null);
+  const sendWs = useCallback((msg: ClientMessage) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(msg));
+    }
+  }, []);
+
   const lastRulerBroadcastRef = useRef<number>(0);
   const reconnectTimerRef = useRef<number | null>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
@@ -622,7 +631,76 @@ export default function App() {
     Record<string, { x: number; z: number; rotationY: number; sceneId?: string }>
   >({});
   const flushMiniMovesTimerRef = useRef<number | null>(null);
+  type PendingWsMiniMove = {
+    id: string;
+    x: number;
+    z: number;
+    rotationY: number;
+    sceneId?: string;
+  };
+  const pendingWsMovesRef = useRef<Record<string, PendingWsMiniMove>>({});
+  const wsMoveTimersRef = useRef<Record<string, number>>({});
+  const lastWsMoveSentAtRef = useRef<Record<string, number>>({});
+  const lastWsMoveSentPayloadRef = useRef<Record<string, PendingWsMiniMove>>({});
+
+  const cancelPendingWsMove = useCallback((miniId: string) => {
+    delete pendingWsMovesRef.current[miniId];
+    const tid = wsMoveTimersRef.current[miniId];
+    if (tid !== undefined) {
+      window.clearTimeout(tid);
+      delete wsMoveTimersRef.current[miniId];
+    }
+  }, []);
+
+  const dispatchWsMiniMove = useCallback(
+    (move: PendingWsMiniMove) => {
+      const prev = lastWsMoveSentPayloadRef.current[move.id];
+      if (
+        prev &&
+        prev.x === move.x &&
+        prev.z === move.z &&
+        prev.rotationY === move.rotationY &&
+        prev.sceneId === move.sceneId
+      ) {
+        return;
+      }
+      lastWsMoveSentAtRef.current[move.id] = Date.now();
+      lastWsMoveSentPayloadRef.current[move.id] = move;
+      sendWs({
+        type: 'mini:move',
+        payload: {
+          id: move.id,
+          x: move.x,
+          z: move.z,
+          rotationY: move.rotationY,
+          sceneId: move.sceneId,
+        },
+      });
+    },
+    [sendWs]
+  );
+
+  const flushPendingWsMoves = useCallback(
+    (targetId?: string) => {
+      const ids = targetId ? [targetId] : Object.keys(pendingWsMovesRef.current);
+      for (const mid of ids) {
+        const tid = wsMoveTimersRef.current[mid];
+        if (tid !== undefined) {
+          window.clearTimeout(tid);
+          delete wsMoveTimersRef.current[mid];
+        }
+        const move = pendingWsMovesRef.current[mid];
+        if (move) {
+          delete pendingWsMovesRef.current[mid];
+          dispatchWsMiniMove(move);
+        }
+      }
+    },
+    [dispatchWsMiniMove]
+  );
+
   const flushPendingMiniMoves = useCallback(() => {
+    flushPendingWsMoves();
     if (flushMiniMovesTimerRef.current !== null) {
       window.clearTimeout(flushMiniMovesTimerRef.current);
       flushMiniMovesTimerRef.current = null;
@@ -661,7 +739,7 @@ export default function App() {
       }
       return changed ? { ...prev, miniatures: nextMinis } : prev;
     });
-  }, []);
+  }, [flushPendingWsMoves]);
   const schedulePendingMiniMovesFlush = useCallback(
     (delayMs: number) => {
       if (flushMiniMovesTimerRef.current !== null) return;
@@ -675,6 +753,11 @@ export default function App() {
         window.clearTimeout(flushMiniMovesTimerRef.current);
         flushMiniMovesTimerRef.current = null;
       }
+      for (const tid of Object.values(wsMoveTimersRef.current)) {
+        window.clearTimeout(tid);
+      }
+      wsMoveTimersRef.current = {};
+      pendingWsMovesRef.current = {};
     };
   }, []);
   const undoStackRef = useRef<MapHistoryEntry[]>(undoStack);
@@ -706,13 +789,6 @@ export default function App() {
     window.setTimeout(() => {
       setErrorToast((curr) => (curr === msg ? null : curr));
     }, 3200);
-  }, []);
-
-  const sendWs = useCallback((msg: ClientMessage) => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(msg));
-    }
   }, []);
 
   // Conta do assistente de IA: o servidor usa o provedor dela para as falas
@@ -1638,9 +1714,16 @@ export default function App() {
             break;
           }
 
-          case 'mini:updated':
+          case 'mini:updated': {
+            const incoming = msg.payload.mini;
+            const resting = incoming.pose === 'sitting' || incoming.pose === 'lying';
+            // A posição do móvel substitui o último passo de aproximação, inclusive para espectadores.
+            if (resting) {
+              delete pendingMiniMovesRef.current[incoming.id];
+              cancelPendingWsMove(incoming.id);
+              delete lastWsMoveSentPayloadRef.current[incoming.id];
+            }
             setRoomState((prev) => {
-              const incoming = msg.payload.mini;
               const local = prev.miniatures[incoming.id];
               // Eco atrasado logo após um teleporte de portal: não puxa de volta
               // para a cena/posição antiga enquanto o servidor processa o mini:move.
@@ -1672,6 +1755,7 @@ export default function App() {
               const localZ = pendingLocal ? pendingLocal.z : local?.z ?? 0;
               const localRot = pendingLocal ? pendingLocal.rotationY : local?.rotationY ?? 0;
               const drivingHere =
+                !resting &&
                 local &&
                 Date.now() - (localMoveAtRef.current[incoming.id] ?? 0) < 1000 &&
                 Math.hypot((incoming.x ?? 0) - localX, (incoming.z ?? 0) - localZ) < 2.6 &&
@@ -1687,6 +1771,7 @@ export default function App() {
               };
             });
             break;
+          }
 
           case 'mini:moved': {
             const moveId = msg.payload.id;
@@ -1717,6 +1802,8 @@ export default function App() {
             if (drivingHereNow) {
               break;
             }
+            cancelPendingWsMove(moveId);
+            delete lastWsMoveSentPayloadRef.current[moveId];
             const sameScene = !moveSceneId || !curMini?.sceneId || curMini.sceneId === moveSceneId;
             if (curMini && sameScene && viewportMoveRef.current) {
               viewportMoveRef.current(moveId, moveX, moveZ, moveRot);
@@ -1922,6 +2009,13 @@ export default function App() {
             break;
           }
 
+          case 'bow:impact': {
+            const { sceneId, targetName, damage, surprise } = msg.payload;
+            if (viewSceneIdRef.current === sceneId) {
+              showPickupBanner(`${surprise ? 'Surpresa! ' : ''}${targetName} · −${damage} PV`);
+            }
+            break;
+          }
           case 'attack:triggered': {
             const targetSceneId = msg.payload.sceneId || msg.payload.effect?.sceneId;
             if (!targetSceneId || targetSceneId === viewSceneIdRef.current) {
@@ -2242,7 +2336,7 @@ export default function App() {
   );
 
   const handleMoveMini = useCallback(
-    (id: string, x: number, z: number, rotationY?: number) => {
+    (id: string, x: number, z: number, rotationY?: number, immediate = false) => {
       const baseExisting = roomStateRef.current.miniatures[id];
       if (!baseExisting) return;
       const pendingPos = pendingMiniMovesRef.current[id];
@@ -2422,16 +2516,38 @@ export default function App() {
         });
       }
       localMoveAtRef.current[id] = Date.now();
-      sendWs({
-        type: 'mini:move',
-        payload: {
-          id,
-          x: nextMini.x,
-          z: nextMini.z,
-          rotationY: nextMini.rotationY,
-          sceneId: miniSceneId,
-        },
-      });
+      const wsPayload: PendingWsMiniMove = {
+        id,
+        x: nextMini.x,
+        z: nextMini.z,
+        rotationY: nextMini.rotationY,
+        sceneId: miniSceneId,
+      };
+      if (toolModeRef.current === 'game' && !shouldStandFromMove && !immediate) {
+        const activeUsers = roomStateRef.current.users?.length || 1;
+        const minIntervalMs = activeUsers <= 1 ? 900 : 160;
+        const nowMs = Date.now();
+        const elapsedMs = nowMs - (lastWsMoveSentAtRef.current[id] || 0);
+        if (elapsedMs >= minIntervalMs) {
+          cancelPendingWsMove(id);
+          dispatchWsMiniMove(wsPayload);
+        } else {
+          pendingWsMovesRef.current[id] = wsPayload;
+          if (wsMoveTimersRef.current[id] === undefined) {
+            wsMoveTimersRef.current[id] = window.setTimeout(() => {
+              delete wsMoveTimersRef.current[id];
+              const queued = pendingWsMovesRef.current[id];
+              if (queued) {
+                delete pendingWsMovesRef.current[id];
+                dispatchWsMiniMove(queued);
+              }
+            }, minIntervalMs - elapsedMs);
+          }
+        }
+      } else {
+        cancelPendingWsMove(id);
+        dispatchWsMiniMove(wsPayload);
+      }
       if (shouldStandFromMove) {
         sendWs({
           type: 'mini:update',
@@ -2483,6 +2599,8 @@ export default function App() {
       showError,
       schedulePendingMiniMovesFlush,
       flushPendingMiniMoves,
+      cancelPendingWsMove,
+      dispatchWsMiniMove,
     ]
   );
 
@@ -2602,6 +2720,11 @@ export default function App() {
     (id: string, patch: Partial<MiniatureData>) => {
       const existing = roomStateRef.current.miniatures[id];
       if (!existing) return;
+      if (patch.pose === 'sitting' || patch.pose === 'lying') {
+        delete pendingMiniMovesRef.current[id];
+        cancelPendingWsMove(id);
+        delete lastWsMoveSentPayloadRef.current[id];
+      }
       const nextMini: MiniatureData = { ...existing, ...patch };
       if (role === 'gm') {
         recordHistory({
@@ -2622,7 +2745,7 @@ export default function App() {
       });
       sendWs({ type: 'mini:update', payload: { id, patch } });
     },
-    [role, recordHistory, sendWs]
+    [role, recordHistory, sendWs, cancelPendingWsMove]
   );
 
   // Necessidades avançam enquanto o personagem está no modo de jogo. O limite
@@ -2674,9 +2797,12 @@ export default function App() {
       });
       setSelectedMiniId((curr) => (curr === id ? null : curr));
       setSheetMiniId((curr) => (curr === id ? null : curr));
+      delete pendingMiniMovesRef.current[id];
+      cancelPendingWsMove(id);
+      delete lastWsMoveSentPayloadRef.current[id];
       sendWs({ type: 'mini:delete', payload: { id } });
     },
-    [role, recordHistory, sendWs]
+    [role, recordHistory, sendWs, cancelPendingWsMove]
   );
 
   const findPlayerControlledMini = useCallback(
@@ -3853,6 +3979,46 @@ export default function App() {
     clearUnusedModelCache(activeSceneMinis);
   }, [effectiveScenes]);
 
+  // Sempre que o cenário visível muda (aba, portal, preset ou WS), libera da memória
+  // tudo que pertencia ao cenário anterior logo após o Viewport desmontar os objetos antigos.
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      purgeUnusedModelsForScene(viewSceneId);
+    }, 120);
+    return () => window.clearTimeout(t);
+  }, [viewSceneId, roomState.presetName, purgeUnusedModelsForScene]);
+
+  const prewarmedPortalsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const target = activePortalPrompt?.portal?.targetMap;
+    if (!target || target === '__RETURN__' || prewarmedPortalsRef.current.has(target)) return;
+    const scenes = roomStateRef.current.scenes || effectiveScenes;
+    const firstSceneId = Object.keys(scenes)[0] || 'scene-default';
+    const destScene =
+      scenes[target] ||
+      Object.values(scenes).find((s) => s.presetName === target);
+    const list: Array<{ assetId?: string; remoteUrl?: string }> = [];
+    if (destScene) {
+      for (const m of Object.values(roomStateRef.current.miniatures || {})) {
+        const mScene = m.sceneId || firstSceneId;
+        if (mScene === destScene.id && m.format === 'glb' && (m.assetId || m.remoteUrl)) {
+          list.push({ assetId: m.assetId, remoteUrl: m.remoteUrl });
+        }
+      }
+    } else if (!target.startsWith('scene-')) {
+      const built = buildMapPreset(target as MapPresetId);
+      for (const m of Object.values(built.miniatures || {})) {
+        if (m.format === 'glb' && (m.assetId || m.remoteUrl)) {
+          list.push({ assetId: m.assetId, remoteUrl: m.remoteUrl });
+        }
+      }
+    }
+    if (list.length > 0) {
+      prewarmedPortalsRef.current.add(target);
+      void prewarmAssetBytes(list);
+    }
+  }, [activePortalPrompt, effectiveScenes]);
+
   const isDoorPortalTransition = useCallback(
     (portal: MapAnnotation | null, sourceSceneId: string, targetSceneId: string): boolean => {
       const scenes = roomStateRef.current.scenes || effectiveScenes;
@@ -3886,7 +4052,8 @@ export default function App() {
       targetSceneId: string,
       performSwap: () => void,
       keepMiniId?: string,
-      variant: 'door' | 'carousel' = 'door'
+      variant: 'door' | 'carousel' = 'door',
+      arrivalCoords?: { x: number; z: number }
     ) => {
       doorTimersRef.current.forEach((t) => window.clearTimeout(t));
       doorTimersRef.current = [];
@@ -3906,20 +4073,31 @@ export default function App() {
       });
 
       const t1 = window.setTimeout(async () => {
-        // 1. Limpa da memória (RAM/VRAM) os modelos 3D do cenário anterior e realiza a troca da cena
-        purgeUnusedModelsForScene(targetSceneId, keepMiniId);
+        // 1. Executa a troca para a nova cena e aguarda 1 frame para o Viewport desmontar
+        // a cena antiga e atualizar roomStateRef antes de limpar modelos da RAM/VRAM.
         performSwap();
+        await new Promise<void>((resolve) =>
+          window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()))
+        );
+        purgeUnusedModelsForScene(targetSceneId, keepMiniId);
 
-        // 2. Identifica todos os modelos 3D únicos do cenário destino para pré-carregar antes de abrir a porta
+        // 2. Prioriza o herói do jogador + os objetos próximos ao ponto de chegada;
+        // o cenário distante carrega suavemente em fatias logo após abrir a porta (sem engasgar).
         const allMinis = Object.values(roomStateRef.current.miniatures || {});
         const firstSceneId =
           Object.keys(roomStateRef.current.scenes || effectiveScenes)[0] || 'scene-default';
+        const arrivalMini = keepMiniId ? roomStateRef.current.miniatures?.[keepMiniId] : undefined;
+        const ax = arrivalCoords?.x ?? arrivalMini?.x ?? 8;
+        const az = arrivalCoords?.z ?? arrivalMini?.z ?? 8;
+
         const seenAssetKeys = new Set<string>();
         const assetsToPreload: Array<{
           format: MiniatureData['format'];
           assetId?: string;
           remoteUrl?: string;
           isPropOnly?: boolean;
+          priority: number;
+          distSq: number;
         }> = [];
 
         for (const m of allMinis) {
@@ -3927,15 +4105,23 @@ export default function App() {
           if (mScene !== targetSceneId && m.id !== keepMiniId) continue;
           if (m.format === 'builtin' || m.format === 'image') continue;
           const key = m.remoteUrl || m.assetId || '';
-          if (!key || seenAssetKeys.has(key)) continue;
+          if (!key) continue;
+          const isHero = m.id === keepMiniId;
+          const distSq = (m.x - ax) * (m.x - ax) + (m.z - az) * (m.z - az);
+          const priority = isHero ? 0 : distSq <= 144 || !m.isPropOnly ? 1 : 2;
+          if (priority > 1) continue;
+          if (seenAssetKeys.has(key)) continue;
           seenAssetKeys.add(key);
           assetsToPreload.push({
             format: m.format,
             assetId: m.assetId,
             remoteUrl: m.remoteUrl,
             isPropOnly: m.isPropOnly,
+            priority,
+            distSq,
           });
         }
+        assetsToPreload.sort((a, b) => a.priority - b.priority || a.distSq - b.distSq);
 
         const totalAssets = assetsToPreload.length;
         let loadedAssets = 0;
@@ -3949,22 +4135,25 @@ export default function App() {
         });
 
         const minWait = new Promise<void>((resolve) => {
-          const id = window.setTimeout(resolve, variant === 'carousel' ? 3500 : 350);
+          const id = window.setTimeout(resolve, variant === 'carousel' ? 2200 : 280);
           doorTimersRef.current.push(id);
         });
 
-        const preloadAll =
+        const preloadEssential =
           totalAssets > 0
             ? Promise.allSettled(
                 assetsToPreload.map((asset) => {
-                  // A porta prepara props com a versao distante e leve. Quando
-                  // a cena aparece, somente os objetos proximos sobem de LOD.
                   const source = resolveModelLodSource(
                     asset.assetId,
                     asset.remoteUrl,
-                    asset.isPropOnly ? 'low' : 'high'
+                    asset.isPropOnly && asset.priority > 0 ? 'medium' : 'high'
                   );
-                  return loadAndParseAsset(asset.format, source.assetId, source.remoteUrl).finally(() => {
+                  return loadAndParseAsset(
+                    asset.format,
+                    source.assetId,
+                    source.remoteUrl,
+                    asset.priority
+                  ).finally(() => {
                     loadedAssets += 1;
                     setDoorTransition((curr) =>
                       curr && curr.phase === 'loading'
@@ -3976,15 +4165,15 @@ export default function App() {
               )
             : Promise.resolve();
 
-        // Aguarda o carregamento real dos objetos 3D do cenário destino (teto de segurança de 4.5s)
+        // Garante abertura ágil mantendo o herói e a entrada da sala já montados
         const safetyTimeout = new Promise<void>((resolve) => {
-          const id = window.setTimeout(resolve, 4500);
+          const id = window.setTimeout(resolve, 2200);
           doorTimersRef.current.push(id);
         });
 
-        await Promise.all([minWait, Promise.race([preloadAll, safetyTimeout])]);
+        await Promise.all([minWait, Promise.race([preloadEssential, safetyTimeout])]);
 
-        // 3. Cenário carregado: abre a porta em 3D (quando há porta) ou finaliza carrossel suave
+        // 3. Cenário imediato carregado: abre a porta e libera movimentação sem travar
         if (variant === 'door') audioSynth.playDoorOpen();
         setDoorTransition({
           targetName: safeName,
@@ -3997,14 +4186,14 @@ export default function App() {
 
         const t2 = window.setTimeout(() => {
           setDoorTransition((curr) => (curr ? { ...curr, phase: 'exiting' } : null));
-        }, variant === 'carousel' ? 320 : 950);
+        }, variant === 'carousel' ? 280 : 780);
 
         const t3 = window.setTimeout(() => {
           setDoorTransition(null);
-        }, variant === 'carousel' ? 780 : 1280);
+        }, variant === 'carousel' ? 640 : 1080);
 
         doorTimersRef.current.push(t2, t3);
-      }, 240);
+      }, 220);
 
       doorTimersRef.current = [t1];
     },
@@ -4013,14 +4202,13 @@ export default function App() {
 
   const handleSelectScene = useCallback(
     (sceneId: string) => {
-      purgeUnusedModelsForScene(sceneId);
       setViewSceneId(sceneId);
       setSelectedMiniId(null);
       setSelectedMiniIds([]);
       setSelectedAnnotationId(null);
       sendWs({ type: 'scene:switch', payload: { sceneId } });
     },
-    [purgeUnusedModelsForScene, sendWs]
+    [sendWs]
   );
 
   const handleCreateScene = useCallback(
@@ -4449,6 +4637,8 @@ export default function App() {
       // o flush agendado (550ms) sobrescrevia o teleporte e puxava o personagem
       // de volta para a cena e posição antigas!
       delete pendingMiniMovesRef.current[miniId];
+      cancelPendingWsMove(miniId);
+      delete lastWsMoveSentPayloadRef.current[miniId];
       if (
         Object.keys(pendingMiniMovesRef.current).length === 0 &&
         flushMiniMovesTimerRef.current !== null
@@ -4748,6 +4938,8 @@ export default function App() {
       setActivePortalPrompt(null);
       if (!portal.targetMap) return;
       delete pendingMiniMovesRef.current[miniId];
+      cancelPendingWsMove(miniId);
+      delete lastWsMoveSentPayloadRef.current[miniId];
       if (gameOrderRef.current?.actorId === miniId) gameOrderRef.current = null;
       const scenes = roomStateRef.current.scenes || effectiveScenes;
       const movingMini = roomStateRef.current.miniatures[miniId];
@@ -4788,7 +4980,8 @@ export default function App() {
               if (role === 'gm') setViewSceneId(resolved.sceneId);
             },
             miniId,
-            useDoor ? 'door' : 'carousel'
+            useDoor ? 'door' : 'carousel',
+            { x: resolved.x, z: resolved.z }
           );
           return;
         }
@@ -4879,7 +5072,8 @@ export default function App() {
             if (role === 'gm') setViewSceneId(destScene.id);
           },
           miniId,
-          useDoor ? 'door' : 'carousel'
+          useDoor ? 'door' : 'carousel',
+          { x: targetX, z: targetZ }
         );
         return;
       }
@@ -4914,7 +5108,8 @@ export default function App() {
               if (role === 'gm') setViewSceneId(alreadyLoadedCustom.id);
             },
             miniId,
-            useDoor ? 'door' : 'carousel'
+            useDoor ? 'door' : 'carousel',
+            { x: targetX, z: targetZ }
           );
           return;
         }
@@ -4986,7 +5181,8 @@ export default function App() {
           });
         },
         miniId,
-        useDoor ? 'door' : 'carousel'
+        useDoor ? 'door' : 'carousel',
+        { x: targetX, z: targetZ }
       );
     },
     [
@@ -6081,6 +6277,7 @@ export default function App() {
 
         const uiOpen = hasBlockingGamepadUi(ctx.inLobby);
         const combatActive = !ctx.inLobby && Boolean(roomStateRef.current.combat?.active);
+        const bowAim = toolModeRef.current === 'game' && ltPressed && canAim(resolveActiveActor() ?? undefined);
 
         if (uiOpen) {
           // === MODO MENU / MODAL / INVENTÁRIO / FICHA / DIÁLOGO / LOBBY ===
@@ -6123,8 +6320,8 @@ export default function App() {
           if (justPressed(0)) dispatchKey(' ', 'Space'); // Rolar ataque / dano / morte (QTE)
           if (justPressed(3)) dispatchKey('y'); // Habilidade 1
           if (justPressed(2)) dispatchKey('x'); // Habilidade 2
-          if (rtJust) dispatchKey('1'); // Ataque principal
-          if (ltJust) dispatchKey('3'); // Habilidade 3
+          if (rtJust && !bowAim) dispatchKey('1'); // Ataque principal
+          if (ltJust && !bowAim) dispatchKey('3'); // Habilidade 3
           if (justPressed(1)) dispatchKey('b'); // Cancelar ataque
           if (justPressed(4) || justPressed(14)) dispatchKey('ArrowLeft'); // Alvo anterior
           if (justPressed(5) || justPressed(15)) dispatchKey('ArrowRight'); // Próximo alvo
@@ -6226,7 +6423,7 @@ export default function App() {
           }
 
           // RT / R2 no Modo Game: Atacar inimigo ou boneco de treino próximo
-          if (isGame && rtJust && now - lastAttackAt >= 650) {
+          if (isGame && rtJust && !bowAim && now - lastAttackAt >= 650) {
             const actor = resolveActiveActor();
             if (actor && actor.pose !== 'sitting' && actor.pose !== 'lying') {
               const sid = viewSceneIdRef.current;
@@ -6833,6 +7030,10 @@ export default function App() {
           sendWs({ type: 'npc:interact', payload: { npcId, playerMiniId } });
         }}
         onTriggerAttack={handleTriggerAttack}
+        onBowShot={(payload) => {
+          flushPendingMiniMoves();
+          sendWs({ type: 'bow:shoot', payload });
+        }}
         onGameClick={gathering ? runInteractTarget : handleGameClick}
         onGameManualMove={() => {
           gameOrderRef.current = null;
@@ -7068,6 +7269,7 @@ export default function App() {
                   <li><strong className="text-[#f0d58c]">{gpLabels.cancel}:</strong> Cambalhota / Levantar / Fechar</li>
                   <li><strong className="text-[#f0d58c]">{gpLabels.actionY}:</strong> Sacar / Guardar espada e escudo</li>
                   <li><strong className="text-[#f0d58c]">{gpLabels.rt}:</strong> Atacar alvo próximo</li>
+                  <li><strong className="text-[#f0d58c]">Arco</strong> · Segure {gpLabels.lt} para mirar, puxe e solte {gpLabels.rt} para disparar</li>
                   <li><strong className="text-[#f0d58c]">{gpLabels.rb}:</strong> Câmera Ombro ↔ 1ª Pessoa</li>
                   <li><strong className="text-[#f0d58c]">{gpLabels.back} / Seta ↓:</strong> Modo Game ↔ Tabuleiro</li>
                   <li><strong className="text-[#f0d58c]">{gpLabels.start} / Seta ↑:</strong> Ficha / Inventário</li>

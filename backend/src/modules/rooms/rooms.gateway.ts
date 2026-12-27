@@ -32,6 +32,7 @@ import {
 import { NpcActionIntent, NpcDialogueService, ThinkOption } from './npc-ai/npc-dialogue.service';
 import { profileOf, socialProfileOf, SpeechSituation, voiceFor } from './npc-ai/npc-personality';
 import { canMiniOccupy } from './npc-ai/collision';
+import { BowShot, canShoot, spendArrow, surprisedBy, traceArrow } from './archery';
 import type { MiniatureData, RoomScene, RoomState } from './npc-ai/npc-ai.types';
 import { limitNpcSpeech } from './npc-ai/npc-speech-policy';
 
@@ -108,7 +109,9 @@ export class RoomsGateway
 
   private liveRooms = new Map<string, RoomEntity & { users: RoomUser[] }>();
   private roomClients = new Map<string, Set<ClientSession>>();
-  private saveTimers = new Map<string, NodeJS.Timeout>();
+  private saveTimers = new Map<string, { timer: NodeJS.Timeout; dueAt: number }>();
+  private persistInFlight = new Set<string>();
+  private persistDirty = new Set<string>();
   /** IA dos personagens com "IA ativa", uma por mesa com gente conectada. */
   private npcAi = new Map<string, NpcAiController>();
   private npcAiInterval: NodeJS.Timeout | null = null;
@@ -127,6 +130,7 @@ export class RoomsGateway
   private battleMemory = new Map<string, BattleMemoryEvent[]>();
   /** Quando o último combate terminou (NPC não puxa briga logo em seguida). */
   private combatEndedAt = new Map<string, number>();
+  private bowTimers = new WeakMap<RoomEntity, Map<string, { nextShot?: number; alertUntil?: number }>>();
 
   constructor(
     @Inject(ROOM_REPOSITORY_TOKEN)
@@ -142,6 +146,10 @@ export class RoomsGateway
   onModuleDestroy() {
     if (this.npcAiInterval) clearInterval(this.npcAiInterval);
     this.npcAiInterval = null;
+    for (const pending of this.saveTimers.values()) {
+      clearTimeout(pending.timer);
+    }
+    this.saveTimers.clear();
   }
 
   private getNpcAi(roomId: string): NpcAiController {
@@ -497,6 +505,69 @@ export class RoomsGateway
     if (c.turn?.miniId !== attackerId) return 'Em combate: só dá para atacar na sua vez.';
     if ((c.turn.attacks || 0) >= 1) return 'Você já atacou neste turno. Passe a vez.';
     return null;
+  }
+
+  /** Disparo manual no modo Game. O dano só entra quando a flecha chega ao alvo. */
+  private shootBow(room: RoomEntity, session: ClientSession, shot: BowShot) {
+    const actor = room.miniatures?.[shot?.attackerId];
+    if (!canShoot(actor) || (session.user.role !== 'gm' &&
+        !this.ownsCombatant(session, actor) && (actor.ownerName || actor.sheet?.isMonster))) {
+      return this.sendError(session, 'Equipe um arco e fique em pé ou agachado para atirar.');
+    }
+    const sceneId = this.combatSceneOf(room, actor);
+    if (shot.sceneId !== sceneId) return;
+    const combat = room.combat?.active && room.combat.sceneId === sceneId ? room.combat : null;
+    if (combat) {
+      const blocked = this.combatAttackBlock(room, actor.id);
+      if (blocked || combat.turn?.miniId !== actor.id || (combat.action && combat.action.stage !== 'done')) {
+        return this.sendError(session, blocked || 'Aguarde a sua ação de ataque.');
+      }
+    }
+    const now = Date.now();
+    const timers = this.bowTimers.get(room) ?? new Map();
+    this.bowTimers.set(room, timers);
+    if ((timers.get(actor.id)?.nextShot ?? 0) > now) return;
+    const inventory = spendArrow(actor.inventory);
+    if (!inventory) return this.sendError(session, 'Sem flechas. Fabrique mais no inventário.');
+    const path = traceArrow(this.combatBoardOf(room, sceneId), actor, shot);
+    if (!path) return this.sendError(session, 'Mira inválida. Aproxime a câmera do personagem.');
+    timers.set(actor.id, { nextShot: now + 650, alertUntil: now + 12000 });
+    this.broadcastMiniPatch(room, actor, { inventory });
+    if (combat) {
+      combat.turn.attacks = (combat.turn.attacks || 0) + 1;
+      this.broadcastCombat(room);
+    }
+    const target = path.targetId && room.miniatures[path.targetId];
+    const surprise = Boolean(target && !combat && !(timers.get(target.id)?.alertUntil > now) &&
+      surprisedBy(actor, target));
+    const effect = {
+      ...path, id: `arrow-${actor.id}-${now}`, sceneId, timestamp: now,
+      attackerId: actor.id, attackerName: actor.name, targetName: target?.name,
+    };
+    this.broadcast(room.roomId, { type: 'attack:triggered', payload: { sceneId, effect } });
+    if (!target) return;
+    timers.set(target.id, { ...timers.get(target.id), alertUntil: now + 12000 });
+    const damage = Math.round(4 + 10 * path.arrow.charge) * (surprise ? 2 : 1);
+    setTimeout(() => {
+      const victim = room.miniatures?.[target.id];
+      if (!victim || victim.dead || victim.hp <= 0 || this.combatSceneOf(room, victim) !== sceneId ||
+          Math.hypot(victim.x - path.toX, victim.z - path.toZ) > 0.4 * (victim.footprint || 1) * (victim.scaleMultiplier || 1)) return;
+      const remaining = victim.hp - damage;
+      this.broadcastMiniPatch(room, victim, { hp: Math.max(0, remaining) });
+      if (remaining <= 0) this.dropToZero(room, victim, -remaining);
+      if (room.combat?.active && room.combat.sceneId === sceneId) this.broadcastCombat(room);
+      if (session.ws.readyState === WebSocket.OPEN) {
+        session.ws.send(JSON.stringify({ type: 'bow:impact', payload: { sceneId, targetName: victim.name, damage, surprise } }));
+      }
+      const source = room.miniatures?.[actor.id];
+      if (!source || this.combatSceneOf(room, source) !== sceneId) return;
+      this.rememberBattle(room.roomId, { ...effect, targetId: victim.id, targetName: victim.name });
+      if (remaining > 0) {
+        this.noteCombatEnemy(room, actor.id, victim.id);
+        if (!victim.sheet?.isMonster) this.startCombatFromFight(room, actor.id, victim.id, false);
+        this.getNpcAi(room.roomId).notifyAttack(effect);
+      }
+    }, path.arrow.flightMs);
   }
 
   // ---- Ataque no combate: declara (arma + alvo) -> rola acerto -> rola dano ----
@@ -1394,44 +1465,69 @@ export class RoomsGateway
           });
         }
       }
-      // Nao reinicia um salvamento ja agendado: com a IA andando sem parar, o
-      // debounce normal nunca chegaria a gravar.
-      if (!this.saveTimers.has(roomId)) this.schedulePersistToPostgres(roomId);
+      // Coalesce movimentos autônomos de IA para gravar no máximo a cada 5s,
+      // sem travar o pool de conexões nem empilhar locks no PostgreSQL.
+      this.schedulePersistToPostgres(roomId, 5000);
     }
   }
 
-  private schedulePersistToPostgres(roomId: string) {
+  private schedulePersistToPostgres(roomId: string, delayMs = 800) {
+    if (this.persistInFlight.has(roomId)) {
+      this.persistDirty.add(roomId);
+      return;
+    }
+
+    const now = Date.now();
+    const desiredDueAt = now + delayMs;
     const existing = this.saveTimers.get(roomId);
-    if (existing) clearTimeout(existing);
+    // Se já existe um salvamento agendado para antes ou no mesmo prazo, mantém.
+    if (existing && existing.dueAt <= desiredDueAt) {
+      return;
+    }
+    if (existing) clearTimeout(existing.timer);
 
-    const timer = setTimeout(async () => {
+    const timer = setTimeout(() => {
       this.saveTimers.delete(roomId);
-      const room = this.liveRooms.get(roomId);
-      if (room) {
-        try {
-          await this.roomRepository.createOrUpdate({
-            roomId: room.roomId,
-            title: room.title,
-            presetName: room.presetName,
-            cols: room.cols,
-            rows: room.rows,
-            tiles: room.tiles,
-            miniatures: room.miniatures,
-            annotations: room.annotations,
-            scenes: room.scenes,
-            activeSceneId: room.activeSceneId,
-            rulers: room.rulers,
-            music: room.music,
-            recentRolls: room.recentRolls,
-            combat: room.combat,
-          });
-        } catch (err) {
-          console.error(`Falha ao salvar mesa '${roomId}' no PostgreSQL:`, err);
-        }
-      }
-    }, 500);
+      void this.flushRoomPersistence(roomId);
+    }, delayMs);
 
-    this.saveTimers.set(roomId, timer);
+    this.saveTimers.set(roomId, { timer, dueAt: desiredDueAt });
+  }
+
+  private async flushRoomPersistence(roomId: string) {
+    if (this.persistInFlight.has(roomId)) {
+      this.persistDirty.add(roomId);
+      return;
+    }
+    const room = this.liveRooms.get(roomId);
+    if (!room) return;
+
+    this.persistInFlight.add(roomId);
+    try {
+      await this.roomRepository.createOrUpdate({
+        roomId: room.roomId,
+        title: room.title,
+        presetName: room.presetName,
+        cols: room.cols,
+        rows: room.rows,
+        tiles: room.tiles,
+        miniatures: room.miniatures,
+        annotations: room.annotations,
+        scenes: room.scenes,
+        activeSceneId: room.activeSceneId,
+        rulers: room.rulers,
+        music: room.music,
+        recentRolls: room.recentRolls,
+        combat: room.combat,
+      });
+    } catch (err) {
+      console.error(`Falha ao salvar mesa '${roomId}' no PostgreSQL:`, err);
+    } finally {
+      this.persistInFlight.delete(roomId);
+      if (this.persistDirty.delete(roomId)) {
+        this.schedulePersistToPostgres(roomId, 1200);
+      }
+    }
   }
 
   private normalizeAnnotationsMap(raw: Record<string, any> | undefined): Record<string, any> {
@@ -2172,6 +2268,10 @@ export class RoomsGateway
           void this.handleNpcConversation(session, room, msg.type, msg.payload || {});
           break;
         }
+
+        case 'bow:shoot':
+          this.shootBow(room, session, msg.payload);
+          break;
 
         case 'attack:trigger': {
           if (msg.payload?.effect) {

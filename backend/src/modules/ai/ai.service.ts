@@ -208,6 +208,14 @@ setInterval(() => {
 
 @Injectable()
 export class AiService {
+  private readonly quickCredentialsCache = new Map<
+    string,
+    {
+      rows: Awaited<ReturnType<PrismaService['aiProviderCredential']['findMany']>>;
+      expiresAt: number;
+    }
+  >();
+
   constructor(private readonly prisma: PrismaService) {}
 
   async getSettings(userId: string) {
@@ -277,6 +285,7 @@ export class AiService {
       select: { provider: true, model: true, baseUrl: true, updatedAt: true },
     });
     this.quickLineCooldown.delete(`${userId}:${dto.provider}`);
+    this.quickCredentialsCache.delete(userId);
     return { ...saved, configured: true };
   }
 
@@ -285,6 +294,7 @@ export class AiService {
       throw new BadRequestException('Provedor de IA inválido.');
     }
     await this.prisma.aiProviderCredential.deleteMany({ where: { userId, provider } });
+    this.quickCredentialsCache.delete(userId);
     return { deleted: true };
   }
 
@@ -523,13 +533,19 @@ export class AiService {
       if (local) return local;
     }
 
-    const credentials =
-      userId === '__server_default__'
-        ? []
-        : await this.prisma.aiProviderCredential.findMany({
-            where: { userId },
-            orderBy: { updatedAt: 'desc' },
-          });
+    let credentials: Awaited<ReturnType<PrismaService['aiProviderCredential']['findMany']>> = [];
+    if (userId !== '__server_default__') {
+      const cachedCreds = this.quickCredentialsCache.get(userId);
+      if (cachedCreds && cachedCreds.expiresAt > now) {
+        credentials = cachedCreds.rows;
+      } else {
+        credentials = await this.prisma.aiProviderCredential.findMany({
+          where: { userId },
+          orderBy: { updatedAt: 'desc' },
+        });
+        this.quickCredentialsCache.set(userId, { rows: credentials, expiresAt: now + 20_000 });
+      }
+    }
     const serverGroq = this.getServerDefaultGroq();
     if (!credentials.length && !serverGroq) return tryLocalOllama();
     // Prioriza Groq quando configurado (rapido e cota generosa para falas de NPC)

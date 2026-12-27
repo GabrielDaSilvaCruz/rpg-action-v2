@@ -792,6 +792,7 @@ function applyMaterialVariant(
     const clonedMats = mats.map((m) => {
       if (!m) return m;
       const c = m.clone() as THREE.MeshStandardMaterial;
+      c.userData.__clonedMaterial = true;
       if (tex && 'map' in c) {
         c.map = tex;
       }
@@ -855,6 +856,7 @@ function createWeaponSlot(
       const finish = (source: THREE.Material) => {
         if (!(source instanceof THREE.MeshStandardMaterial)) return source;
         const mat = source.clone();
+        mat.userData.__clonedMaterial = true;
         // Preserve the authored steel, brass and wood instead of applying the skin finish.
         const metal = mat.metalness > 0.4;
         mat.envMapIntensity = metal ? 0.8 : 0.48;
@@ -999,6 +1001,7 @@ export async function assembleQuaterniusCharacter(
         const next = mats.map((m) => {
           if (!m) return m;
           const c = m.clone() as THREE.MeshStandardMaterial;
+          c.userData.__clonedMaterial = true;
           c.map = skinTex;
           c.roughness = 0.68;
           c.metalness = 0.02;
@@ -1183,7 +1186,7 @@ export async function assembleQuaterniusCharacter(
 
   await Promise.all(tasks);
 
-  fitPhysique(charRoot, genderPrefix, config.physique);
+  fitPhysique(charRoot, genderPrefix, config.physique, lineage.base);
 
   const drinkPivot = new THREE.Group();
   drinkPivot.name = '__modular_held_drink';
@@ -1235,6 +1238,7 @@ export async function assembleQuaterniusCharacter(
       if (!m || !(m instanceof THREE.MeshStandardMaterial)) return m;
       if (m.userData?.__dragonwildsRim) return m;
       const c = m.clone();
+      c.userData.__clonedMaterial = true;
       c.roughness = Math.max(0.62, c.roughness || 0.72);
       c.metalness = Math.min(0.12, c.metalness || 0.04);
       if (c.map) c.map.anisotropy = 8;

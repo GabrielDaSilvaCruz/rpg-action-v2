@@ -11,22 +11,44 @@ function falloff(value: number, center: number, radius: number) {
   return Math.max(0, 1 - d * d) ** 2;
 }
 
-function shape(p: THREE.Vector3, female: boolean, strength: number) {
+export type PhysiqueBase = 'human' | 'elf' | 'orc';
+
+// The elf/orc female body is slimmer than the human one (narrower hips, flatter
+// chest, thinner arms). Each factor tops the same silhouette up to a similar
+// hourglass so every lineage reads as equally curvy.
+const FEMALE_BODY: Record<PhysiqueBase, { waist: number; hip: number; bust: number; thigh: number; arm: number }> = {
+  human: { waist: 1, hip: 1, bust: 1, thigh: 1, arm: 1 },
+  elf: { waist: 0.6, hip: 1.3, bust: 1.3, thigh: 1.3, arm: 0.6 },
+  orc: { waist: 0.6, hip: 1.3, bust: 1.3, thigh: 1.3, arm: 0.6 },
+};
+
+function shape(p: THREE.Vector3, female: boolean, strength: number, base: PhysiqueBase) {
   const { x, y, z } = p;
   const side = Math.abs(x);
   const smooth = THREE.MathUtils.smoothstep;
 
   if (female) {
-    const waist = falloff(y, 1.146, 0.124);
-    const hip = falloff(y, 0.949, 0.208);
-    const thigh = falloff(y, 0.802, 0.239);
-    const seat = falloff(y, 0.924, 0.198) * smooth(-z, 0.005, 0.137);
-    const bust = falloff(y, 1.301, 0.144) * smooth(z, -0.024, 0.068)
-      * falloff(side, 0.061, 0.153);
-    p.x += strength * x * (0.128 * hip + 0.074 * thigh - 0.077 * waist + 0.125 * bust);
-    p.z += strength * (0.054 * bust - 0.05 * seat * (0.82 + 0.18 * falloff(side, 0.085, 0.1))
-      + (z + 0.025) * (0.14 * thigh - 0.055 * waist));
-    p.y += strength * (0.007 * bust + 0.008 * seat);
+    const f = FEMALE_BODY[base];
+    const waist = falloff(y, 1.165, 0.125);
+    const hip = falloff(y, 0.945, 0.21);
+    const thigh = falloff(y, 0.77, 0.21);
+    const seat = falloff(y, 0.93, 0.2) * smooth(-z, 0, 0.14);
+    const bust = falloff(y, 1.3, 0.135) * smooth(z, -0.02, 0.07) * falloff(side, 0.065, 0.16);
+    // Slender arms (the bind pose extends them along X); fades out before the
+    // wrist so hand grips, weapons and bracers stay attached to the same place.
+    const arm = smooth(side, 0.14, 0.22) * (1 - smooth(side, 0.46, 0.6)) * falloff(y, 1.41, 0.17);
+    p.x += strength * x * (
+      0.15 * f.hip * hip + 0.085 * f.thigh * thigh - 0.065 * f.waist * waist + 0.17 * f.bust * bust
+    );
+    p.z += strength * (
+      0.045 * f.bust * bust
+      - 0.042 * f.hip * seat * (0.82 + 0.18 * falloff(side, 0.085, 0.1))
+      + (z + 0.025) * (0.13 * f.thigh * thigh - 0.06 * f.waist * waist)
+    );
+    p.y += strength * (0.012 * f.bust * bust + 0.01 * f.hip * seat);
+    const slim = 1 - 0.12 * f.arm * strength * arm;
+    p.y = 1.405 + (p.y - 1.405) * slim;
+    p.z = -0.062 + (p.z + 0.062) * slim;
   } else {
     // The arms extend along X in the bind pose. Increase their cross section,
     // fading out at the wrists so the grips and hand tools stay in place.
@@ -46,7 +68,7 @@ function shape(p: THREE.Vector3, female: boolean, strength: number) {
   return p;
 }
 
-function buildFit(source: THREE.BufferGeometry, female: boolean, strength: number) {
+function buildFit(source: THREE.BufferGeometry, female: boolean, strength: number, base: PhysiqueBase) {
   const result = source.clone();
   const { position, normal } = result.attributes;
   const p = new THREE.Vector3(), n = new THREE.Vector3();
@@ -61,9 +83,9 @@ function buildFit(source: THREE.BufferGeometry, female: boolean, strength: numbe
     else u.set(1, 0, 0);
     u.cross(n).normalize();
     v.crossVectors(n, u);
-    shape(u.multiplyScalar(0.001).add(p), female, strength);
-    shape(v.multiplyScalar(0.001).add(p), female, strength);
-    shape(p, female, strength);
+    shape(u.multiplyScalar(0.001).add(p), female, strength, base);
+    shape(v.multiplyScalar(0.001).add(p), female, strength, base);
+    shape(p, female, strength, base);
     n.crossVectors(u.sub(p), v.sub(p)).normalize();
     position.setXYZ(i, p.x, p.y, p.z);
     normal.setXYZ(i, n.x, n.y, n.z);
@@ -73,14 +95,26 @@ function buildFit(source: THREE.BufferGeometry, female: boolean, strength: numbe
   return result;
 }
 
-export function physiqueStrength(physique: ModularEquipmentConfig['physique']) {
-  return physique === 'original' ? 0 : physique === 'bold' ? 1.4 : 1;
+export function physiqueStrength(
+  physique: ModularEquipmentConfig['physique'],
+  gender: 'male' | 'female' = 'male'
+) {
+  if (physique === 'original') return 0;
+  // Women get a more defined hourglass by default (Curvilínea) and an even
+  // fuller stylised figure on Voluptuosa.
+  if (gender === 'female') return physique === 'bold' ? 1.8 : 1.3;
+  return physique === 'bold' ? 1.4 : 1;
 }
 
-export function fitPhysique(root: THREE.Object3D, gender: 'male' | 'female', physique: ModularEquipmentConfig['physique']) {
-  const strength = physiqueStrength(physique);
+export function fitPhysique(
+  root: THREE.Object3D,
+  gender: 'male' | 'female',
+  physique: ModularEquipmentConfig['physique'],
+  base: PhysiqueBase = 'human'
+) {
+  const strength = physiqueStrength(physique, gender);
   if (!strength) return;
-  const key = gender + strength;
+  const key = `${gender}:${base}:${strength}`;
   root.traverse(node => {
     if (!(node instanceof THREE.SkinnedMesh) || !parts.test(node.name)) return;
     const source = node.geometry;
@@ -88,7 +122,7 @@ export function fitPhysique(root: THREE.Object3D, gender: 'male' | 'female', phy
     if (!variants) fitted.set(source, variants = new Map());
     let geometry = variants.get(key);
     if (!geometry) {
-      geometry = buildFit(source, gender === 'female', strength);
+      geometry = buildFit(source, gender === 'female', strength, base);
       variants.set(key, geometry);
     }
     node.geometry = geometry;

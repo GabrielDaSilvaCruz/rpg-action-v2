@@ -61,7 +61,7 @@ export function createGatheringRig(model: Joint) {
     return arm.hand.localToWorld(out.set(0, 0.085, 0.015));
   }
 
-  function solve(arm: Arm | undefined, goal: THREE.Vector3, side: number, blend: number) {
+  function solve(arm: Arm | undefined, goal: THREE.Vector3, side: number, blend: number, elbowLift = 0) {
     if (!arm) return;
     if (blend <= 0) { grip(arm, goal); return; }
     if (blend < 1) {
@@ -80,7 +80,11 @@ export function createGatheringRig(model: Joint) {
     axis.normalize();
     // Lei dos cossenos para posicionar o cotovelo, sem esticar os ossos.
     const along = (a * a - b * b + distance * distance) / (2 * distance);
-    pole.copy(lateral).multiplyScalar(side * 0.78).addScaledVector(up, -1);
+    pole.copy(lateral).multiplyScalar(side * 0.78).addScaledVector(up, -1 + elbowLift * 1.25);
+    if (elbowLift) {
+      pole.x += lateral.z * elbowLift * 0.72;
+      pole.z -= lateral.x * elbowLift * 0.72;
+    }
     pole.addScaledVector(axis, -pole.dot(axis)).normalize();
     hinge.copy(shoulder).addScaledVector(axis, along).addScaledVector(pole, Math.sqrt(Math.max(0, a * a - along * along)));
     from.subVectors(elbow, shoulder).normalize();
@@ -135,8 +139,11 @@ export function createGatheringRig(model: Joint) {
         rotateWorld(head, turnQ.setFromAxisAngle(lateral, gaze - lean * 0.8));
       }
     },
-    right(goal: THREE.Vector3, blend: number) {
-      solve(right, goal, -1, blend);
+    headPosition(out: THREE.Vector3) {
+      return head?.getWorldPosition(out);
+    },
+    right(goal: THREE.Vector3, blend: number, elbowLift = 0) {
+      solve(right, goal, -1, blend, elbowLift);
     },
     left(goal: THREE.Vector3, blend: number) {
       solve(left, goal, 1, blend);

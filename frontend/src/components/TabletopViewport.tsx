@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { isFeminineCharacter } from '../utils/npcTts';
+import { arrowCount, BowInput, canAim, equippedBow } from '../utils/archery';
+import { createArcheryVisual } from '../engine/archeryVisual';
 import * as THREE from 'three';
 import { buildGroveTree, buildHorizon, type TreeSite } from '../engine/landscape';
 import { shadeLeaves, shadeProp, cloneWithShaders } from '../engine/surfaceFinish';
@@ -9,6 +11,7 @@ import {
   NpcSpeechEvent,
   AnnotationKind,
   AttackEffectEvent,
+  BowShot,
   BASE_THICKNESS,
   DiceRollEvent,
   ELEVATION_STEP,
@@ -47,12 +50,14 @@ import {
   updateStylizedFlameTime,
 } from '../engine/proceduralModels';
 import {
+  clearUnusedModelCache,
   fetchAssetBuffer,
   loadAndParseAsset,
   MiniAnimationControl,
   ModelLodLevel,
   normalizeAndDimensionModel,
   resolveModelLodSource,
+  setActiveSceneModelKeys,
 } from '../engine/modelNormalizer';
 import {
   applyDragonwildsRimShader,
@@ -67,6 +72,7 @@ import { createTazoTokenGroup } from '../engine/tazoTokenBuilder';
 import { isTrainingDummy } from '../utils/interactTargets';
 import { createGatheringVisual } from '../engine/gatheringVisual';
 import { createBedMotion } from '../engine/bedPose';
+import { alignSeat, restoreRestPose } from '../engine/restPose';
 import { disposeRockCracks, syncMiningRock } from '../engine/miningRock';
 import { EMPTY_GAMEPAD_SNAPSHOT, readGamepadSnapshot } from '../utils/gamepad';
 import { hasBlockingGamepadUi } from '../utils/gamepadUiNav';
@@ -204,11 +210,12 @@ interface TabletopViewportProps {
   onGameClick?: (click: { miniId?: string; x: number; z: number }) => void;
   /** Cancela uma ordem por clique quando o jogador assume o controle por WASD. */
   onGameManualMove?: () => void;
+  onBowShot?: (shot: BowShot) => void;
   cameraCommand: { preset: CameraPreset; seq: number } | null;
   onSelectMini: (id: string | null) => void;
   onSelectMinis?: (ids: string[]) => void;
   onSelectAnnotation: (id: string | null) => void;
-  onMoveMini: (id: string, x: number, z: number, rotationY?: number) => void;
+  onMoveMini: (id: string, x: number, z: number, rotationY?: number, immediate?: boolean) => void;
   imperativeMoveRef?: React.MutableRefObject<
     ((id: string, x: number, z: number, rotationY: number, drivenSpeed?: number) => void) | null
   >;
@@ -297,6 +304,9 @@ interface MiniVisualEntry {
   roofHidden?: boolean;
   doorHidden?: boolean;
   isCeilingMounted?: boolean;
+  behindSince?: number;
+  unloadedOutOfView?: boolean;
+  loadingQueued?: boolean;
   flameMesh?: THREE.Object3D;
   ceilingLightSource?: {
     x: number;
@@ -309,11 +319,7 @@ interface MiniVisualEntry {
   };
   shoulderBox?: THREE.Box3;
   shoulderBoxKey?: string;
-  restBoundsKey?: string;
-  restBoundsMinY?: number;
-  restBoundsHeight?: number;
-  restSupportIsStool?: boolean;
-  restSupportIsBench?: boolean;
+  seat?: { id: string; slot: number };
   liveCeilingLight?: TileLightSource;
   lastMiniRef?: MiniatureData;
   lastTilesRef?: RoomState['tiles'];
@@ -612,6 +618,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   onTriggerAttack,
   onGameClick,
   onGameManualMove,
+  onBowShot,
   cameraCommand,
   onSelectMini,
   onSelectMinis,
@@ -631,6 +638,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   onDismissContextMenu,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const aimHud = useRef<HTMLDivElement | null>(null);
+  const aimReadout = useRef<HTMLSpanElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const [renderKey, setRenderKey] = useState(0);
 
@@ -661,6 +670,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     onTriggerAttack,
     onGameClick,
     onGameManualMove,
+    onBowShot,
     onNpcInteract,
     onSelectMini,
     onSelectMinis,
@@ -704,6 +714,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     onTriggerAttack,
     onGameClick,
     onGameManualMove,
+    onBowShot,
     onNpcInteract,
     onSelectMini,
     onSelectMinis,
@@ -975,10 +986,30 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     let tilesCullDirty = true;
     let shadowsDirty = true;
     let shadowRefreshAccum = 0;
+    let shadowStreamThrottleUntil = 0;
+    let streamSweepAccum = 0;
+    let lastBehindCacheEvictAt = 0;
+    let behindCacheDirty = false;
     let wasAnyMiniMoved = false;
     const markShadowsDirty = () => {
       shadowsDirty = true;
     };
+    const pendingBuildQueue: Array<{
+      id: string;
+      mini: MiniatureData;
+      group: THREE.Group;
+      priority: number;
+      distSq: number;
+    }> = [];
+    const pendingMountQueue: Array<{
+      id: string;
+      buildToken: number;
+      priority: number;
+      distSq: number;
+      run: () => void;
+    }> = [];
+    const isStreamingModels = () =>
+      pendingBuildQueue.length > 0 || pendingMountQueue.length > 0;
 
     // First-person camera freelook & hidden-self state
     let fpYawOffset = 0;
@@ -3203,6 +3234,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     const annotationsRoot = new THREE.Group();
     const attackEffectsRoot = new THREE.Group();
+    const archery = createArcheryVisual(attackEffectsRoot);
+    const bow = new BowInput();
+    const bowDirection = new THREE.Vector3();
     const attackAimGeo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(0, 0, 0),
       new THREE.Vector3(0, 0, 1),
@@ -5344,7 +5378,74 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       return 'low';
     };
 
-    const loadNormalizedMiniModel = async (mini: MiniatureData, requestedLevel: ModelLodLevel) => {
+    const sharedMiniMaterialCache = new Map<string, THREE.Material>();
+    let sharedWindowAssets:
+      | {
+          woodFrameMat: THREE.MeshStandardMaterial;
+          glassMat: THREE.MeshStandardMaterial;
+          glassGeo: THREE.ShapeGeometry;
+          archTrimGeo: THREE.RingGeometry;
+          partGeos: Record<string, THREE.BoxGeometry>;
+        }
+      | null = null;
+    const getSharedWindowAssets = () => {
+      if (sharedWindowAssets) return sharedWindowAssets;
+      const woodFrameMat = new THREE.MeshStandardMaterial({
+        map: textures.woodMap,
+        color: 0x7c4a24,
+        roughness: 0.82,
+        metalness: 0.04,
+      });
+      woodFrameMat.userData.__sharedMaterial = true;
+      const glassShape = new THREE.Shape();
+      glassShape.moveTo(-0.62, 0.92);
+      glassShape.lineTo(0.62, 0.92);
+      glassShape.lineTo(0.62, 2.04);
+      glassShape.absarc(0, 2.04, 0.62, 0, Math.PI, false);
+      glassShape.lineTo(-0.62, 0.92);
+      const glassGeo = new THREE.ShapeGeometry(glassShape, 18);
+      const glassMat = new THREE.MeshStandardMaterial({
+        color: 0xf4c97e,
+        emissive: 0xd9842c,
+        emissiveIntensity: 0.36,
+        roughness: 0.32,
+        metalness: 0.08,
+        side: THREE.DoubleSide,
+      });
+      glassMat.userData.__sharedMaterial = true;
+      const archTrimGeo = new THREE.RingGeometry(0.55, 0.66, 18, 1, 0, Math.PI);
+      const partGeos = {
+        sill: new THREE.BoxGeometry(1.44, 0.11, 0.38),
+        jamb: new THREE.BoxGeometry(0.09, 1.18, 0.26),
+        vbar: new THREE.BoxGeometry(0.065, 1.72, 0.12),
+        hbar: new THREE.BoxGeometry(1.22, 0.06, 0.12),
+      };
+      sharedWindowAssets = { woodFrameMat, glassMat, glassGeo, archTrimGeo, partGeos };
+      return sharedWindowAssets;
+    };
+    let sharedDoorGlassAssets:
+      | { geo: THREE.PlaneGeometry; mat: THREE.MeshStandardMaterial }
+      | null = null;
+    const getSharedDoorGlassAssets = () => {
+      if (sharedDoorGlassAssets) return sharedDoorGlassAssets;
+      const geo = new THREE.PlaneGeometry(0.72, 0.56);
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xf4c97e,
+        emissive: 0xd9842c,
+        emissiveIntensity: 0.38,
+        roughness: 0.34,
+        side: THREE.DoubleSide,
+      });
+      mat.userData.__sharedMaterial = true;
+      sharedDoorGlassAssets = { geo, mat };
+      return sharedDoorGlassAssets;
+    };
+
+    const loadNormalizedMiniModel = async (
+      mini: MiniatureData,
+      requestedLevel: ModelLodLevel,
+      loadPriority = 1
+    ) => {
       const catOverride = resolveCatalogItemForMini(mini.assetId, mini.remoteUrl);
       const isDragon = isQuaterniusDragonUrl(mini.remoteUrl || mini.assetId);
       const effectiveUrl = isDragon
@@ -5362,16 +5463,17 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const { userName, selectedMiniId } = propsRef.current;
       const localCharacter = !mini.isPropOnly && (mini.id === selectedMiniId ||
         Boolean(mini.ownerName && mini.ownerName.toLowerCase() === userName.toLowerCase()));
+      const effectivePriority = localCharacter ? 0 : loadPriority;
       const modelFormat = isDragon ? 'glb' : catOverride?.format || mini.format;
       const modelFootprint = isDragon
         ? (Math.max(4, mini.footprint) as MiniatureData['footprint'])
         : mini.footprint;
       try {
-        rawObj = await loadAndParseAsset(modelFormat, source.assetId, source.remoteUrl, localCharacter);
+        rawObj = await loadAndParseAsset(modelFormat, source.assetId, source.remoteUrl, effectivePriority);
       } catch (error) {
         if (source.level === 'high') throw error;
         // Catalogos antigos ou incompletos continuam funcionando com o original.
-        rawObj = await loadAndParseAsset(modelFormat, mini.assetId, effectiveUrl, localCharacter);
+        rawObj = await loadAndParseAsset(modelFormat, mini.assetId, effectiveUrl, effectivePriority);
         loadedLevel = 'high';
       }
 
@@ -5384,19 +5486,26 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           rawObj,
           mini.modularEquipment,
           rawSourceStr,
-          (url) => loadAndParseAsset('glb', undefined, url, localCharacter || url.includes('/animations/')),
+          (url) =>
+            loadAndParseAsset(
+              'glb',
+              undefined,
+              url,
+              localCharacter || url.includes('/animations/') ? 0 : effectivePriority
+            ),
           startDrawn
         );
       } else if (!mini.isPropOnly && isQuaterniusUalMonsterUrl(rawSourceStr)) {
         rawObj = await attachUalAnimationsToMonster(rawObj, (url) =>
-          loadAndParseAsset('glb', undefined, url, url.includes('/animations/'))
+          loadAndParseAsset('glb', undefined, url, url.includes('/animations/') ? 0 : effectivePriority)
         );
       }
       if (isDragon) {
         const bat = await loadAndParseAsset(
           'glb',
           undefined,
-          '/models/quaternius/monsters/bat.glb'
+          '/models/quaternius/monsters/bat.glb',
+          effectivePriority
         );
         addBatFlightToDragon(rawObj, bat);
       }
@@ -5443,9 +5552,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         enhanceDragonwildsCreatureLook(normalizedRoot, textures.resinBump);
       }
 
-      // Preserva materiais especializados de criaturas, personagens e plantas.
+      // Preserva materiais especializados de criaturas, personagens e plantas, e
+      // compartilha o material sombreado entre objetos repetidos no mapa.
       const miniAssetStr = `${mini.assetId || ''} ${mini.remoteUrl || ''} ${mini.name || ''}`.toLowerCase();
       const isPlantProp = /(tree|pine|bush|fern|flower|plant|arvore|árvore|arbusto|samambaia|flor)/.test(miniAssetStr);
+      const canShareShadedMaterial = !mini.pickupItem;
+      const discardedTempMats = new Set<THREE.Material>();
       normalizedRoot.traverse((ch) => {
         if (!(ch as THREE.Mesh).isMesh) return;
         const mesh = ch as THREE.Mesh;
@@ -5453,23 +5565,63 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const nextMats = mats.map((m) => {
           if (!m || !(m instanceof THREE.MeshStandardMaterial)) return m;
           if (isDragon || m.userData?.__heroOrnament || m.userData?.__dragonwildsRim || m.userData?.__dragonwildsProp) return m;
-          const c = m.clone();
-          c.userData = { ...c.userData, __dragonwildsProp: true };
-          if (c.map) {
-            c.map.anisotropy = 8;
-          }
-          const partStr = `${mesh.name || ''} ${c.name || ''}`.toLowerCase();
+          const partStr = `${mesh.name || ''} ${m.name || ''}`.toLowerCase();
           const isTrunkOrFlower = /(trunk|bark|wood|stem|petal|flower|bloom|blossom|pot|dirt|rock|stone)/.test(partStr);
           const isFoliageMat =
             !isTrunkOrFlower &&
-            ((isPlantProp && c.alphaTest > 0) ||
+            ((isPlantProp && m.alphaTest > 0) ||
               /(leaf|leaves|foliage|canopy|needle|frond|bush|fern|grass)/.test(partStr) ||
-              (isPlantProp && c.color && c.color.g > c.color.r * 1.05 && c.color.g > c.color.b * 1.05));
+              (isPlantProp && m.color && m.color.g > m.color.r * 1.05 && m.color.g > m.color.b * 1.05));
+          const isStoneProp =
+            !isFoliageMat &&
+            mini.isPropOnly &&
+            /stone|rock|brick|wall|pillar|ruin|pedra|rocha/.test(partStr + ' ' + miniAssetStr);
+          const modeKey = isFoliageMat
+            ? 'leaf'
+            : mini.isPropOnly
+              ? isStoneProp
+                ? 'prop-stone'
+                : 'prop'
+              : 'rim';
 
+          if (canShareShadedMaterial) {
+            const shareKey = m.userData?.__finishCacheKey
+              ? `finish:${m.userData.__finishCacheKey}::${modeKey}`
+              : `src:${m.uuid}::${modeKey}`;
+            const cachedMat = sharedMiniMaterialCache.get(shareKey);
+            if (cachedMat) {
+              if (m.userData?.__clonedMaterial && !m.userData?.__sharedMaterial && m !== cachedMat) {
+                discardedTempMats.add(m);
+              }
+              return cachedMat;
+            }
+            const sharedMat = m.clone();
+            sharedMat.userData = { ...m.userData, __dragonwildsProp: true, __sharedMaterial: true };
+            delete sharedMat.userData.__clonedMaterial;
+            if (sharedMat.map) {
+              sharedMat.map.anisotropy = 8;
+            }
+            if (isFoliageMat) shadeLeaves(sharedMat);
+            else if (mini.isPropOnly) {
+              shadeProp(sharedMat, isStoneProp ? textures.stoneBump : undefined);
+            } else {
+              applyDragonwildsRimShader(sharedMat, 0.23);
+            }
+            sharedMiniMaterialCache.set(shareKey, sharedMat);
+            if (m.userData?.__finishCacheKey && m.userData?.__clonedMaterial && !m.userData?.__sharedMaterial) {
+              discardedTempMats.add(m);
+            }
+            return sharedMat;
+          }
+
+          const c = m.clone();
+          c.userData = { ...c.userData, __dragonwildsProp: true, __clonedMaterial: true };
+          if (c.map) {
+            c.map.anisotropy = 8;
+          }
           if (isFoliageMat) shadeLeaves(c);
           else if (mini.isPropOnly) {
-            const stone = /stone|rock|brick|wall|pillar|ruin|pedra|rocha/.test(partStr + ' ' + miniAssetStr);
-            shadeProp(c, stone ? textures.stoneBump : undefined);
+            shadeProp(c, isStoneProp ? textures.stoneBump : undefined);
           } else {
             applyDragonwildsRimShader(c, 0.23);
           }
@@ -5477,6 +5629,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         });
         mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
       });
+      discardedTempMats.forEach((tm) => tm.dispose());
 
       // ✨ Itens pegáveis no chão (poções, moedas, armas, escudos, tesouros):
       // brilho vivo colorido + aura luminosa pulsando na base (estilo loot vivo de RPG)
@@ -5515,6 +5668,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const auraMesh = new THREE.Mesh(auraGeo, auraMat);
         auraMesh.position.y = 0.03;
         auraMesh.userData.__isLootAura = true;
+        auraMesh.userData.isOwnedPropAddon = true;
         normalizedRoot.add(auraMesh);
       }
 
@@ -5523,54 +5677,27 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         mini.assetId === 'cat:q-home-wall-window' ||
         (mini.remoteUrl || '').includes('wall_plaster_window.glb')
       ) {
+        const winAssets = getSharedWindowAssets();
         const winGroup = new THREE.Group();
-        const woodFrameMat = new THREE.MeshStandardMaterial({
-          map: textures.woodMap,
-          color: 0x7c4a24,
-          roughness: 0.82,
-          metalness: 0.04,
-        });
-        const glassShape = new THREE.Shape();
-        glassShape.moveTo(-0.62, 0.92);
-        glassShape.lineTo(0.62, 0.92);
-        glassShape.lineTo(0.62, 2.04);
-        glassShape.absarc(0, 2.04, 0.62, 0, Math.PI, false);
-        glassShape.lineTo(-0.62, 0.92);
-        const glassGeo = new THREE.ShapeGeometry(glassShape, 18);
-        const glassMat = new THREE.MeshStandardMaterial({
-          color: 0xf4c97e,
-          emissive: 0xd9842c,
-          emissiveIntensity: 0.36,
-          roughness: 0.32,
-          metalness: 0.08,
-          side: THREE.DoubleSide,
-        });
-        const glassMesh = new THREE.Mesh(glassGeo, glassMat);
+        const glassMesh = new THREE.Mesh(winAssets.glassGeo, winAssets.glassMat);
         glassMesh.position.z = 0.0;
         winGroup.add(glassMesh);
 
-        const addFramePart = (w: number, h: number, d: number, x: number, y: number, z = 0) => {
-          const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), woodFrameMat);
+        const addFramePart = (geo: THREE.BoxGeometry, x: number, y: number, z = 0) => {
+          const m = new THREE.Mesh(geo, winAssets.woodFrameMat);
           m.position.set(x, y, z);
           winGroup.add(m);
         };
         // Peitoril de madeira + batentes laterais + cruzeta medieval
-        addFramePart(1.44, 0.11, 0.38, 0, 0.91, 0);
-        addFramePart(0.09, 1.18, 0.26, -0.59, 1.48, 0);
-        addFramePart(0.09, 1.18, 0.26, 0.59, 1.48, 0);
-        addFramePart(0.065, 1.72, 0.12, 0, 1.78, 0);
-        addFramePart(1.22, 0.06, 0.12, 0, 1.46, 0);
-        addFramePart(1.22, 0.06, 0.12, 0, 2.02, 0);
+        addFramePart(winAssets.partGeos.sill, 0, 0.91, 0);
+        addFramePart(winAssets.partGeos.jamb, -0.59, 1.48, 0);
+        addFramePart(winAssets.partGeos.jamb, 0.59, 1.48, 0);
+        addFramePart(winAssets.partGeos.vbar, 0, 1.78, 0);
+        addFramePart(winAssets.partGeos.hbar, 0, 1.46, 0);
+        addFramePart(winAssets.partGeos.hbar, 0, 2.02, 0);
 
-        const archTrimGeo = new THREE.RingGeometry(0.55, 0.66, 18, 1, 0, Math.PI);
-        const archTrimMat = new THREE.MeshStandardMaterial({
-          map: textures.woodMap,
-          color: 0x7c4a24,
-          roughness: 0.82,
-          side: THREE.DoubleSide,
-        });
         for (const zOff of [-0.08, 0.08]) {
-          const archTrim = new THREE.Mesh(archTrimGeo, archTrimMat);
+          const archTrim = new THREE.Mesh(winAssets.archTrimGeo, winAssets.woodFrameMat);
           archTrim.position.set(0, 2.04, zOff);
           winGroup.add(archTrim);
         }
@@ -5594,16 +5721,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             // Encaixe exato no vão de wall_plaster_door (1.48w x 2.50h) sem frestas nem invadir o portal!
             doorModel.scale.set(1.33, 1.095, 1.25);
             doorModel.position.set(-0.678, -0.03, 0.0);
-            const doorGlass = new THREE.Mesh(
-              new THREE.PlaneGeometry(0.72, 0.56),
-              new THREE.MeshStandardMaterial({
-                color: 0xf4c97e,
-                emissive: 0xd9842c,
-                emissiveIntensity: 0.38,
-                roughness: 0.34,
-                side: THREE.DoubleSide,
-              })
-            );
+            const doorGlassAssets = getSharedDoorGlassAssets();
+            const doorGlass = new THREE.Mesh(doorGlassAssets.geo, doorGlassAssets.mat);
             doorGlass.position.set(0.51, 1.54, 0.0);
             doorModel.add(doorGlass);
             doorModel.traverse((child) => {
@@ -5738,9 +5857,96 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
     };
 
-    const buildMiniGroup = async (mini: MiniatureData, containerGroup: THREE.Group) => {
+    const disposeMiniSubtree = (
+      root: THREE.Object3D,
+      includeRing: boolean,
+      inheritedOwned = false
+    ) => {
+      if (root.userData.isSelectionRing && !includeRing) return;
+      const ownedHere =
+        inheritedOwned ||
+        Boolean(
+          root.userData.isHitbox ||
+          root.userData.isShadow ||
+          root.userData.isMiniBase ||
+          root.userData.isSelectionRing ||
+          root.userData.isLoadingMarker ||
+          root.userData.isOwnedPropAddon
+        );
+      if (root instanceof THREE.Mesh || root instanceof THREE.LineSegments) {
+        if (ownedHere) {
+          root.geometry?.dispose();
+        }
+        const mats = Array.isArray(root.material) ? root.material : [root.material];
+        mats.forEach((m) => {
+          if (
+            m &&
+            (ownedHere || root.userData.__glowMaterialCloned || m.userData?.__clonedMaterial)
+          ) {
+            m.dispose();
+          }
+        });
+      }
+      for (const child of root.children) {
+        disposeMiniSubtree(child, includeRing, ownedHere);
+      }
+    };
+
+    const unloadMiniVisual = (id: string, entry: MiniVisualEntry) => {
+      for (let qi = pendingBuildQueue.length - 1; qi >= 0; qi -= 1) {
+        if (pendingBuildQueue[qi].id === id) pendingBuildQueue.splice(qi, 1);
+      }
+      for (let qi = pendingMountQueue.length - 1; qi >= 0; qi -= 1) {
+        if (pendingMountQueue[qi].id === id) pendingMountQueue.splice(qi, 1);
+      }
+      entry.group.userData.buildToken = (Number(entry.group.userData.buildToken) || 0) + 1;
+      const stopAllAction = entry.animControl?.mixer?.stopAllAction;
+      if (typeof stopAllAction === 'function') {
+        stopAllAction.call(entry.animControl?.mixer);
+        entry.animControl?.mixer?.uncacheRoot?.(entry.group);
+      }
+      for (let i = entry.group.children.length - 1; i >= 0; i -= 1) {
+        const ch = entry.group.children[i];
+        if (!ch.userData.isSelectionRing) {
+          disposeRockCracks(ch);
+          disposeMiniSubtree(ch, false);
+          entry.group.remove(ch);
+        }
+      }
+      const hadCeilingLight = Boolean(entry.ceilingLightSource);
+      entry.animVisual = undefined;
+      entry.animControl = undefined;
+      entry.weaponHolster = undefined;
+      entry.flameMesh = undefined;
+      entry.ceilingLightSource = undefined;
+      entry.roofObjects = undefined;
+      entry.doorObjects = undefined;
+      entry.roofHidden = undefined;
+      entry.doorHidden = undefined;
+      entry.lodLevel = undefined;
+      entry.shoulderBox = undefined;
+      entry.shoulderBoxKey = undefined;
+      entry.camOccBox = undefined;
+      entry.camOccBoxKey = undefined;
+      entry.loadingQueued = false;
+      entry.unloadedOutOfView = true;
+      entry.group.visible = false;
+      if (hadCeilingLight) syncTileLightPoolSize();
+    };
+
+    const buildMiniGroup = async (
+      mini: MiniatureData,
+      containerGroup: THREE.Group,
+      loadPriority = 1,
+      distSq = 0
+    ) => {
       const buildToken = (Number(containerGroup.userData.buildToken) || 0) + 1;
       containerGroup.userData.buildToken = buildToken;
+      const existingEntry = miniEntries.get(mini.id);
+      if (existingEntry?.animControl?.mixer) {
+        existingEntry.animControl.mixer.stopAllAction();
+        existingEntry.animControl.mixer.uncacheRoot(containerGroup);
+      }
       const isGiantDragon = isQuaterniusDragonUrl(mini.remoteUrl || mini.assetId);
       const visualFootprint = isGiantDragon
         ? (Math.max(4, mini.footprint) as MiniatureData['footprint'])
@@ -5751,6 +5957,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const ch = containerGroup.children[i];
         if (!ch.userData.isSelectionRing) {
           disposeRockCracks(ch);
+          disposeMiniSubtree(ch, false);
           containerGroup.remove(ch);
         }
       }
@@ -5797,6 +6004,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           if (builtEntry) {
             builtEntry.animVisual = builtGroup;
             builtEntry.animControl = undefined;
+            builtEntry.loadingQueued = false;
             builtEntry.flameMesh = built.flameMesh;
             if (built.pointLight) {
               builtEntry.ceilingLightSource = {
@@ -5828,6 +6036,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           if (builtEntry) {
             builtEntry.animVisual = fig;
             builtEntry.animControl = undefined;
+            builtEntry.loadingQueued = false;
             builtEntry.lodLevel = 'high';
           }
         }
@@ -5851,90 +6060,150 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         try {
           const cacheKey = mini.remoteUrl || mini.assetId || mini.id;
           const buf = await fetchAssetBuffer(mini.assetId, mini.remoteUrl);
-          if (containerGroup.userData.buildToken !== buildToken) return;
+          if (containerGroup.userData.buildToken !== buildToken) {
+            containerGroup.remove(loadingDisc);
+            loadingDisc.geometry.dispose();
+            loadingDisc.material.dispose();
+            return;
+          }
           const tazoGroup = await createTazoTokenGroup(buf, cacheKey, {
             footprint: mini.footprint,
             scaleMultiplier: mini.scaleMultiplier,
             color: mini.color,
             finish: mini.finish,
           });
-          if (containerGroup.userData.buildToken !== buildToken) return;
+          if (containerGroup.userData.buildToken !== buildToken) {
+            containerGroup.remove(loadingDisc);
+            loadingDisc.geometry.dispose();
+            loadingDisc.material.dispose();
+            return;
+          }
           containerGroup.remove(loadingDisc);
+          loadingDisc.geometry.dispose();
+          loadingDisc.material.dispose();
           containerGroup.add(tazoGroup);
           const tazoEntry = miniEntries.get(mini.id);
           if (tazoEntry) {
             tazoEntry.animVisual = tazoGroup;
             tazoEntry.animControl = undefined;
+            tazoEntry.loadingQueued = false;
           }
           containerGroup.traverse((child) => {
             child.userData.miniId = mini.id;
           });
         } catch (err) {
+          containerGroup.remove(loadingDisc);
+          loadingDisc.geometry.dispose();
+          loadingDisc.material.dispose();
+          const failedTazoEntry = miniEntries.get(mini.id);
+          if (failedTazoEntry) {
+            failedTazoEntry.loadingQueued = false;
+          }
           console.error('Erro ao carregar Tazo de imagem:', err);
         }
       } else if (mini.assetId || mini.remoteUrl) {
-        const loadingPlaceholder = new THREE.Mesh(
-          new THREE.OctahedronGeometry(0.24 * mini.footprint, 0),
-          new THREE.MeshStandardMaterial({
-            color: 0x38bdf8,
-            emissive: 0x0284c7,
-            emissiveIntensity: 0.9,
-            wireframe: true,
-          })
-        );
-        loadingPlaceholder.userData.isLoadingMarker = true;
-        loadingPlaceholder.visible = propsRef.current.toolMode !== 'game';
-        loadingPlaceholder.position.y = 0.45 * mini.footprint;
-        containerGroup.add(loadingPlaceholder);
+        const showSpinnerMarker = loadPriority <= 1 || !mini.isPropOnly;
+        const loadingPlaceholder = showSpinnerMarker
+          ? new THREE.Mesh(
+              new THREE.OctahedronGeometry(0.24 * mini.footprint, 0),
+              new THREE.MeshStandardMaterial({
+                color: 0x38bdf8,
+                emissive: 0x0284c7,
+                emissiveIntensity: 0.9,
+                wireframe: true,
+              })
+            )
+          : null;
+        if (loadingPlaceholder) {
+          loadingPlaceholder.userData.isLoadingMarker = true;
+          loadingPlaceholder.visible = propsRef.current.toolMode !== 'game';
+          loadingPlaceholder.position.y = 0.45 * mini.footprint;
+          containerGroup.add(loadingPlaceholder);
+        }
+
+        const disposePlaceholder = () => {
+          if (!loadingPlaceholder) return;
+          if (loadingPlaceholder.parent) loadingPlaceholder.parent.remove(loadingPlaceholder);
+          loadingPlaceholder.geometry.dispose();
+          (loadingPlaceholder.material as THREE.Material).dispose();
+        };
 
         try {
           const requestedLod = getDesiredModelLod(mini, containerGroup);
-          const { normalizedRoot, loadedLevel } = await loadNormalizedMiniModel(mini, requestedLod);
-          if (containerGroup.userData.buildToken !== buildToken) return;
-          containerGroup.remove(loadingPlaceholder);
-          containerGroup.add(normalizedRoot);
-          markShadowsDirty();
-          const modelEntry = miniEntries.get(mini.id);
-          if (modelEntry) {
-            modelEntry.animVisual = normalizedRoot;
-            modelEntry.animControl = normalizedRoot.userData?.animControl as MiniAnimationControl | undefined;
-            modelEntry.weaponHolster = normalizedRoot.userData?.weaponHolster as WeaponHolsterControl | undefined;
-            // Jeito de andar: homem com quadril travado, mulher mais rebolado.
-            modelEntry.animControl?.setGaitStyle?.(
-              isFeminineCharacter([
-                mini.name,
-                mini.assetName,
-                mini.assetId,
-                mini.remoteUrl,
-                mini.aiDescription,
-                String(mini.sheet?.raceOrType || ''),
-                String(mini.sheet?.classOrRole || ''),
-              ])
-                ? 1
-                : 0
-            );
-            modelEntry.lodLevel = loadedLevel;
-            collectHouseRoofAndDoors(normalizedRoot, modelEntry, mini);
+          const { normalizedRoot, loadedLevel } = await loadNormalizedMiniModel(
+            mini,
+            requestedLod,
+            loadPriority
+          );
+          if (disposed || containerGroup.userData.buildToken !== buildToken) {
+            disposePlaceholder();
+            return;
           }
-          containerGroup.traverse((child) => {
-            child.userData.miniId = mini.id;
-          });
-          const isCurrentlySelected =
-            propsRef.current.role === 'gm' &&
-            (propsRef.current.selectedMiniId === mini.id ||
-              (propsRef.current.selectedMiniIds || []).includes(mini.id));
-          if (isCurrentlySelected) {
-            applyMeshSelectionGlow(
-              containerGroup,
-              true,
-              mini.isPropOnly ? 0x34d399 : 0xfbbf24,
-              0.48
-            );
+
+          const attachResolved = () => {
+            if (disposed || containerGroup.userData.buildToken !== buildToken) {
+              disposePlaceholder();
+              return;
+            }
+            disposePlaceholder();
+            containerGroup.add(normalizedRoot);
+            markShadowsDirty();
+            const modelEntry = miniEntries.get(mini.id);
+            if (modelEntry) {
+              modelEntry.loadingQueued = false;
+              modelEntry.unloadedOutOfView = false;
+              modelEntry.behindSince = undefined;
+              modelEntry.animVisual = normalizedRoot;
+              modelEntry.animControl = normalizedRoot.userData?.animControl as MiniAnimationControl | undefined;
+              modelEntry.weaponHolster = normalizedRoot.userData?.weaponHolster as WeaponHolsterControl | undefined;
+              modelEntry.animControl?.setGaitStyle?.(
+                isFeminineCharacter([
+                  mini.name,
+                  mini.assetName,
+                  mini.assetId,
+                  mini.remoteUrl,
+                  mini.aiDescription,
+                  String(mini.sheet?.raceOrType || ''),
+                  String(mini.sheet?.classOrRole || ''),
+                ])
+                  ? 1
+                  : 0
+              );
+              modelEntry.lodLevel = loadedLevel;
+              collectHouseRoofAndDoors(normalizedRoot, modelEntry, mini);
+            }
+            containerGroup.traverse((child) => {
+              child.userData.miniId = mini.id;
+            });
+            const isCurrentlySelected =
+              propsRef.current.role === 'gm' &&
+              (propsRef.current.selectedMiniId === mini.id ||
+                (propsRef.current.selectedMiniIds || []).includes(mini.id));
+            if (isCurrentlySelected) {
+              applyMeshSelectionGlow(
+                containerGroup,
+                true,
+                mini.isPropOnly ? 0x34d399 : 0xfbbf24,
+                0.48
+              );
+            }
+          };
+
+          if (loadPriority === 0) {
+            attachResolved();
+          } else {
+            pendingMountQueue.push({
+              id: mini.id,
+              buildToken,
+              priority: loadPriority,
+              distSq,
+              run: attachResolved,
+            });
           }
         } catch (err) {
           console.error('Erro ao carregar miniatura 3D:', err);
-          if (containerGroup.userData.buildToken !== buildToken) return;
-          containerGroup.remove(loadingPlaceholder);
+          disposePlaceholder();
+          if (disposed || containerGroup.userData.buildToken !== buildToken) return;
           const fallback = createBuiltinMiniature(
             'paladin',
             mini.finish,
@@ -5947,13 +6216,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           if (fallbackEntry) {
             fallbackEntry.animVisual = fallback;
             fallbackEntry.animControl = undefined;
+            fallbackEntry.loadingQueued = false;
           }
           containerGroup.traverse((child) => {
             child.userData.miniId = mini.id;
           });
-        } finally {
-          loadingPlaceholder.geometry.dispose();
-          loadingPlaceholder.material.dispose();
         }
       }
 
@@ -5977,8 +6244,91 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (sceneChanged) {
         gameMoveDirty = false;
         gameMoveDirtyId = null;
+        pendingBuildQueue.length = 0;
+        pendingMountQueue.length = 0;
+        followCamKey = null;
+        gameCameraFollowId = null;
       }
       const minisMap = state.miniatures;
+      const { selectedMiniId: curSelId, userName: curUser, toolMode: curToolMode, followCameraMode: curFollowMode } = propsRef.current;
+      const focusHero =
+        (curSelId && minisMap[curSelId] && !minisMap[curSelId].isPropOnly ? minisMap[curSelId] : undefined) ||
+        Object.values(minisMap).find(
+          (m) =>
+            !m.isPropOnly &&
+            !m.sheet?.isMonster &&
+            m.ownerName !== '__GM__' &&
+            (!m.ownerName || m.ownerName.toLowerCase() === curUser.toLowerCase())
+        );
+      const focusX = focusHero ? focusHero.x : controls.target.x;
+      const focusZ = focusHero ? focusHero.z : controls.target.z;
+      const useBehindDefer =
+        curToolMode === 'game' &&
+        (curFollowMode === 'shoulder' || curFollowMode === 'first-person') &&
+        Boolean(focusHero);
+      const heroYawNow =
+        focusHero && gameCameraFollowId === focusHero.id
+          ? gameCameraYaw + gameFreeLookYaw
+          : focusHero?.rotationY ?? 0;
+      const lookDirX = Math.sin(heroYawNow);
+      const lookDirZ = Math.cos(heroYawNow);
+
+      const getPriorityForMini = (m: MiniatureData) => {
+        const dx = m.x - focusX;
+        const dz = m.z - focusZ;
+        const dSq = dx * dx + dz * dz;
+        const dist = Math.sqrt(dSq);
+        const isLocalHero = Boolean(
+          (focusHero && m.id === focusHero.id) ||
+            (!m.isPropOnly &&
+              !m.sheet?.isMonster &&
+              m.ownerName !== '__GM__' &&
+              (!m.ownerName || m.ownerName.toLowerCase() === curUser.toLowerCase()))
+        );
+        const halfExtent = (m.footprint || 1) * (m.scaleMultiplier || 1) * 0.55;
+        const forwardDot = dist > 0.05 ? (dx * lookDirX + dz * lookDirZ) / dist : 1;
+        const shouldDeferBehind =
+          useBehindDefer &&
+          !isLocalHero &&
+          dist > 11.5 + halfExtent &&
+          forwardDot < -0.05;
+        const prio = isLocalHero ? 0 : dSq <= 49 ? 0 : dSq <= 196 ? 1 : 2;
+        return { prio, dSq, shouldDeferBehind };
+      };
+      const enqueueBuild = (m: MiniatureData, grp: THREE.Group, targetEntry?: MiniVisualEntry) => {
+        const { prio, dSq, shouldDeferBehind } = getPriorityForMini(m);
+        if (shouldDeferBehind) {
+          if (targetEntry) {
+            targetEntry.unloadedOutOfView = true;
+            targetEntry.loadingQueued = false;
+            grp.visible = false;
+          }
+          return;
+        }
+        if (targetEntry) {
+          targetEntry.unloadedOutOfView = false;
+          targetEntry.loadingQueued = true;
+          targetEntry.behindSince = undefined;
+          grp.visible = true;
+        }
+        if (prio === 0 || m.format === 'builtin') {
+          void buildMiniGroup(m, grp, prio, dSq);
+          return;
+        }
+        for (let qi = pendingBuildQueue.length - 1; qi >= 0; qi -= 1) {
+          if (pendingBuildQueue[qi].id === m.id) pendingBuildQueue.splice(qi, 1);
+        }
+        pendingBuildQueue.push({ id: m.id, mini: m, group: grp, priority: prio, distSq: dSq });
+      };
+
+      const activeKeysMinis: Record<string, MiniatureData> = {};
+      for (const [mid, m] of Object.entries(minisMap)) {
+        const existingEntry = miniEntries.get(mid);
+        if (existingEntry?.unloadedOutOfView) continue;
+        if (!existingEntry && getPriorityForMini(m).shouldDeferBehind) continue;
+        activeKeysMinis[mid] = m;
+      }
+      setActiveSceneModelKeys(activeKeysMinis);
       const seen = new Set<string>();
       let needsEnvSync = false;
       // Verifica em O(N) ultra-leve se algum prop mudou/entrou/saiu.
@@ -6184,6 +6534,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             existing.shoulderBoxKey = undefined;
             needsEnvSync = true;
             layerVisualsDirty = true;
+            disposeMiniSubtree(existing.selectionRing, true);
             existing.group.remove(existing.selectionRing);
             const isProp = Boolean(mini.isPropOnly);
             const selectionFootprint = isQuaterniusDragonUrl(mini.remoteUrl || mini.assetId)
@@ -6197,7 +6548,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             selectionRing.userData.isSelectionRing = true;
             existing.selectionRing = selectionRing;
             existing.group.add(selectionRing);
-            buildMiniGroup(mini, existing.group);
+            enqueueBuild(mini, existing.group, existing);
           }
         } else {
           needsEnvSync = true;
@@ -6252,24 +6603,26 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             selectionRing,
           };
           miniEntries.set(id, entry);
-          buildMiniGroup(mini, group);
+          enqueueBuild(mini, group, entry);
         }
       }
 
       for (const [id, entry] of miniEntries.entries()) {
         if (!seen.has(id)) {
           needsEnvSync = true;
-          entry.group.traverse((obj) => {
-            if (obj instanceof THREE.Mesh && obj.userData.__glowMaterialCloned) {
-              const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-              mats.forEach((m) => m?.dispose());
-            }
-          });
+          for (let qi = pendingBuildQueue.length - 1; qi >= 0; qi -= 1) {
+            if (pendingBuildQueue[qi].id === id) pendingBuildQueue.splice(qi, 1);
+          }
+          for (let qi = pendingMountQueue.length - 1; qi >= 0; qi -= 1) {
+            if (pendingMountQueue[qi].id === id) pendingMountQueue.splice(qi, 1);
+          }
           const stopAllAction = entry.animControl?.mixer?.stopAllAction;
           if (typeof stopAllAction === 'function') {
             stopAllAction.call(entry.animControl?.mixer);
+            entry.animControl?.mixer?.uncacheRoot?.(entry.group);
           }
           disposeRockCracks(entry.animVisual);
+          disposeMiniSubtree(entry.group, true);
           minisRoot.remove(entry.group);
           miniEntries.delete(id);
           markShadowsDirty();
@@ -6701,6 +7054,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
 
     const triggerAttackVisual = (effect: AttackEffectEvent) => {
+      if (effect.arrow) {
+        archery.fire(effect, performance.now());
+        audioSynth.playBowRelease({ x: effect.fromX, y: effect.arrow.fromY, z: effect.fromZ }, effect.arrow.charge);
+        return;
+      }
       audioSynth.playAttackExplosion(
         { x: effect.fromX, y: 1.2, z: effect.fromZ },
         { x: effect.toX, y: 0.9, z: effect.toZ }
@@ -7137,6 +7495,63 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       return !mini.sheet?.isMonster && (mini.name.toLowerCase() === u.toLowerCase() || mini.ownerName === '');
     };
 
+    let wasLT = false, wasRT = false;
+    let suppressBowClick = false;
+    const bowActor = () => {
+      const p = propsRef.current;
+      if (!gameCameraFollowId || p.toolMode !== 'game' || p.isLobby || p.playerPhotoMode ||
+          !p.onBowShot || hasBlockingGamepadUi(false)) return;
+      const actor = p.roomState?.miniatures?.[gameCameraFollowId];
+      const entry = miniEntries.get(gameCameraFollowId);
+      if (!canAim(actor) || !canUserControlMini(actor) || !entry?.animVisual || entry.bedMotion ||
+          entry.animControl?.isStandingUp?.() || entry.animControl?.isDancing?.()) return;
+      const combat = p.roomState?.combat;
+      if (combat?.active && (combat.turn?.miniId !== actor.id || combat.turn.attacks ||
+          (combat.action && combat.action.stage !== 'done'))) return;
+      if (bow.active && (bow.active.id !== actor.id || bow.active.scene !== (actor.sceneId || p.roomState?.activeSceneId || 'scene-default'))) return;
+      return actor;
+    };
+    const startAim = (pad: boolean) => {
+      const actor = bowActor();
+      if (!actor || bow.active) return;
+      propsRef.current.onGameManualMove?.();
+      gameCameraYaw += gameFreeLookYaw;
+      gameFreeLookYaw = 0;
+      gameQuickTurnLeft = 0;
+      bow.begin(actor.id, actor.sceneId || propsRef.current.roomState?.activeSceneId || 'scene-default', pad, performance.now());
+    };
+    const stopAim = () => {
+      if (bow.active && !bow.active.pad) {
+        isGameLooking = false;
+        renderer.domElement.style.cursor = '';
+      }
+      bow.cancel();
+      archery.restore(true);
+      if (aimHud.current) aimHud.current.hidden = true;
+    };
+    const releaseArrow = () => {
+      const actor = bowActor();
+      if (!actor || !bow.active) return stopAim();
+      const charge = bow.release(performance.now(), arrowCount(actor.inventory));
+      if (charge === null) return;
+      propsRef.current.onBowShot?.({
+        attackerId: actor.id, sceneId: bow.active.scene, charge,
+        camera: camera.position.toArray(), direction: camera.getWorldDirection(bowDirection).toArray(),
+      });
+    };
+    // Pointer Events só sinalizam o primeiro botão pressionado e o último solto.
+    const bowMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0 || !bow.active || bow.active.pad) return;
+      suppressBowClick = true;
+      bow.pull(performance.now(), arrowCount(bowActor()?.inventory));
+    };
+    const bowMouseUp = (e: MouseEvent) => {
+      if (bow.active && !bow.active.pad) {
+        if (e.button === 2 || !(e.buttons & 2)) stopAim();
+        else if (e.button === 0) releaseArrow();
+      }
+      if (e.button === 0) suppressBowClick = false;
+    };
     const handlePointerMove = (e: PointerEvent) => {
       if (propsRef.current.isLobby) return;
       // Modo Game: segurar botão direito permite olhar livremente ao redor do personagem;
@@ -7147,11 +7562,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const deltaY = e.clientY - (gameLookLastY ?? e.clientY);
           gameLookLastX = e.clientX;
           gameLookLastY = e.clientY;
-          gameFreeLookYaw -= deltaX * 0.0065;
+          if (bow.active) gameCameraYaw -= deltaX * 0.0034;
+          else gameFreeLookYaw -= deltaX * 0.0065;
           gameFreeLookPitch = THREE.MathUtils.clamp(
-            gameFreeLookPitch + deltaY * 0.004,
-            -0.42,
-            0.58
+            gameFreeLookPitch + deltaY * (bow.active ? 0.0024 : 0.004),
+            bow.active ? -0.82 : -0.42,
+            bow.active ? 0.74 : 0.58
           );
         }
         return;
@@ -7286,10 +7702,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (e.button === 2) {
         rightDownPos = { x: e.clientX, y: e.clientY };
         if (propsRef.current.toolMode === 'game') {
+          startAim(false);
           isGameLooking = true;
           gameLookLastX = e.clientX;
           gameLookLastY = e.clientY;
-          renderer.domElement.style.cursor = 'grabbing';
+          renderer.domElement.style.cursor = bow.active ? 'none' : 'grabbing';
           if (document.pointerLockElement === renderer.domElement) {
             document.exitPointerLock?.();
           }
@@ -7420,6 +7837,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
 
     const handlePointerUp = (e: PointerEvent) => {
+      if (suppressBowClick && e.button === 0) return;
       isFpLooking = false;
       if (isGameLooking) {
         isGameLooking = false;
@@ -7823,6 +8241,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       const gameKey = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+      if (bow.active && ['escape', 'i', 'f', 'enter'].includes(gameKey)) stopAim();
       const isGameMoveKey =
         gameKey === 'w' ||
         gameKey === 'a' ||
@@ -8354,6 +8773,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
 
     const handleWindowBlur = () => {
+      stopAim();
+      suppressBowClick = false;
       setSpacePanMode(false);
       cameraPanKeys.clear();
       gameMoveKeys.clear();
@@ -8365,6 +8786,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     renderer.domElement.addEventListener('pointermove', handlePointerMove);
     renderer.domElement.addEventListener('pointerdown', handlePointerDown);
+    renderer.domElement.addEventListener('mousedown', bowMouseDown);
+    window.addEventListener('mouseup', bowMouseUp);
     renderer.domElement.addEventListener('contextmenu', handleContextMenu);
     window.addEventListener('pointerup', handlePointerUp);
     window.addEventListener('keydown', handleKeyDown);
@@ -8737,6 +9160,31 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       lastTickAt = now;
       const dt = Math.min(rawDt, 0.05);
       const elapsed = clock.elapsedTime;
+
+      // Carregamento progressivo em fatias suaves por quadro para evitar engasgos no mapa
+      if (pendingBuildQueue.length > 0) {
+        pendingBuildQueue.sort((a, b) => a.priority - b.priority || a.distSq - b.distSq);
+        const dispatchLimit = 3;
+        for (let di = 0; di < dispatchLimit && pendingBuildQueue.length > 0; di += 1) {
+          const item = pendingBuildQueue.shift()!;
+          if (miniEntries.get(item.id)?.group === item.group) {
+            void buildMiniGroup(item.mini, item.group, item.priority, item.distSq);
+          }
+        }
+      }
+      if (pendingMountQueue.length > 0) {
+        pendingMountQueue.sort((a, b) => a.priority - b.priority || a.distSq - b.distSq);
+        const mountStart = performance.now();
+        let mountedNow = 0;
+        while (pendingMountQueue.length > 0 && mountedNow < 2 && (mountedNow === 0 || performance.now() - mountStart < 4.5)) {
+          const job = pendingMountQueue.shift()!;
+          const entry = miniEntries.get(job.id);
+          if (entry && Number(entry.group.userData.buildToken) === job.buildToken) {
+            job.run();
+            mountedNow += 1;
+          }
+        }
+      }
       grassUniforms.uTime.value = elapsed;
       // Retira a camada de pose anterior antes do mixer, mesmo nos modelos com trilhas incompletas.
       for (const tool of activityToolEntries.values()) tool.restorePose();
@@ -8891,6 +9339,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const gpStickMag = gp.connected ? Math.hypot(gp.lx, gp.ly) : 0;
       const gpHasLook = gp.connected && (Math.abs(gp.rx) > 0 || Math.abs(gp.ry) > 0);
       const isFpCameraNow = propsRef.current.followCameraMode === 'first-person';
+      const lt = gp.connected && (gp.lt > 0.45 || !!gp.buttons[6]);
+      const rt = gp.connected && (gp.rt > 0.45 || !!gp.buttons[7]);
+      if (lt && !wasLT) startAim(true);
+      if (bow.active && (!bowActor() || (bow.active.pad && !lt))) stopAim();
+      if (bow.active?.pad) {
+        if (rt && !wasRT) bow.pull(performance.now(), arrowCount(bowActor()?.inventory));
+        if (!rt && wasRT) releaseArrow();
+      }
+      wasLT = lt;
+      wasRT = rt;
 
       // Correr estilo Fortnite no controle: clicar L3 (analógico esquerdo) ativa/desativa corrida
       // e mantém correndo enquanto continuar andando; ao parar de andar, volta a andar normal.
@@ -8918,7 +9376,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       // Analógico direito do controle gira câmera (360° no ombro ou olhar em 1ª pessoa)
       if (isGameMode && gpHasLook) {
-        if (isFpCameraNow) {
+        if (bow.active) {
+          gameCameraYaw -= gp.rx * 1.65 * dt;
+          gameFreeLookPitch = THREE.MathUtils.clamp(gameFreeLookPitch + gp.ry * 1.05 * dt, -0.82, 0.74);
+        } else if (isFpCameraNow) {
           gameCameraYaw -= gp.rx * 2.75 * dt;
           gameFreeLookPitch = THREE.MathUtils.clamp(
             gameFreeLookPitch + gp.ry * 1.75 * dt,
@@ -9035,7 +9496,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         gpBoardStepCooldown = 0;
       }
 
-      if (isGameMode && (hasKeyboardGameMove || hasGamepadGameMove)) {
+      if (isGameMode && !bow.active && (hasKeyboardGameMove || hasGamepadGameMove)) {
         const state = propsRef.current.roomState;
         const selectedId = propsRef.current.selectedMiniId;
         const selected = selectedId ? state?.miniatures?.[selectedId] : undefined;
@@ -9338,7 +9799,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               gameMoveDirtyId,
               Number(stoppedEntry.group.position.x.toFixed(3)),
               Number(stoppedEntry.group.position.z.toFixed(3)),
-              gameCameraYaw
+              gameCameraYaw,
+              true
             );
           }
           gameMoveDirtyId = null;
@@ -9383,7 +9845,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             if (!walkingByOrder && Math.abs(rotDiff) > 0.03) {
               gameRotSendAccum = 0;
               applyImperativeMiniMove(actor.id, curX, curZ, gameCameraYaw);
-              propsRef.current.onMoveMini(actor.id, curX, curZ, gameCameraYaw);
+              propsRef.current.onMoveMini(actor.id, curX, curZ, gameCameraYaw, true);
             }
           }
         }
@@ -9417,6 +9879,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const rsNow = propsRef.current.roomState;
       const combatNow = rsNow?.combat;
       const canUseCombatCam = Boolean(
+        !bow.active &&
         !propsRef.current.isLobby &&
           !propsRef.current.playerPhotoMode &&
           propsRef.current.cinematicCombatCamera !== false &&
@@ -9637,8 +10100,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const dirZ = Math.cos(yaw) * cosPitch;
 
           const pivot = updateFollowPivot(`fp:${followId}`, pos, dt, fpLookTarget);
-          _fpDesiredPos.set(0, pos.y - pivot.y + eyeHeight, 0);
-          _fpDesiredLook.set(dirX * 6, pos.y - pivot.y + eyeHeight + dirY * 6, dirZ * 6);
+          const aimHeight = eyeHeight - (bow.active && followMini?.pose === 'crouching' ? 0.35 : 0);
+          _fpDesiredPos.set(0, pos.y - pivot.y + aimHeight, 0);
+          _fpDesiredLook.set(dirX * 6, pos.y - pivot.y + aimHeight + dirY * 6, dirZ * 6);
           const posK = 1 - Math.exp(-12 * dt);
           const lookK = 1 - Math.exp(-18 * dt);
           _followRelPos.lerp(_fpDesiredPos, posK);
@@ -9673,12 +10137,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           _shoulderPivot.set(pos.x, pos.y + 1.35 + eyeOffset - 0.38 * bedBlend, pos.z);
           // Modo Game: câmera colada sobre o ombro direito (RE5), orbitando suavemente no botão direito.
           const pitchRad = isGameCamera ? gameFreeLookPitch : 0;
-          const armBack = (isGameCamera ? 2.6 : 3.1) * Math.cos(pitchRad * 0.65);
+          const armBack = (bow.active ? 1.52 : isGameCamera ? 2.6 : 3.1) * Math.cos(pitchRad * 0.65);
           const followMini = followId ? rs?.miniatures?.[followId] : undefined;
           const working = followMini?.activityTarget;
           // Abre o ângulo do ombro direito para o corpo não cobrir a ferramenta.
-          const armSide = working ? (followMini.activityPose === 'mining' ? 1.42 : 1.16) : isGameCamera ? 0.8 : 0.65;
-          const armUp = (working ? 2.4 : isGameCamera ? 2.0 : 2.35) + eyeOffset + pitchRad * 2.1 + 0.48 * bedBlend;
+          const armSide = bow.active ? 0.55 : working ? (followMini.activityPose === 'mining' ? 1.42 : 1.16) : isGameCamera ? 0.8 : 0.65;
+          const aimHeight = (followMini?.pose === 'crouching' ? 1.1 : 1.45) + eyeOffset;
+          const armUp = bow.active ? aimHeight + pitchRad * 1.4 :
+            (working ? 2.4 : isGameCamera ? 2.0 : 2.35) + eyeOffset + pitchRad * 2.1 + 0.48 * bedBlend;
           const desiredCamY = isInteriorEnvironment(activeEnvironment)
             ? Math.min(pos.y + armUp, BASE_THICKNESS + 2.92)
             : pos.y + armUp;
@@ -9760,7 +10226,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             pos.y + (working ? 0.67 : 1.15 + eyeOffset - 0.37 * bedBlend) + (isGameCamera ? Math.tan(gameCameraPitch) * advance - gameFreeLookPitch * 1.45 : 0),
             pos.z + cosY * advance + sinY * 0.2
           );
-          const turningCam = isGameLooking || gpHasLook;
+          if (bow.active) {
+            _shoulderLook.set(pos.x + sinY * 7, pos.y + aimHeight - 0.68 - 7 * Math.tan(pitchRad), pos.z + cosY * 7);
+          }
+          const turningCam = isGameLooking || gpHasLook || !!bow.active;
           const posK = 1 - Math.exp(-(blockedByWall ? 18 : turningCam ? 15 : 9) * dt);
           const lookK = 1 - Math.exp(-(turningCam ? 17 : 10) * dt);
           const pivot = updateFollowPivot(`sh:${followId}`, pos, dt, controls.target);
@@ -9806,7 +10275,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
       }
 
-      const targetFov = isFirstPersonActive
+      const targetFov = bow.active ? (isFirstPersonActive ? 49 : 40) : isFirstPersonActive
         ? 62
         : isCinematicCombatActive
           ? 46
@@ -10093,7 +10562,133 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       // Smooth damped miniature movement + skeletal/procedural walking animation
+      // Descarrega da memória objetos distantes atrás das costas do jogador (fora do frustum)
+      // e recarrega do cache rápido quando ele se vira para eles.
+      streamSweepAccum += dt;
+      if (streamSweepAccum >= 0.35 && roomMinisMap && !propsRef.current.isLobby) {
+        streamSweepAccum = 0;
+        const canCullBehind = isGameMode && (isThirdPersonActive || isFirstPersonActive);
+        const followIdNow = gameCameraFollowId || propsRef.current.selectedMiniId;
+        const followEntryNow = followIdNow ? miniEntries.get(followIdNow) : undefined;
+        const px = followEntryNow ? followEntryNow.group.position.x : controls.target.x;
+        const pz = followEntryNow ? followEntryNow.group.position.z : controls.target.z;
+        camera.getWorldDirection(_camPanForward);
+        const camFlatLen = Math.hypot(_camPanForward.x, _camPanForward.z) || 1;
+        const lookX = _camPanForward.x / camFlatLen;
+        const lookZ = _camPanForward.z / camFlatLen;
+        const nowMs = performance.now();
+        let unloadedCount = 0;
+        const busySupports = new Set<string>();
+        miniEntries.forEach((e) => {
+          if (e.restingOnId) busySupports.add(e.restingOnId);
+          if (e.bedMotion?.id) busySupports.add(e.bedMotion.id);
+          if (e.seat) busySupports.add(e.seat.id);
+        });
+
+        miniEntries.forEach((entry, id) => {
+          const miniData = roomMinisMap[id];
+          if (!miniData) return;
+          const isProtectedHero =
+            id === followIdNow ||
+            id === propsRef.current.selectedMiniId ||
+            (!miniData.isPropOnly &&
+              !miniData.sheet?.isMonster &&
+              miniData.ownerName !== '__GM__' &&
+              (!miniData.ownerName ||
+                miniData.ownerName.toLowerCase() === propsRef.current.userName.toLowerCase()));
+          const occupied = busySupports.has(id);
+          if (isProtectedHero || (occupied && !entry.unloadedOutOfView) || miniData.activityTarget) return;
+
+          const dx = entry.group.position.x - px;
+          const dz = entry.group.position.z - pz;
+          const dist = Math.hypot(dx, dz);
+          const halfExtent = (miniData.footprint || 1) * (miniData.scaleMultiplier || 1) * 0.55;
+          const forwardDot = dist > 0.05 ? (dx * lookX + dz * lookZ) / dist : 1;
+
+          const cullRadius = Math.max(
+            1.8,
+            (miniData.footprint || 1) * (miniData.scaleMultiplier || 1) * 1.15
+          );
+          _cullSphere.center.set(
+            entry.group.position.x,
+            entry.group.position.y + cullRadius * 0.5,
+            entry.group.position.z
+          );
+          _cullSphere.radius = cullRadius;
+          const inFrustum = _cullFrustum.intersectsSphere(_cullSphere);
+
+          if (entry.unloadedOutOfView) {
+            const shouldMountNow =
+              occupied ||
+              !canCullBehind ||
+              inFrustum ||
+              dist <= 10.5 + halfExtent ||
+              forwardDot >= 0.05;
+            if (shouldMountNow && !entry.loadingQueued) {
+              entry.unloadedOutOfView = false;
+              entry.loadingQueued = true;
+              entry.behindSince = undefined;
+              entry.group.visible = true;
+              const prio = dist <= 10 ? 0 : dist <= 18 ? 1 : 2;
+              if (prio === 0 || miniData.format === 'builtin') {
+                void buildMiniGroup(miniData, entry.group, prio, dx * dx + dz * dz);
+              } else {
+                pendingBuildQueue.push({
+                  id,
+                  mini: miniData,
+                  group: entry.group,
+                  priority: prio,
+                  distSq: dx * dx + dz * dz,
+                });
+              }
+            }
+            return;
+          }
+
+          const isBehindFar =
+            canCullBehind &&
+            !inFrustum &&
+            dist > 13.5 + halfExtent &&
+            forwardDot < -0.1;
+
+          if (isBehindFar) {
+            if (!entry.behindSince) {
+              entry.behindSince = nowMs;
+            } else if (nowMs - entry.behindSince >= 2800) {
+              unloadMiniVisual(id, entry);
+              unloadedCount += 1;
+            }
+          } else {
+            entry.behindSince = undefined;
+          }
+        });
+
+        if (unloadedCount > 0) {
+          behindCacheDirty = true;
+        }
+        if (behindCacheDirty && nowMs - lastBehindCacheEvictAt >= 2500) {
+          behindCacheDirty = false;
+          lastBehindCacheEvictAt = nowMs;
+          const mountedMinis: Record<string, MiniatureData> = {};
+          miniEntries.forEach((entry, id) => {
+            if (!entry.unloadedOutOfView && roomMinisMap[id]) {
+              mountedMinis[id] = roomMinisMap[id];
+            }
+          });
+          clearUnusedModelCache(mountedMinis);
+        }
+      }
+
       const animLoopStart = performance.now();
+      archery.restore();
+      archery.step(animLoopStart, effect => {
+        audioSynth.playMiniDrop({ x: effect.toX, y: effect.arrow!.toY, z: effect.toZ });
+        const victim = effect.targetId && roomMinisMap?.[effect.targetId];
+        if (victim && Math.hypot(victim.x - effect.toX, victim.z - effect.toZ) <=
+            0.4 * (victim.footprint || 1) * (victim.scaleMultiplier || 1)) {
+          miniEntries.get(victim.id)?.animControl?.playHit();
+        }
+      });
       const propMoveFactor = 1 - Math.exp(-12 * dt);
       const charMoveFactor = 1 - Math.exp(-9.5 * dt);
       let anyMiniMoved = false;
@@ -10113,7 +10708,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const dyingNow = Boolean(
             md && typeof md.hp === 'number' && md.hp <= 0 && md.deathSaves && !md.deathSaves.stable
           );
-          const goal = md?.dead ? 0 : dyingNow ? 0.55 : 1;
+          const canHarvest = md?.sheet?.isMonster && !md.carcassHarvested;
+          const goal = md?.dead ? (canHarvest ? 1 : 0) : dyingNow ? 0.55 : 1;
           const cur = entry.fadeOpacity ?? 1;
           if (cur !== goal) {
             const step = dt * (md?.dead ? 0.42 : 1.5);
@@ -10238,7 +10834,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
 
         let isVisible = true;
-        if (miniId === hiddenFirstPersonMiniId) {
+        if (entry.unloadedOutOfView) {
+          isVisible = false;
+        } else if (miniId === hiddenFirstPersonMiniId) {
           isVisible = false;
         } else if (miniId === gameCameraFollowId || miniId === directMovedId) {
           // Nunca oculta por frustum o personagem controlado/seguido pela câmera no ombro
@@ -10261,7 +10859,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
         entry.group.visible = isVisible;
 
-        if (shouldCheckLod) {
+        if (shouldCheckLod && !entry.unloadedOutOfView) {
           const miniData = roomMinisMap?.[miniId];
           if (miniData?.isPropOnly && miniData.format === 'glb' && !entry.lodSwapPending) {
             const desiredLod = getDesiredModelLod(miniData, entry.group, entry.lodLevel);
@@ -10338,13 +10936,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           }
 
           if (isVisible || miniId === hiddenFirstPersonMiniId || entry.bedMotion) {
-            const supportId = miniModeData?.restingOnId;
+            const supportId = miniModeData?.restingOnId ?? entry.seat?.id;
             const supportData = supportId ? roomMinisMap?.[supportId] : undefined;
             const supportEntry = supportId ? miniEntries.get(supportId) : undefined;
             const hasValidSupport = Boolean(supportData && supportEntry);
             // Sentar e deitar exigem um móvel válido (cadeira/banco/cama); nunca no vazio!
             const isLying = Boolean(entry.bedMotion);
-            const isSitting = entry.pose === 'sitting' && hasValidSupport;
+            const isSitting = entry.pose === 'sitting' && !!miniModeData?.restingOnId && hasValidSupport;
+            if (isSitting && (entry.seat?.id !== supportId || entry.seat?.slot !== (miniModeData.restingSlot ?? 0))) {
+              entry.seat = { id: supportId, slot: miniModeData.restingSlot ?? 0 };
+            }
             const isCrouching = entry.pose === 'crouching';
             const isWalking =
               !isLying &&
@@ -10427,9 +11028,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 !activeDrinkUrl &&
                 !miniNow?.activityTarget &&
                 (inCombat || nowMs < (entry.alertUntil ?? 0) || Boolean(miniNow?.weaponsDrawn));
-              const shouldStowWeapons = Boolean(!dead && (isSitting || isLying || miniNow?.activityTarget));
+              const aiming = bow.active?.id === miniId;
+              const shouldStowWeapons = Boolean(aiming || (!dead && (isSitting || isLying || miniNow?.activityTarget)));
+              if (entry.animVisual) restoreRestPose(entry.animVisual);
               entry.weaponHolster?.restorePose();
-              const alert = !dead && weaponsDrawn;
+              const alert = !aiming && !dead && weaponsDrawn;
 
               ctl.setDead(dead);
               ctl.setLying?.((ctl.setBedProgress ? isLying : wantsBed && hasValidSupport) && !dead);
@@ -10456,11 +11059,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               ctl.applyProceduralLayer?.(dt);
               entry.weaponHolster?.step(
                 dt, entry.group.rotation.y, weaponsDrawn, shouldStowWeapons,
-                !dead && !isLying && !isDancingNow && !isStandingUpNow && !inCombat && !miniNow?.activityTarget,
-                activeDrinkUrl
+                !aiming && !dead && !isLying && !isDancingNow && !isStandingUpNow && !inCombat && !miniNow?.activityTarget,
+                aiming ? null : activeDrinkUrl
               );
             }
 
+            if (!isSitting && !entry.animControl?.isStandingUp?.()) entry.seat = undefined;
             if (entry.animVisual) {
               const visual = entry.animVisual;
               const b = entry.walkBlend;
@@ -10496,58 +11100,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 entry.idleElapsed = 0;
                 entry.idleGestureElapsed = 0;
                 entry.bedMotion.align(visual, bed, baseGroundY, !!entry.animControl?.setBedProgress, !!entry.animControl?.hasLyingClip);
-              } else if (isSitting && supportEntry && supportData) {
+              } else if (entry.seat && supportEntry && supportData) {
                 entry.idleElapsed = 0;
                 entry.idleGestureElapsed = 0;
-                visual.rotation.x = THREE.MathUtils.damp(visual.rotation.x, 0, 12, dt);
-                visual.rotation.y = THREE.MathUtils.damp(visual.rotation.y, 0, 12, dt);
-                visual.rotation.z = THREE.MathUtils.damp(visual.rotation.z, 0, 12, dt);
-
-                // A posição XZ já foi alinhada ANTES de sentar (via computeSeatApproachPlan +
-                // computeSeatPlacement); aqui ajustamos apenas a altura Y de forma contínua
-                // DURANTE Sitting_Enter (sem nenhum salto ou reposicionamento depois de sentar!).
-                const supportVisual = supportEntry.animVisual || supportEntry.group;
-                const seatKey = `${supportEntry.group.position.x.toFixed(2)},${supportEntry.group.position.y.toFixed(2)},${supportEntry.group.position.z.toFixed(2)},${supportEntry.signature}`;
-                if (supportEntry.restBoundsKey !== seatKey) {
-                  const bounds = new THREE.Box3().setFromObject(supportVisual);
-                  const h = Math.max(0, bounds.max.y - bounds.min.y);
-                  if (h > 0.12) {
-                    supportEntry.restBoundsKey = seatKey;
-                    supportEntry.restBoundsMinY = bounds.min.y;
-                    supportEntry.restBoundsHeight = h;
-                  }
-                  const supportName = `${supportData.name || ''} ${supportData.assetName || ''} ${supportData.assetId || ''}`
-                    .normalize('NFD')
-                    .replace(/[\u0300-\u036f]/g, '')
-                    .toLowerCase();
-                  supportEntry.restSupportIsStool = /(^|[^a-z])(stool|banqueta)([^a-z]|$)/.test(supportName);
-                  supportEntry.restSupportIsBench =
-                    /(^|[^a-z])(bench|banco)([^a-z]|$)/.test(supportName) && !supportEntry.restSupportIsStool;
-                }
-                const supportHeight = supportEntry.restBoundsHeight ?? 0;
-                const supportMinY = supportEntry.restBoundsMinY ?? entry.group.position.y;
-                const hasBackrest = !supportEntry.restSupportIsBench && !supportEntry.restSupportIsStool;
-                const seatRatio = hasBackrest ? 0.45 : 0.95;
-                const seatSurfaceWorldY =
-                  supportHeight > 0.12
-                    ? supportMinY + supportHeight * seatRatio
-                    : entry.group.position.y + 0.42;
-                const targetPelvisWorldY = seatSurfaceWorldY + 0.085;
-                const charHeight = Number(visual.userData.normalizedHeight) || 1.38;
-                // Em Sitting_Idle_Loop a pelve fica em ~30,45% da altura normalizada acima dos pés
-                const seatedPelvisAboveFeet = charHeight * 0.3045;
-                const targetSeatedVisualY = THREE.MathUtils.clamp(
-                  baseGroundY + (targetPelvisWorldY - (entry.group.position.y + seatedPelvisAboveFeet)),
-                  -0.4,
-                  0.65
-                );
-                const sitP = entry.animControl?.getSitEnterProgress?.() ?? 1;
-                const u = THREE.MathUtils.clamp((sitP - 0.12) / 0.82, 0, 1);
-                const smoothU = u * u * (3 - 2 * u);
-                const desiredY = THREE.MathUtils.lerp(baseGroundY, targetSeatedVisualY, smoothU);
-                visual.position.x = THREE.MathUtils.damp(visual.position.x, 0, 14, dt);
-                visual.position.y = THREE.MathUtils.damp(visual.position.y, desiredY, 16, dt);
-                visual.position.z = THREE.MathUtils.damp(visual.position.z, 0, 14, dt);
+                // Mantém o mesmo apoio durante a saída, mesmo após a sala limpar restingOnId.
+                const progress = isSitting
+                  ? entry.animControl?.getSitEnterProgress?.() ?? 1
+                  : 1 - (entry.animControl?.getSitExitProgress?.() ?? 1);
+                alignSeat(entry.group, visual, supportEntry, supportData, entry.seat.slot, baseGroundY, progress);
               // Movimento sempre cancela o gesto ambiente imediatamente.
               } else if (isWalking || b > 0.08) {
                 entry.idleElapsed = 0;
@@ -10636,6 +11196,35 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           );
         }
       });
+      if (bow.active) {
+        const actor = roomMinisMap?.[bow.active.id];
+        const entry = miniEntries.get(bow.active.id);
+        const weapon = equippedBow(actor);
+        if (!entry || !actor || !weapon || gameCameraFollowId !== actor.id) {
+          stopAim();
+        } else {
+          const count = arrowCount(actor.inventory);
+          const charge = bow.charge(animLoopStart);
+          const lift = THREE.MathUtils.smoothstep(animLoopStart - bow.active.started, 0, 240);
+          const releaseAge = (animLoopStart - bow.lastShot) / 1000;
+          camera.getWorldDirection(bowDirection);
+          archery.pose(entry.animVisual, entry.group.position, bowDirection, weapon,
+            actor.pose === 'crouching', (actor.footprint || 1) * (actor.scaleMultiplier || 1),
+            lift, charge, releaseAge, count > 0);
+          anyMiniMoved = true;
+          if (aimHud.current && aimReadout.current) {
+            const hud = aimHud.current;
+            hud.hidden = false;
+            hud.style.color = !count ? '#ff947b' : charge === 1 ? '#ffd16a' : 'white';
+            hud.style.setProperty('--draw', String(charge));
+            const hint = bow.active.pad ? 'RT / R2' : 'Botão esquerdo';
+            const label = !count ? 'Sem flechas · Abra a mochila para fabricar' :
+              releaseAge < 0.7 ? 'Recarregando…' :
+              `${count} ${count === 1 ? 'flecha' : 'flechas'}  ·  ${bow.drawStart === null ? hint + ' para puxar' : 'Solte para atirar · ' + Math.round(charge * 100) + '%'}`;
+            if (aimReadout.current.textContent !== label) aimReadout.current.textContent = label;
+          }
+        }
+      }
       if (pendingLodSwap) {
         const chosenLod = pendingLodSwap as {
           miniData: MiniatureData;
@@ -10670,9 +11259,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
         wasAnyMiniMoved = anyMiniMoved;
         if (shadowsDirty) {
-          renderer.shadowMap.needsUpdate = true;
-          shadowsDirty = false;
-          perfShadowUpdated = true;
+          const streaming = isStreamingModels();
+          if (!streaming || now >= shadowStreamThrottleUntil) {
+            renderer.shadowMap.needsUpdate = true;
+            shadowsDirty = false;
+            perfShadowUpdated = true;
+            if (streaming) {
+              shadowStreamThrottleUntil = now + 280;
+            }
+          }
         }
       }
 
@@ -11650,6 +12245,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       window.removeEventListener('blur', handleWindowBlur);
       renderer.domElement.removeEventListener('pointermove', handlePointerMove);
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
+      renderer.domElement.removeEventListener('mousedown', bowMouseDown);
+      window.removeEventListener('mouseup', bowMouseUp);
+      stopAim();
+      archery.dispose();
       renderer.domElement.removeEventListener('contextmenu', handleContextMenu);
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
@@ -11680,7 +12279,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       Object.values(gameTerrainMaterials).forEach((m) => m.dispose());
       activityToolEntries.forEach(tool => tool.dispose());
       activityToolEntries.clear();
-      miniEntries.forEach(entry => disposeRockCracks(entry.animVisual));
+      pendingBuildQueue.length = 0;
+      pendingMountQueue.length = 0;
+      miniEntries.forEach((entry) => {
+        entry.animControl?.mixer?.stopAllAction?.();
+        entry.animControl?.mixer?.uncacheRoot?.(entry.group);
+        disposeRockCracks(entry.animVisual);
+        disposeMiniSubtree(entry.group, true);
+      });
+      miniEntries.clear();
       activityToolsRoot.clear();
       activityCrackMat.dispose();
       cliffSideMat.dispose();
@@ -11783,6 +12390,21 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       innerBedMat.dispose();
       boundaryWallGeo.dispose();
       boundaryWallMat.dispose();
+      sharedMiniMaterialCache.forEach((mat) => mat.dispose());
+      sharedMiniMaterialCache.clear();
+      if (sharedWindowAssets) {
+        sharedWindowAssets.woodFrameMat.dispose();
+        sharedWindowAssets.glassMat.dispose();
+        sharedWindowAssets.glassGeo.dispose();
+        sharedWindowAssets.archTrimGeo.dispose();
+        Object.values(sharedWindowAssets.partGeos).forEach((g) => g.dispose());
+        sharedWindowAssets = null;
+      }
+      if (sharedDoorGlassAssets) {
+        sharedDoorGlassAssets.geo.dispose();
+        sharedDoorGlassAssets.mat.dispose();
+        sharedDoorGlassAssets = null;
+      }
       renderer.dispose();
       gridHelper.geometry.dispose();
       (gridHelper.material as THREE.Material).dispose();
@@ -11934,6 +12556,19 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }`}
       />
 
+      <div ref={aimHud} hidden className="absolute inset-0 pointer-events-none z-10">
+        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 drop-shadow-[0_1px_2px_black]">
+          <svg width="64" height="64" viewBox="-32 -32 64 64" fill="none" stroke="currentColor" strokeWidth="1.7">
+            <circle r="2" fill="currentColor" stroke="none" />
+            <path d="M-16 -6 L-10 0 L-16 6 M16 -6 L10 0 L16 6 M0 -10 V-16"
+              style={{ transform: 'scale(calc(1.45 - var(--draw) * 0.7))' }} />
+            <circle r="26" opacity="0.25" />
+            <circle r="26" pathLength="1" strokeDasharray="1" strokeLinecap="round"
+              transform="rotate(-90)" style={{ strokeDashoffset: 'calc(1 - var(--draw))' }} />
+          </svg>
+          <span ref={aimReadout} className="absolute left-1/2 -translate-x-1/2 bottom-full mb-4 whitespace-nowrap rounded-full bg-black/65 px-3 py-1 text-xs font-semibold tabular-nums" />
+        </div>
+      </div>
       {contextLost && (
         <div className="absolute inset-0 flex items-center justify-center bg-[#0d1015]/95 z-50">
           <div className="max-w-md p-6 border border-stone-700/60 bg-[#141820] rounded-xl text-center shadow-2xl">

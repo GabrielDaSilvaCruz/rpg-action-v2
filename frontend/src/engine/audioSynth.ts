@@ -664,6 +664,24 @@ class AudioSynth {
   }
 
   /** Peça pousando na mesa: "toc" de madeira/resina, posicional se der a posição. */
+  public playBowRelease(position: SoundPosition, charge: number) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const chain = this.createVoiceChain(ctx, position, { reverb: 0.12 });
+    if (!chain) return;
+    const now = ctx.currentTime;
+    const string = ctx.createOscillator(), volume = ctx.createGain();
+    string.type = 'triangle';
+    string.frequency.setValueAtTime(210 + charge * 140, now);
+    string.frequency.exponentialRampToValueAtTime(84, now + 0.14);
+    volume.gain.setValueAtTime(0.13, now);
+    volume.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    string.connect(volume).connect(chain);
+    string.start(now);
+    string.stop(now + 0.18);
+    this.noiseBurst(ctx, chain, now, { type: 'bandpass', freq: 3400, q: 1.3, gain: 0.1, attack: 0.003, duration: 0.12 });
+  }
+
   public playMiniDrop(position?: SoundPosition) {
     const ctx = this.ensureContext();
     if (!ctx) return;

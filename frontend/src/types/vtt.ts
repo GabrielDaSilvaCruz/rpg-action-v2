@@ -448,7 +448,16 @@ export interface BlockedMovementLogEntry {
   targetZ: number;
 }
 
+export interface BowShot {
+  attackerId: string;
+  sceneId: string;
+  camera: number[];
+  direction: number[];
+  charge: number;
+}
+
 export interface AttackEffectEvent {
+  arrow?: { fromY: number; toY: number; arc: number; flightMs: number; charge: number; contact: boolean };
   id: string;
   fromX: number;
   fromZ: number;
@@ -775,6 +784,7 @@ export type ClientMessage =
   | { type: 'annotation:create'; payload: { annotation: MapAnnotation; sceneId?: string } }
   | { type: 'annotation:update'; payload: { id: string; patch: Partial<MapAnnotation>; sceneId?: string } }
   | { type: 'annotation:delete'; payload: { id: string; sceneId?: string } }
+  | { type: 'bow:shoot'; payload: BowShot }
   | { type: 'attack:trigger'; payload: { effect: AttackEffectEvent; sceneId?: string } }
   /** Conta logada (token do assistente de IA): o servidor usa o provedor de IA dela nas falas dos NPCs. */
   | { type: 'ai:auth'; payload: { token: string | null } }
@@ -859,6 +869,7 @@ export type ServerMessage =
   | { type: 'annotation:created'; payload: { annotation: MapAnnotation; sceneId?: string } }
   | { type: 'annotation:updated'; payload: { annotation: MapAnnotation; sceneId?: string } }
   | { type: 'annotation:deleted'; payload: { id: string; sceneId?: string } }
+  | { type: 'bow:impact'; payload: { sceneId: string; targetName: string; damage: number; surprise: boolean } }
   | { type: 'attack:triggered'; payload: { effect: AttackEffectEvent; sceneId?: string } }
   | { type: 'npc:say'; payload: NpcSpeechEvent }
   | { type: 'ruler:updated'; payload: { ruler: RulerMeasurement } }

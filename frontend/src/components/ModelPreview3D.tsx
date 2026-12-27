@@ -180,7 +180,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
 
     const camera = new THREE.PerspectiveCamera(36, 1, 0.05, 60);
     const renderer = getSharedPreviewRenderer();
-    renderer.setPixelRatio(Math.min(Math.max(hero ? 1.5 : 1, window.devicePixelRatio || 1), 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     renderer.setSize(sizePx, sizePx, false);
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
@@ -239,6 +239,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     // Optional front-direction arrow (+Z) so the user can align the character/object's real front
     if (showFrontIndicator) {
       const frontGroup = new THREE.Group();
+      frontGroup.userData.isPreviewOwned = true;
       const arrowStart = fpUnits * 0.42;
       const shaftLen = Math.max(0.35, fpUnits * 0.32);
       const arrowMat = new THREE.MeshStandardMaterial({
@@ -277,6 +278,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
           depthWrite: false,
         })
       );
+      colFill.userData.isPreviewOwned = true;
       colFill.position.y = colH / 2;
       turret.add(colFill);
 
@@ -284,6 +286,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
         new THREE.EdgesGeometry(colGeo),
         new THREE.LineBasicMaterial({ color: '#fb7185', transparent: true, opacity: 0.85 })
       );
+      colWire.userData.isPreviewOwned = true;
       colWire.position.y = colH / 2;
       turret.add(colWire);
     }
@@ -375,6 +378,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
             color,
             baseStyle || 'rune'
           );
+          base.userData.isPreviewOwned = true;
           turret.add(base);
         }
 
@@ -466,19 +470,35 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
       canvasEl.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
-      if (!isModularModel) {
-        turret.traverse((child) => {
-          if ((child as THREE.Mesh).isMesh) {
-            const mesh = child as THREE.Mesh;
-            mesh.geometry?.dispose();
-            if (Array.isArray(mesh.material)) {
-              mesh.material.forEach((m) => m.dispose());
-            } else if (mesh.material) {
-              mesh.material.dispose();
-            }
-          }
-        });
+      if (activeAnimControl) {
+        activeAnimControl.mixer.stopAllAction();
+        activeAnimControl.mixer.uncacheRoot(turret);
       }
+      const disposePreviewOwned = (obj: THREE.Object3D, inheritedOwned = false) => {
+        const ownedHere = inheritedOwned || Boolean(obj.userData.isPreviewOwned);
+        if (obj instanceof THREE.Sprite) {
+          const mat = obj.material as THREE.SpriteMaterial;
+          mat.map?.dispose();
+          mat.dispose();
+          return;
+        }
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
+          // Nunca descarta geometria/material compartilhado de parsedModelCache
+          if (ownedHere) {
+            obj.geometry?.dispose();
+          }
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          mats.forEach((m) => {
+            if (m && (ownedHere || m.userData?.__clonedMaterial)) {
+              m.dispose();
+            }
+          });
+        }
+        for (const ch of obj.children) {
+          disposePreviewOwned(ch, ownedHere);
+        }
+      };
+      disposePreviewOwned(turret);
       tilePad.geometry.dispose();
       (tilePad.material as THREE.Material).dispose();
       gridEdges.geometry.dispose();

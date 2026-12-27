@@ -7,6 +7,8 @@ export function cloneWithShaders(material: THREE.Material | THREE.Material[]) {
     const mat = source.clone();
     mat.onBeforeCompile = source.onBeforeCompile;
     mat.customProgramCacheKey = source.customProgramCacheKey;
+    mat.userData = { ...source.userData, __clonedMaterial: true };
+    delete mat.userData.__sharedMaterial;
     return mat;
   };
   return Array.isArray(material) ? material.map(copy) : copy(material);

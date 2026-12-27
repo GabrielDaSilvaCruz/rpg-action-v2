@@ -177,8 +177,9 @@ export function attachOrnaments(root: THREE.Object3D, bones: Map<string, THREE.B
     if (!piece) return;
     reference.getWorldPosition(piece.position);
     if (anchor === 'neck_01') {
-      const strength = physiqueStrength(config.physique);
-      if (config.race?.endsWith('_female')) {
+      const isFemale = Boolean(config.race?.endsWith('_female'));
+      const strength = physiqueStrength(config.physique, isFemale ? 'female' : 'male');
+      if (isFemale) {
         piece.scale.z += 0.08 * strength;
       } else {
         piece.scale.x += 0.155 * strength;

@@ -5,48 +5,67 @@ import { IRoomRepository, RoomEntity } from '../../core/contracts/room.repositor
 @Injectable()
 export class PrismaRoomRepository implements IRoomRepository {
   private inMemoryRooms = new Map<string, RoomEntity>();
+  private knownPersistedRooms = new Set<string>();
 
   constructor(private readonly prisma: PrismaService) {}
 
   async createOrUpdate(data: Partial<RoomEntity> & { roomId: string }): Promise<RoomEntity> {
     const id = (data.roomId || 'MESA-01').trim().toUpperCase();
 
+    const updateData = {
+      title: data.title,
+      presetName: data.presetName,
+      cols: data.cols,
+      rows: data.rows,
+      tiles: data.tiles,
+      miniatures: data.miniatures,
+      annotations: data.annotations,
+      scenes: data.scenes,
+      activeSceneId: data.activeSceneId,
+      rulers: data.rulers,
+      music: data.music,
+      recentRolls: data.recentRolls,
+      combat: data.combat,
+    };
+
     try {
-      const room = await this.prisma.room.upsert({
-        where: { roomId: id },
-        create: {
-          roomId: id,
-          title: data.title || `Mesa ${id}`,
-          presetName: data.presetName || 'blank',
-          cols: data.cols || 16,
-          rows: data.rows || 16,
-          tiles: data.tiles || {},
-          miniatures: data.miniatures || {},
-          annotations: data.annotations || {},
-          scenes: data.scenes || {},
-          activeSceneId: data.activeSceneId || 'scene-default',
-          rulers: data.rulers || {},
-          music: data.music || null,
-          recentRolls: data.recentRolls || [],
-          combat: data.combat || null,
-          masterId: data.masterId || null,
-        },
-        update: {
-          title: data.title,
-          presetName: data.presetName,
-          cols: data.cols,
-          rows: data.rows,
-          tiles: data.tiles,
-          miniatures: data.miniatures,
-          annotations: data.annotations,
-          scenes: data.scenes,
-          activeSceneId: data.activeSceneId,
-          rulers: data.rulers,
-          music: data.music,
-          recentRolls: data.recentRolls,
-          combat: data.combat,
-        },
-      });
+      let room: unknown;
+      if (this.knownPersistedRooms.has(id)) {
+        try {
+          room = await this.prisma.room.update({
+            where: { roomId: id },
+            data: updateData,
+          });
+        } catch (updateErr: any) {
+          if (updateErr?.code !== 'P2025') throw updateErr;
+          this.knownPersistedRooms.delete(id);
+        }
+      }
+      if (!room) {
+        room = await this.prisma.room.upsert({
+          where: { roomId: id },
+          create: {
+            roomId: id,
+            title: data.title || `Mesa ${id}`,
+            presetName: data.presetName || 'blank',
+            cols: data.cols || 16,
+            rows: data.rows || 16,
+            tiles: data.tiles || {},
+            miniatures: data.miniatures || {},
+            annotations: data.annotations || {},
+            scenes: data.scenes || {},
+            activeSceneId: data.activeSceneId || 'scene-default',
+            rulers: data.rulers || {},
+            music: data.music || null,
+            recentRolls: data.recentRolls || [],
+            combat: data.combat || null,
+            masterId: data.masterId || null,
+          },
+          update: updateData,
+        });
+      }
+      this.knownPersistedRooms.add(id);
+      this.inMemoryRooms.delete(id);
       return room as unknown as RoomEntity;
     } catch (err) {
       console.warn('PostgreSQL upsert fallback to in-memory:', err);
@@ -80,7 +99,10 @@ export class PrismaRoomRepository implements IRoomRepository {
       const room = await this.prisma.room.findUnique({
         where: { roomId: id },
       });
-      if (room) return room as unknown as RoomEntity;
+      if (room) {
+        this.knownPersistedRooms.add(id);
+        return room as unknown as RoomEntity;
+      }
     } catch {
       // fallback
     }

@@ -4,6 +4,68 @@ import { apiUrl } from '../utils/backendUrl';
 
 const decodedBitmapCache = new Map<string, Promise<ImageBitmap | HTMLImageElement>>();
 const tazoTextureCache = new Map<string, THREE.CanvasTexture>();
+interface SharedTazoGeometries {
+  discGeo: THREE.LatheGeometry;
+  rimGeo: THREE.TorusGeometry;
+  artGeo: THREE.CircleGeometry;
+  notchGeo: THREE.ExtrudeGeometry;
+}
+const tazoGeoCache = new Map<string, SharedTazoGeometries>();
+const tazoMatCache = new Map<string, THREE.Material>();
+
+function getSharedTazoGeometries(radius: number, thickness: number): SharedTazoGeometries {
+  const key = `${radius.toFixed(4)}:${thickness.toFixed(4)}`;
+  const cached = tazoGeoCache.get(key);
+  if (cached) return cached;
+
+  const points = [
+    new THREE.Vector2(0, 0),
+    new THREE.Vector2(radius * 0.98, 0),
+    new THREE.Vector2(radius, thickness * 0.24),
+    new THREE.Vector2(radius, thickness * 0.78),
+    new THREE.Vector2(radius * 0.93, thickness),
+    new THREE.Vector2(0, thickness),
+  ];
+  const discGeo = new THREE.LatheGeometry(points, 40);
+  const rimGeo = new THREE.TorusGeometry(radius * 0.955, Math.max(0.014, radius * 0.045), 12, 44);
+  rimGeo.rotateX(Math.PI / 2);
+  const artGeo = new THREE.CircleGeometry(radius * 0.895, 48);
+  artGeo.rotateX(-Math.PI / 2);
+
+  const notchShape = new THREE.Shape();
+  const nw = Math.max(0.025, radius * 0.11);
+  const nh = Math.max(0.032, radius * 0.13);
+  notchShape.moveTo(0, -nh);
+  notchShape.lineTo(nw, nh * 0.45);
+  notchShape.lineTo(-nw, nh * 0.45);
+  notchShape.closePath();
+  const notchGeo = new THREE.ExtrudeGeometry(notchShape, {
+    depth: Math.max(0.012, thickness * 0.24),
+    bevelEnabled: false,
+  });
+  notchGeo.rotateX(Math.PI / 2);
+
+  if (tazoGeoCache.size >= 48) {
+    const oldestKey = tazoGeoCache.keys().next().value;
+    if (oldestKey) tazoGeoCache.delete(oldestKey);
+  }
+  const built = { discGeo, rimGeo, artGeo, notchGeo };
+  tazoGeoCache.set(key, built);
+  return built;
+}
+
+function getOrCreateTazoMaterial<T extends THREE.Material>(key: string, create: () => T): T {
+  const cached = tazoMatCache.get(key);
+  if (cached) return cached as T;
+  if (tazoMatCache.size >= 200) {
+    const oldestKey = tazoMatCache.keys().next().value;
+    if (oldestKey) tazoMatCache.delete(oldestKey);
+  }
+  const mat = create();
+  mat.userData.__sharedMaterial = true;
+  tazoMatCache.set(key, mat);
+  return mat;
+}
 
 function decodeImageBuffer(cacheKey: string, buffer: ArrayBuffer): Promise<ImageBitmap | HTMLImageElement> {
   const existing = decodedBitmapCache.get(cacheKey);
@@ -166,18 +228,9 @@ export async function createTazoTokenGroup(
   const scaleMul = Math.max(0.25, Math.min(2.5, options.scaleMultiplier || 1));
   const radius = options.footprint * TILE_SIZE * 0.43 * scaleMul;
   const thickness = Math.max(0.062, Math.min(0.115, 0.078 * Math.sqrt(options.footprint))) * scaleMul;
-  const accentColor = new THREE.Color(options.color || '#d97706');
-
-  // Sculpted beveled medallion disc body (LatheGeometry)
-  const points = [
-    new THREE.Vector2(0, 0),
-    new THREE.Vector2(radius * 0.98, 0),
-    new THREE.Vector2(radius, thickness * 0.24),
-    new THREE.Vector2(radius, thickness * 0.78),
-    new THREE.Vector2(radius * 0.93, thickness),
-    new THREE.Vector2(0, thickness),
-  ];
-  const discGeo = new THREE.LatheGeometry(points, 40);
+  const accentColorHex = options.color || '#d97706';
+  const accentColor = new THREE.Color(accentColorHex);
+  const { discGeo, rimGeo, artGeo, notchGeo } = getSharedTazoGeometries(radius, thickness);
 
   let bodyColor = 0x1a1e28;
   let bodyRoughness = 0.36;
@@ -201,68 +254,66 @@ export async function createTazoTokenGroup(
     bodyMetalness = 0.72;
   }
 
-  const bodyMat = new THREE.MeshStandardMaterial({
-    color: bodyColor,
-    roughness: bodyRoughness,
-    metalness: bodyMetalness,
-  });
+  const bodyMat = getOrCreateTazoMaterial(
+    `tazo-body:${options.finish}`,
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: bodyColor,
+        roughness: bodyRoughness,
+        metalness: bodyMetalness,
+      })
+  );
   const bodyMesh = new THREE.Mesh(discGeo, bodyMat);
   bodyMesh.castShadow = true;
   bodyMesh.receiveShadow = true;
   group.add(bodyMesh);
 
   // Colored metallic outer collar ring
-  const rimGeo = new THREE.TorusGeometry(radius * 0.955, Math.max(0.014, radius * 0.045), 12, 44);
-  rimGeo.rotateX(Math.PI / 2);
-  const rimMat = new THREE.MeshStandardMaterial({
-    color: accentColor,
-    roughness: 0.22,
-    metalness: 0.82,
-    emissive: accentColor,
-    emissiveIntensity: options.finish === 'arcane' ? 0.35 : 0.14,
-  });
+  const rimMat = getOrCreateTazoMaterial(
+    `tazo-rim:${accentColorHex}:${options.finish}`,
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: accentColor,
+        roughness: 0.22,
+        metalness: 0.82,
+        emissive: accentColor,
+        emissiveIntensity: options.finish === 'arcane' ? 0.35 : 0.14,
+      })
+  );
   const rimMesh = new THREE.Mesh(rimGeo, rimMat);
   rimMesh.position.y = thickness * 0.78;
   rimMesh.castShadow = true;
   group.add(rimMesh);
 
   // Glossy printed circular artwork cap on top (-Z is portrait "up")
-  const artRadius = radius * 0.895;
-  const artGeo = new THREE.CircleGeometry(artRadius, 48);
-  artGeo.rotateX(-Math.PI / 2);
-  const artMat = new THREE.MeshPhysicalMaterial({
-    map: texture,
-    roughness: 0.28,
-    metalness: 0.04,
-    clearcoat: 0.7,
-    clearcoatRoughness: 0.18,
-  });
+  const artMat = getOrCreateTazoMaterial(
+    `tazo-art:${texture.uuid}`,
+    () =>
+      new THREE.MeshPhysicalMaterial({
+        map: texture,
+        roughness: 0.28,
+        metalness: 0.04,
+        clearcoat: 0.7,
+        clearcoatRoughness: 0.18,
+      })
+  );
   const artMesh = new THREE.Mesh(artGeo, artMat);
   artMesh.position.y = thickness + 0.002;
   artMesh.receiveShadow = true;
   group.add(artMesh);
 
   // Crisp subtle facing arrow on the north (-Z) rim so Q/E orientation stays clear
-  const notchShape = new THREE.Shape();
-  const nw = Math.max(0.025, radius * 0.11);
-  const nh = Math.max(0.032, radius * 0.13);
-  notchShape.moveTo(0, -nh);
-  notchShape.lineTo(nw, nh * 0.45);
-  notchShape.lineTo(-nw, nh * 0.45);
-  notchShape.closePath();
-
-  const notchGeo = new THREE.ExtrudeGeometry(notchShape, {
-    depth: Math.max(0.012, thickness * 0.24),
-    bevelEnabled: false,
-  });
-  notchGeo.rotateX(Math.PI / 2);
-  const notchMat = new THREE.MeshStandardMaterial({
-    color: 0xfbbf24,
-    emissive: accentColor,
-    emissiveIntensity: 0.28,
-    metalness: 0.85,
-    roughness: 0.22,
-  });
+  const notchMat = getOrCreateTazoMaterial(
+    `tazo-notch:${accentColorHex}`,
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: 0xfbbf24,
+        emissive: accentColor,
+        emissiveIntensity: 0.28,
+        metalness: 0.85,
+        roughness: 0.22,
+      })
+  );
   const notchMesh = new THREE.Mesh(notchGeo, notchMat);
   notchMesh.position.set(0, thickness + 0.008, -radius * 0.94);
   group.add(notchMesh);

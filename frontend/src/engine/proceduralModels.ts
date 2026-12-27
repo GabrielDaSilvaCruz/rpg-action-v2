@@ -1052,6 +1052,86 @@ function createStylizedFlameGroup(opts: {
   return flameGroup;
 }
 
+interface SharedPropPalette {
+  stoneMat: THREE.MeshStandardMaterial;
+  darkStone: THREE.MeshStandardMaterial;
+  darkIron: THREE.MeshStandardMaterial;
+  woodMat: THREE.MeshStandardMaterial;
+  brassMat: THREE.MeshStandardMaterial;
+}
+
+const sharedPropPaletteCache = new Map<string, SharedPropPalette>();
+
+function getSharedPropPalette(textures: {
+  stoneMap: THREE.Texture;
+  woodMap: THREE.Texture;
+}): SharedPropPalette {
+  const key = `${textures.stoneMap.uuid}:${textures.woodMap.uuid}`;
+  const cached = sharedPropPaletteCache.get(key);
+  if (cached) return cached;
+
+  if (sharedPropPaletteCache.size >= 4) {
+    const oldestKey = sharedPropPaletteCache.keys().next().value;
+    if (oldestKey) {
+      const old = sharedPropPaletteCache.get(oldestKey);
+      if (old) {
+        old.stoneMat.dispose();
+        old.darkStone.dispose();
+        old.darkIron.dispose();
+        old.woodMat.dispose();
+        old.brassMat.dispose();
+      }
+      sharedPropPaletteCache.delete(oldestKey);
+    }
+  }
+
+  const tag = <T extends THREE.Material>(mat: T): T => {
+    mat.userData.__sharedMaterial = true;
+    return mat;
+  };
+  const palette: SharedPropPalette = {
+    stoneMat: tag(
+      new THREE.MeshStandardMaterial({
+        map: textures.stoneMap,
+        color: 0xa4acb8,
+        roughness: 0.82,
+        metalness: 0.08,
+      })
+    ),
+    darkStone: tag(
+      new THREE.MeshStandardMaterial({
+        color: 0x454b56,
+        roughness: 0.88,
+        metalness: 0.06,
+      })
+    ),
+    darkIron: tag(
+      new THREE.MeshStandardMaterial({
+        color: 0x22262f,
+        roughness: 0.34,
+        metalness: 0.88,
+      })
+    ),
+    woodMat: tag(
+      new THREE.MeshStandardMaterial({
+        map: textures.woodMap,
+        color: 0xb27e50,
+        roughness: 0.76,
+        metalness: 0.05,
+      })
+    ),
+    brassMat: tag(
+      new THREE.MeshStandardMaterial({
+        color: 0xdca43e,
+        roughness: 0.22,
+        metalness: 0.92,
+      })
+    ),
+  };
+  sharedPropPaletteCache.set(key, palette);
+  return palette;
+}
+
 export function createTerrainProp(
   kind: PropKind,
   textures: { stoneMap: THREE.Texture; woodMap: THREE.Texture }
@@ -1060,33 +1140,7 @@ export function createTerrainProp(
   let pointLight: THREE.PointLight | undefined;
   let flameMesh: THREE.Object3D | undefined;
 
-  const stoneMat = new THREE.MeshStandardMaterial({
-    map: textures.stoneMap,
-    color: 0xa4acb8,
-    roughness: 0.82,
-    metalness: 0.08,
-  });
-  const darkStone = new THREE.MeshStandardMaterial({
-    color: 0x454b56,
-    roughness: 0.88,
-    metalness: 0.06,
-  });
-  const darkIron = new THREE.MeshStandardMaterial({
-    color: 0x22262f,
-    roughness: 0.34,
-    metalness: 0.88,
-  });
-  const woodMat = new THREE.MeshStandardMaterial({
-    map: textures.woodMap,
-    color: 0xb27e50,
-    roughness: 0.76,
-    metalness: 0.05,
-  });
-  const brassMat = new THREE.MeshStandardMaterial({
-    color: 0xdca43e,
-    roughness: 0.22,
-    metalness: 0.92,
-  });
+  const { stoneMat, darkStone, darkIron, woodMat, brassMat } = getSharedPropPalette(textures);
 
   if (kind === 'wall' || kind === 'wall_torch') {
     const plinth = new THREE.Mesh(createBeveledRectGeo(0.98, 0.16, 0.44, 0.015), darkStone);

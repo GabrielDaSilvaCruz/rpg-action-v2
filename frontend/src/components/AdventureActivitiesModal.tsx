@@ -23,6 +23,8 @@ import type {
   MiniatureData,
 } from '../types/vtt';
 
+import { addInventoryItem, countItem, takeItems } from '../utils/inventory';
+import { ARROW } from '../utils/archery';
 import { GATHER, rockStage } from '../utils/gathering';
 import {
   pickVendorDialogue,
@@ -48,6 +50,7 @@ interface AdventureActivityHUDProps {
 type Page = 'home' | 'buy' | 'sell' | 'craft';
 
 interface ShopOffer {
+  quantity?: number;
   id: string;
   name: string;
   price: number;
@@ -64,6 +67,16 @@ interface ArmorRecipe {
 }
 
 const SHOP_OFFERS: ShopOffer[] = [
+  {
+    id: 'bow', name: 'Arco de Madeira', price: 20,
+    description: 'Equipe em uma das mãos. Segure o botão direito para mirar e solte o esquerdo para disparar.',
+    item: { name: 'Arco de Madeira', kind: 'weapon', weaponId: 'bow_wooden' },
+  },
+  {
+    id: 'arrows', name: '6 Flechas de Caça', price: 8, quantity: 6,
+    description: 'Também dá para fabricar flechas no inventário com madeira e minério de ferro.',
+    item: ARROW,
+  },
   {
     id: 'bait',
     name: 'Isca de Minhoca',
@@ -152,41 +165,8 @@ const ARMOR_RECIPES: ArmorRecipe[] = [
   },
 ];
 
-function addInventoryItem(items: InventoryItem[], item: Omit<InventoryItem, 'id' | 'quantity'>, quantity = 1) {
-  const stackable = item.kind === 'misc' || item.kind === 'potion_hp' || item.kind === 'potion_mp';
-  const match = stackable
-    ? items.findIndex((entry) => entry.name === item.name && entry.kind === item.kind)
-    : -1;
-  if (match >= 0) {
-    return items.map((entry, index) => index === match
-      ? { ...entry, quantity: (entry.quantity || 1) + quantity }
-      : entry);
-  }
-  return [...items, { ...item, id: `adv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, quantity }];
-}
-
-function countItem(items: InventoryItem[], name: string): number {
-  return items.filter((item) => item.name === name).reduce((sum, item) => sum + Math.max(0, item.quantity || 0), 0);
-}
-
-function takeItems(items: InventoryItem[], required: Array<{ name: string; quantity: number }>) {
-  const next = [...items];
-  for (const requirement of required) {
-    let remaining = requirement.quantity;
-    for (let index = next.length - 1; index >= 0 && remaining > 0; index -= 1) {
-      const item = next[index];
-      if (item.name !== requirement.name) continue;
-      const take = Math.min(remaining, item.quantity || 1);
-      remaining -= take;
-      const quantity = (item.quantity || 1) - take;
-      if (quantity <= 0) next.splice(index, 1);
-      else next[index] = { ...item, quantity };
-    }
-  }
-  return next;
-}
-
 function sellPrice(item: InventoryItem): number {
+  if (item.name === ARROW.name) return 0;
   if (item.kind === 'armor') return 22;
   if (/truta dourada/i.test(item.name)) return 30;
   if (/salm[aã]o ancestral/i.test(item.name)) return 42;
@@ -400,7 +380,7 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
     }
     onUpdateMini(actor.id, {
       gold: gold - price,
-      inventory: addInventoryItem(inventory, offer.item),
+      inventory: addInventoryItem(inventory, offer.item, offer.quantity),
       actionAnim: { kind: 'pickup', seq: Date.now() },
     });
     const buyEvent: VendorDialogueEvent =

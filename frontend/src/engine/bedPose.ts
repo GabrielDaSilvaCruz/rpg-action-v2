@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import type { MiniatureData } from '../types/vtt';
+import { getBedCapacity, getBedOffset } from '../utils/interactTargets';
+import { restFit, restSurface, tiltJoint } from './restPose';
 
 const { lerp, smoothstep, clamp } = THREE.MathUtils;
 const sitEnd = 0.4;
@@ -58,18 +60,20 @@ type Bed = { group: THREE.Group; animVisual?: THREE.Object3D };
 export function createBedMotion(body: THREE.Group, bed: MiniatureData, actor: MiniatureData) {
   const distance = Math.hypot(actor.x - body.position.x, actor.z - body.position.z);
   let p = distance < 0.12 ? 1 : 0;
+  // NPCs podem receber a pose sem restingSide. Use a lateral de onde
+  // vieram, pois ainda podem estar olhando para a cama durante a aproximação.
+  const fromSide = (body.position.x - bed.x) * Math.cos(bed.rotationY)
+    - (body.position.z - bed.z) * Math.sin(bed.rotationY);
+  const entrySide = actor.restingSide ?? (fromSide < 0 ? -1 : 1);
   const floor = { x: body.position.x, z: body.position.z,
-    rotationY: actor.restingSide ? bed.rotationY + actor.restingSide * Math.PI / 2 : body.rotation.y };
+    rotationY: bed.rotationY + entrySide * Math.PI / 2 };
   const anchor = new THREE.Vector3();
   const hip = new THREE.Vector3();
   const head = new THREE.Vector3();
   const delta = new THREE.Vector3();
-  let measured: THREE.Object3D | undefined;
-  const bounds = new THREE.Box3();
-  let height = 0, length = 0, bottom = 0;
   let rig: THREE.Object3D | undefined;
-  let pelvis: THREE.Object3D | undefined, skull: THREE.Object3D | undefined;
-  const lateral = (actor.x - bed.x) * Math.cos(bed.rotationY) - (actor.z - bed.z) * Math.sin(bed.rotationY);
+  let pelvis: THREE.Object3D | undefined, skull: THREE.Object3D | undefined, spine: THREE.Object3D | undefined;
+  const lateral = getBedOffset(actor.restingSlot ?? 0, getBedCapacity(bed));
   return {
     id: bed.id,
     get progress() { return p; },
@@ -91,26 +95,8 @@ export function createBedMotion(body: THREE.Group, bed: MiniatureData, actor: Mi
       body.position.z = lerp(floor.z, anchor.z, turn);
     },
     align(visual: THREE.Object3D, support: Bed, baseY: number, hasClip: boolean, nativePose: boolean) {
-      const surface = support.animVisual;
-      if (surface && measured !== surface) {
-        measured = surface;
-        surface.updateWorldMatrix(true, true);
-        bounds.setFromObject(surface, true);
-        height = bounds.max.y - bounds.min.y;
-        bottom = bounds.min.y - support.group.position.y;
-        // O comprimento é medido no eixo do colchão, inclusive nas camas giradas.
-        length = 0;
-        const inverse = support.group.matrixWorld.clone().invert();
-        const transform = new THREE.Matrix4();
-        surface.traverse(node => {
-          if (!(node instanceof THREE.Mesh)) return;
-          if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
-          transform.multiplyMatrices(inverse, node.matrixWorld);
-          bounds.copy(node.geometry.boundingBox!).applyMatrix4(transform);
-          length = Math.max(length, bounds.max.z - bounds.min.z);
-        });
-      }
-      const mattress = support.group.position.y + bottom + (height > 0 ? height * 0.645 : 0.43);
+      const surface = restSurface(support, lateral);
+      const mattress = support.group.position.y + (surface?.height ?? 0.43);
       const size = (visual.userData.normalizedHeight || 1.38) / 1.38;
       const seated = smoothstep(p, 0.06, 0.34);
       const turn = smoothstep(p, 0.47, 0.84);
@@ -119,6 +105,7 @@ export function createBedMotion(body: THREE.Group, bed: MiniatureData, actor: Mi
         rig = visual;
         pelvis = visual.getObjectByName('pelvis');
         skull = visual.getObjectByName('Head');
+        spine = visual.getObjectByName('spine_01');
       }
       visual.position.set(0, baseY, 0);
       visual.rotation.set(0, 0, 0);
@@ -128,16 +115,24 @@ export function createBedMotion(body: THREE.Group, bed: MiniatureData, actor: Mi
         visual.position.z = nativePose ? 0 : size * 0.69 * rest;
         return;
       }
+      const sitting = restFit(visual, pelvis, 'Sit_Idle');
+      const lying = restFit(visual, pelvis, 'Bed_Rest');
+      if (spine && surface && lying.headY !== undefined && rest > 0) {
+        // Uma pequena compressão do travesseiro mantém a nuca apoiada.
+        const gap = lying.headY - (surface.pillow - surface.height) + 0.012 * size;
+        const angle = clamp(gap / (0.415 * size), -0.18, 0.2);
+        tiltJoint(visual, spine, -angle * rest);
+      }
       body.worldToLocal(pelvis.getWorldPosition(hip));
       body.worldToLocal(skull.getWorldPosition(head));
       // Assenta a pelve na borda e desliza para o lugar reservado. O ponto
       // de referência final é a cabeça sobre o travesseiro, não a origem do GLB.
-      delta.copy(anchor);
-      delta.x = lerp(floor.x - Math.sin(floor.rotationY) * 0.34 * size, anchor.x, turn);
-      delta.z = lerp(floor.z - Math.cos(floor.rotationY) * 0.34 * size, anchor.z, turn);
-      delta.y = mattress + size * (0.096 + 0.045 * Math.sin(turn * Math.PI));
+      const side = Math.sin(floor.rotationY - support.group.rotation.y) >= 0 ? 1 : -1;
+      const edge = (surface?.width ?? 1.5) * 0.3;
+      support.group.localToWorld(delta.set(lerp(side * edge, lateral, turn), 0, 0));
+      delta.y = mattress + lerp(sitting.depth, lying.depth, rest) + size * 0.045 * Math.sin(turn * Math.PI);
       body.worldToLocal(delta);
-      delta.z += rest * (hip.z - head.z - (length || 2) * 0.31);
+      delta.z += rest * (hip.z - head.z - (surface?.length || 2) * 0.31);
       visual.position.addScaledVector(delta.sub(hip), seated);
     },
   };
