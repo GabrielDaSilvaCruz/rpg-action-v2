@@ -27,6 +27,9 @@ import {
   QUATERNIUS_WEAPONS,
 } from '../engine/modularCharacter';
 import { ModelPreview3D } from './ModelPreview3D';
+import { FANTASY_HEROES, HERO_DYES, LINEAGES, lineageOf } from '../engine/heroLineages';
+
+const heroChoices = [...FANTASY_HEROES, ...QUATERNIUS_PRESETS.filter(hero => !FANTASY_HEROES.includes(hero))];
 
 interface ModularCustomizerModalProps {
   mini: MiniatureData;
@@ -66,6 +69,9 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
   const [tab, setTab] = useState<CustomizerTab>(defaultTab || 'weapons');
   const [animMode, setAnimMode] = useState<'idle' | 'walk' | 'run' | 'attack'>('idle');
   const [attackNonce, setAttackNonce] = useState(0);
+  const [portrait, setPortrait] = useState(false);
+  const [chosenHero, setChosenHero] = useState<string>();
+  const lineage = lineageOf(draft.race);
 
   const raceMeta = useMemo(
     () => QUATERNIUS_RACES.find((r) => r.id === draft.race) || QUATERNIUS_RACES[0],
@@ -82,8 +88,46 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
   );
 
   const updateDraft = (patch: Partial<ModularEquipmentConfig>) => {
+    setChosenHero(undefined);
     setDraft((prev) => ({ ...prev, ...patch }));
   };
+
+  const chooseBody = (id: typeof lineage.id, gender: 'male' | 'female') => {
+    const race: QuaterniusRaceId = `${id}_${gender}`;
+    updateDraft({
+      race,
+      ...(lineage.id !== id ? { hideHorns: id !== 'tiefling' } : {}),
+      ...(draft.hair?.startsWith('hair_buzzed')
+        ? { hair: gender === 'female' ? 'hair_buzzed_female' : 'hair_buzzed' } : {}),
+    });
+  };
+  const choice = (label: string, active: boolean, onClick: () => void) => (
+    <button key={label} type="button" aria-pressed={active} onClick={onClick}
+      className={`px-3 py-2 text-xs rounded-lg border cursor-pointer transition-colors ${active
+        ? 'bg-amber-600/25 border-amber-400 text-amber-100'
+        : 'bg-[#161c28] border-stone-700 text-stone-300 hover:border-stone-500'}`}>
+      {label}
+    </button>
+  );
+  const swatches = (field: 'hairTint' | 'legTint' | 'tunicTint' | 'scarfTint', label: string) => (
+    <fieldset>
+      <legend className="text-xs font-semibold text-stone-300 mb-2">{label}</legend>
+      <div className="flex gap-2 flex-wrap">
+        {HERO_DYES.map(([name, value]) => {
+          const active = (draft[field] || '') === value;
+          const hint = !value && field === 'scarfTint' ? 'Sem gola' : name;
+          return (
+            <button key={name} type="button" title={hint} aria-label={label + ' · ' + hint}
+              aria-pressed={active} onClick={() => updateDraft({ [field]: value })}
+              className={`w-6 h-6 rounded-full border border-white/30 grid place-items-center cursor-pointer hover:scale-110 ${active ? 'ring-2 ring-amber-300 ring-offset-2 ring-offset-[#10141d]' : ''}`}
+              style={{ background: value || 'linear-gradient(135deg,#374151 45%,#d6d3d1 47% 53%,#374151 55%)' }}>
+              {active && <Check className="w-4 h-4 text-white drop-shadow-[0_1px_1px_black]" />}
+            </button>
+          );
+        })}
+      </div>
+    </fieldset>
+  );
 
   const handleSave = () => {
     const raceUrl = getRaceUrl(draft.race);
@@ -114,41 +158,41 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-3"
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-3"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-4xl max-h-[90vh] bg-[#10141d] border border-amber-500/40 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-stone-100"
+        className="w-full max-w-4xl max-h-[92dvh] bg-[#10141d] border border-amber-500/40 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-stone-100"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-stone-800 bg-[#151b27]">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-300">
+        <div className="shrink-0 flex items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-stone-800 bg-[#151b27]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 shrink-0 rounded-lg bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-300">
               <Swords className="w-4 h-4" />
             </div>
-            <div>
-              <h3 className="text-sm font-bold text-amber-200 leading-tight">
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-amber-200 leading-tight truncate">
                 {titleOverride || `Armadura & Armas Modulares — ${mini.name}`}
               </h3>
-              <p className="text-[11px] text-stone-400">
-                Quaternius CC0 · Troque peças da armadura, destaque armas nas mãos e teste a corrida nativa
+              <p className="text-[11px] text-stone-400 truncate">
+                {raceMeta.label} · Quaternius CC0 · Arraste a prévia para girar
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 cursor-pointer"
+            className="p-1.5 shrink-0 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+        <div className="flex-1 min-h-0 flex flex-col overflow-y-auto md:flex-row md:overflow-hidden">
           {/* Left: Live 3D Preview + Animation Tester */}
-          <div className="w-full md:w-[320px] shrink-0 p-4 border-b md:border-b-0 md:border-r border-stone-800 flex flex-col items-center gap-3 bg-[#0c1018]">
+          <div className="w-full md:w-[300px] lg:w-[320px] shrink-0 p-3 sm:p-4 border-b md:border-b-0 md:border-r border-stone-800 flex flex-col items-center gap-3 bg-[#0c1018] md:overflow-y-auto">
             <ModelPreview3D
               key={`mod-preview-${attackNonce}`}
               format="glb"
@@ -160,18 +204,23 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
               finish="original"
               color={mini.color || '#3b82f6'}
               isPropOnly={false}
-              autoRotate={animMode === 'idle'}
-              sizePx={280}
+              autoRotate={false}
+              portrait={portrait}
+              sizePx={288}
               modularEquipment={draft}
               previewAnimMode={animMode}
               label="Arraste para girar"
             />
+            <div className="grid grid-cols-2 gap-1 w-full">
+              {choice('Corpo inteiro', !portrait, () => setPortrait(false))}
+              {choice('Retrato', portrait, () => setPortrait(true))}
+            </div>
 
             <div className="w-full">
               <div className="text-[10px] uppercase tracking-wider text-stone-400 mb-1.5 font-semibold">
-                Testar Animação Nativa
+                Testar animação
               </div>
-              <div className="grid grid-cols-4 gap-1.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                 <button
                   type="button"
                   onClick={() => setAnimMode('idle')}
@@ -221,6 +270,9 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
               </div>
             </div>
 
+            {chosenHero && <p className="text-xs text-stone-300">
+              {QUATERNIUS_PRESETS.find(p => p.id === chosenHero)?.description}
+            </p>}
             {!alreadyModular && (
               <div className="w-full text-[11px] text-amber-200/90 bg-amber-950/40 border border-amber-700/50 rounded-lg px-2.5 py-2">
                 Ao salvar, <strong>{mini.name}</strong> passará a usar este boneco modular Quaternius com animações nativas e equipamento destacável.
@@ -229,14 +281,14 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
           </div>
 
           {/* Right: Controls */}
-          <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          <div className="flex-1 min-w-0 flex flex-col md:min-h-0 md:overflow-hidden">
             {/* Tabs */}
-            <div className="flex gap-1.5 px-4 pt-3 pb-2 border-b border-stone-800 bg-[#121722] shrink-0">
+            <div className="flex flex-wrap gap-1.5 px-3 sm:px-4 pt-3 pb-2 border-b border-stone-800 bg-[#121722] shrink-0">
               {[
                 { id: 'weapons' as const, label: 'Armas & Escudo', icon: Swords },
                 { id: 'armor' as const, label: 'Armadura', icon: Shield },
                 { id: 'body' as const, label: 'Raça & Cabelo', icon: User },
-                { id: 'presets' as const, label: 'Presets Prontos', icon: Sparkles },
+                { id: 'presets' as const, label: 'Heróis prontos', icon: Sparkles },
               ].map((t) => {
                 const Icon = t.icon;
                 return (
@@ -244,13 +296,13 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                     key={t.id}
                     type="button"
                     onClick={() => setTab(t.id)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                    className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
                       tab === t.id
                         ? 'bg-amber-600/25 border-amber-500 text-amber-200'
                         : 'bg-[#171d29] border-stone-700/70 text-stone-300 hover:border-stone-500'
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5" />
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
                     {t.label}
                   </button>
                 );
@@ -258,50 +310,60 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
             </div>
 
             {/* Tab Content */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            <div className="flex-1 md:overflow-y-auto p-3 sm:p-4 space-y-4">
               {tab === 'presets' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {QUATERNIUS_PRESETS.map((preset) => (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  {heroChoices.map((preset) => (
                     <button
                       key={preset.id}
                       type="button"
-                      onClick={() => setDraft({ ...preset.config })}
-                      className="text-left p-3 rounded-xl bg-[#161c28] hover:bg-[#1d2536] border border-stone-700/80 hover:border-amber-500/60 transition-colors cursor-pointer"
+                      title={preset.description}
+                      aria-pressed={chosenHero === preset.id}
+                      onClick={() => {
+                        setChosenHero(preset.id);
+                        setDraft({ ...getDefaultModularConfig(preset.config.race), ...preset.config });
+                      }}
+                      className={`text-left rounded-lg overflow-hidden border transition-colors cursor-pointer flex flex-col ${chosenHero === preset.id
+                        ? 'border-amber-400 bg-amber-950/60' : 'border-stone-700/80 bg-[#161c28] hover:border-amber-500/60'}`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-amber-200">{preset.name}</span>
-                        <span
-                          className="w-3 h-3 rounded-full border border-white/20 shrink-0"
-                          style={{ backgroundColor: preset.color }}
-                        />
-                      </div>
-                      <p className="text-[11px] text-stone-400 mt-1">{preset.description}</p>
+                      <img src={`/ui/heroes/${preset.id}.webp`} alt="" width={256} height={256}
+                        className="aspect-square w-full object-cover" />
+                      <span className="flex items-center gap-2 px-2.5 py-2">
+                        <span className="text-xs font-semibold text-amber-100">{preset.name}</span>
+                        {chosenHero === preset.id && <Check className="w-4 h-4 shrink-0 text-amber-300" />}
+                      </span>
                     </button>
                   ))}
                 </div>
               )}
 
+
               {tab === 'body' && (
                 <div className="space-y-4">
                   <div>
-                    <div className="text-xs font-semibold text-stone-300 mb-2">Raça & Corpo Base</div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                      {QUATERNIUS_RACES.map((r) => (
-                        <button
-                          key={r.id}
-                          type="button"
-                          onClick={() => updateDraft({ race: r.id })}
-                          className={`px-3 py-2 rounded-lg text-xs font-medium border text-left transition-colors cursor-pointer ${
-                            draft.race === r.id
-                              ? 'bg-amber-600/25 border-amber-400 text-amber-100'
-                              : 'bg-[#161c28] border-stone-700 text-stone-300 hover:border-stone-500'
-                          }`}
-                        >
-                          {r.label}
-                        </button>
-                      ))}
+                    <div className="flex items-center gap-2 justify-between mb-2">
+                      <span className="text-xs font-semibold text-stone-300">Linhagem</span>
+                      <div className="flex gap-1">
+                        {choice('Masculino', raceMeta.gender === 'male', () => chooseBody(lineage.id, 'male'))}
+                        {choice('Feminino', raceMeta.gender === 'female', () => chooseBody(lineage.id, 'female'))}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {LINEAGES.map(option => choice(option.names[raceMeta.gender === 'male' ? 0 : 1],
+                        lineage === option, () => chooseBody(option.id, raceMeta.gender)))}
                     </div>
                   </div>
+
+                  <fieldset>
+                    <legend className="text-xs font-semibold text-stone-300 mb-2">Porte físico</legend>
+                    <div className="grid grid-cols-3 gap-2">
+                      {choice('Original', draft.physique === 'original', () => updateDraft({ physique: 'original' }))}
+                      {choice(raceMeta.gender === 'female' ? 'Curvilínea' : 'Forte',
+                        (draft.physique ?? 'heroic') === 'heroic', () => updateDraft({ physique: 'heroic' }))}
+                      {choice(raceMeta.gender === 'female' ? 'Voluptuosa' : 'Musculoso',
+                        draft.physique === 'bold', () => updateDraft({ physique: 'bold' }))}
+                    </div>
+                  </fieldset>
 
                   {raceMeta.supportsSkinTone && (
                     <div>
@@ -333,7 +395,8 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                       Cabelo Modular {draft.hood ? '(oculto enquanto usa Capuz)' : ''}
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                      {QUATERNIUS_HAIRS.map((h) => (
+                      {QUATERNIUS_HAIRS.filter(h => !h.id.startsWith('hair_buzzed') ||
+                        h.id === (raceMeta.gender === 'female' ? 'hair_buzzed_female' : 'hair_buzzed')).map((h) => (
                         <button
                           key={h.id}
                           type="button"
@@ -350,31 +413,22 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                     </div>
                   </div>
 
+                  {swatches('hairTint', 'Cabelo e barba')}
+                  <div>
+                    <div className="text-xs font-semibold text-stone-300 mb-2">Adorno de cabeça</div>
+                    <div className="flex flex-wrap gap-2">
+                      {(['none', 'diadem', 'antlers', 'goggles'] as const).map((style, i) =>
+                        choice(['Nenhum', 'Diadema', 'Galhada', 'Óculos'][i], (draft.adornment || 'none') === style,
+                          () => updateDraft({ adornment: style, ...(style !== 'none' ? { hood: false } : {}) })))}
+                    </div>
+                    {draft.hood && <p className="mt-2 text-xs text-stone-400">Escolher um adorno remove o capuz.</p>}
+                  </div>
                   <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => updateDraft({ beard: !draft.beard })}
-                      className={`px-3 py-1.5 rounded-lg text-xs border cursor-pointer ${
-                        draft.beard
-                          ? 'bg-amber-600/25 border-amber-400 text-amber-100'
-                          : 'bg-[#161c28] border-stone-700 text-stone-300'
-                      }`}
-                    >
-                      {draft.beard ? '✓ Barba equipada' : '+ Adicionar Barba'}
-                    </button>
-                    {raceMeta.hasHorns && (
-                      <button
-                        type="button"
-                        onClick={() => updateDraft({ hideHorns: !draft.hideHorns })}
-                        className={`px-3 py-1.5 rounded-lg text-xs border cursor-pointer ${
-                          !draft.hideHorns
-                            ? 'bg-amber-600/25 border-amber-400 text-amber-100'
-                            : 'bg-[#161c28] border-stone-700 text-stone-300'
-                        }`}
-                      >
-                        {draft.hideHorns ? 'Mostrar Chifres' : '✓ Chifres visíveis'}
-                      </button>
-                    )}
+                    {choice(draft.beard ? 'Barba equipada' : 'Adicionar barba', !!draft.beard,
+                      () => updateDraft({ beard: !draft.beard }))}
+                    {raceMeta.hasHorns && !draft.hood && draft.adornment !== 'antlers' &&
+                      choice(draft.hideHorns ? 'Mostrar chifres' : 'Chifres visíveis', !draft.hideHorns,
+                        () => updateDraft({ hideHorns: !draft.hideHorns }))}
                   </div>
                 </div>
               )}
@@ -489,9 +543,13 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                     </div>
                   </div>
 
+                  {swatches('tunicTint', 'Túnica e mangas')}
+                  {swatches('legTint', 'Calças')}
+                  {swatches('scarfTint', 'Gola com broche')}
                   {/* Color tint */}
                   <div>
-                    <div className="text-xs font-semibold text-stone-300 mb-2">Cor / Pintura da Armadura</div>
+                    <div className="text-xs font-semibold text-stone-300 mb-2">Cor geral da armadura</div>
+                    <p className="text-[11px] text-stone-400 mb-2">As cores individuais da túnica e das calças têm prioridade.</p>
                     <div className="flex flex-wrap gap-2">
                       {QUATERNIUS_ARMOR_TINTS.map((t) => {
                         const selected = (draft.armorTint || '') === t.id;
@@ -523,7 +581,7 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                 <div className="space-y-4">
                   {/* Right Hand */}
                   <div>
-                    <div className="flex items-center justify-between mb-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                       <span className="text-xs font-bold text-amber-200">
                         ⚔️ Mão Direita (Arma Principal)
                       </span>
@@ -563,7 +621,7 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
 
                   {/* Left Hand */}
                   <div>
-                    <div className="flex items-center justify-between mb-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                       <span className="text-xs font-bold text-sky-200">
                         🛡️ Mão Esquerda (Escudo / Arma Secundária)
                       </span>
@@ -607,11 +665,11 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between px-4 py-3 border-t border-stone-800 bg-[#151b27]">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 px-3 sm:px-4 py-3 border-t border-stone-800 bg-[#151b27]">
           <div className="text-[11px] text-stone-400">
             Arma e armadura sincronizam para todos os jogadores na sala.
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
             <button
               type="button"
               onClick={onClose}

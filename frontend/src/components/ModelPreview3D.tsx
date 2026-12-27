@@ -22,6 +22,11 @@ import {
   isQuaterniusUalMonsterUrl,
 } from '../engine/modularCharacter';
 import { createMiniBase } from '../engine/proceduralModels';
+import {
+  addBatFlightToDragon,
+  enhanceDragonwildsCreatureLook,
+  isQuaterniusDragonUrl,
+} from '../engine/dragonwildsCreature';
 import { apiUrl } from '../utils/backendUrl';
 
 // Singleton compartilhado de renderização WebGL para previews:
@@ -67,6 +72,7 @@ interface ModelPreview3DProps {
   collisionDepth?: number;
   label?: string;
   sizePx?: number;
+  portrait?: boolean;
   className?: string;
   modularEquipment?: ModularEquipmentConfig | null;
   previewAnimMode?: 'idle' | 'walk' | 'run' | 'attack';
@@ -120,6 +126,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
   collisionDepth,
   label,
   sizePx = 128,
+  portrait = false,
   className = '',
   modularEquipment,
   previewAnimMode = 'idle',
@@ -168,17 +175,21 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     let animId = 0;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#0c1018');
+    const hero = !isPropOnly && isQuaterniusModularUrl(remoteUrl || assetId);
+    scene.background = new THREE.Color(hero ? '#212e41' : '#0c1018');
 
     const camera = new THREE.PerspectiveCamera(36, 1, 0.05, 60);
     const renderer = getSharedPreviewRenderer();
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(sizePx, sizePx);
+    renderer.setPixelRatio(Math.min(Math.max(hero ? 1.5 : 1, window.devicePixelRatio || 1), 2));
+    renderer.setSize(sizePx, sizePx, false);
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.domElement.style.display = 'block';
     if (renderer.domElement.parentElement && renderer.domElement.parentElement !== host) {
       renderer.domElement.parentElement.removeChild(renderer.domElement);
     }
     host.innerHTML = '';
-    renderer.domElement.style.filter = 'saturate(1.24) contrast(1.06)';
+    renderer.domElement.style.filter = hero ? 'none' : 'saturate(1.24) contrast(1.06)';
     host.appendChild(renderer.domElement);
 
     // Studio lighting tailored for carved gray chess-stone detail
@@ -191,10 +202,19 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
 
     const rim = new THREE.DirectionalLight('#7cc4fa', 0.95);
     rim.position.set(-3.5, 2.8, -3.2);
+    if (hero) {
+      hemi.groundColor.setHex(0xe7b794);
+      hemi.intensity = 1.42;
+      key.position.set(3.2, 3.8, 4.6);
+      rim.intensity = 2.4;
+    }
     scene.add(rim);
 
     // Reference tabletop tile pad underneath so user sees footprint proportion
-    const fpUnits = Math.max(0.5, footprint || 1) * TILE_SIZE;
+    const previewFootprint = isQuaterniusDragonUrl(remoteUrl || assetId)
+      ? (Math.max(4, footprint) as FootprintSize)
+      : footprint;
+    const fpUnits = Math.max(0.5, previewFootprint || 1) * TILE_SIZE;
     const tilePad = new THREE.Mesh(
       new THREE.BoxGeometry(fpUnits, 0.04, fpUnits),
       new THREE.MeshStandardMaterial({
@@ -271,7 +291,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     let dragActive = false;
     let lastX = 0;
     let lastY = 0;
-    let userYaw = showFrontIndicator ? 0.32 : 0.38;
+    let userYaw = showFrontIndicator ? 0.32 : portrait ? -0.14 : 0.38;
     let userPitch = 0.0;
 
     const onPointerDown = (e: PointerEvent) => {
@@ -311,11 +331,24 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
           modularEquipment?.race && isQuaterniusModularUrl(remoteUrl || assetId)
             ? getRaceUrl(modularEquipment.race)
             : remoteUrl;
+        const isDragon = isQuaterniusDragonUrl(effectiveUrl || assetId);
         let sourceObj = rawObject || null;
         if (!sourceObj) {
-          sourceObj = await loadAndParseAsset(format, assetId, effectiveUrl);
+          const dragonSourceUrl = isDragon
+            ? '/models/quaternius/monsters/dragon.glb'
+            : effectiveUrl;
+          sourceObj = await loadAndParseAsset(
+            isDragon ? 'glb' : format,
+            assetId,
+            dragonSourceUrl
+          );
         }
         if (cancelled || !sourceObj) return;
+        if (isDragon) {
+          const bat = await loadAndParseAsset('glb', undefined, '/models/quaternius/monsters/bat.glb');
+          addBatFlightToDragon(sourceObj, bat);
+          if (cancelled) return;
+        }
 
         const srcStr = effectiveUrl || assetId || '';
         if (!isPropOnly && isQuaterniusModularUrl(srcStr)) {
@@ -337,12 +370,16 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
         }
 
         if (showBase && !isPropOnly) {
-          const base = createMiniBase(footprint, color, baseStyle || 'rune');
+          const base = createMiniBase(
+            previewFootprint,
+            color,
+            baseStyle || 'rune'
+          );
           turret.add(base);
         }
 
         const { normalizedRoot } = normalizeAndDimensionModel(sourceObj, {
-          footprint,
+          footprint: previewFootprint,
           scaleMultiplier,
           fixZUp,
           modelRotX,
@@ -352,8 +389,9 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
           finish,
           color,
           isPropOnly,
-          enableWalkAnimation: isModularModel,
+          enableWalkAnimation: isModularModel || isDragon,
         });
+        if (isDragon) enhanceDragonwildsCreatureLook(normalizedRoot);
         turret.add(normalizedRoot);
         activeAnimControl = (normalizedRoot.userData?.animControl as MiniAnimationControl) || null;
         animControlRef.current = activeAnimControl;
@@ -380,8 +418,17 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
 
         const maxDim = Math.max(fpUnits * (showFrontIndicator ? 1.3 : 1.05), size.x, size.y, size.z, 0.85);
         const dist = maxDim * 1.95;
-        camera.position.set(0, center.y + maxDim * 0.72, dist);
-        camera.lookAt(0, Math.max(0.28, center.y * 0.92), 0);
+        const height = normalizedRoot.userData.normalizedHeight;
+        if (hero && height && !showFrontIndicator && (portrait || !autoRotate)) {
+          // Keep the face in frame regardless of weapon length and stature.
+          const tall = modularEquipment?.adornment === 'antlers' || modularEquipment?.race?.startsWith('tiefling');
+          const y = (showBase ? 0.085 : 0) + height * (portrait ? (tall ? 0.94 : 0.89) : 0.535);
+          camera.position.set(0, y + height * (portrait ? 0.04 : 0.17), height * (portrait ? 0.76 : 2.07));
+          camera.lookAt(0, y, 0);
+        } else {
+          camera.position.set(0, center.y + maxDim * 0.72, dist);
+          camera.lookAt(0, Math.max(0.28, center.y * 0.92), 0);
+        }
         setLoading(false);
       } catch (err) {
         if (cancelled) return;
@@ -466,6 +513,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     collisionWidth,
     collisionDepth,
     sizePx,
+    portrait,
     modularSig,
   ]);
 
@@ -483,7 +531,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     return (
       <div
         className={`relative flex items-center justify-center rounded-xl bg-[#0c1018] border border-stone-700/80 overflow-hidden shrink-0 ${className}`}
-        style={{ width: sizePx, height: sizePx }}
+        style={{ width: `min(100%, ${sizePx}px)`, maxWidth: sizePx, aspectRatio: '1 / 1' }}
         title={label || 'Previa do Tazo'}
       >
         {imgSrc ? (
@@ -503,7 +551,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
   return (
     <div
       className={`relative rounded-xl bg-[#0c1018] border border-stone-700/80 overflow-hidden shrink-0 select-none ${className}`}
-      style={{ width: sizePx, height: sizePx }}
+      style={{ width: `min(100%, ${sizePx}px)`, maxWidth: sizePx, aspectRatio: '1 / 1' }}
       title={label ? `${label} (arraste para girar)` : 'Arraste para girar o preview 3D'}
     >
       <div ref={hostRef} className="w-full h-full" />

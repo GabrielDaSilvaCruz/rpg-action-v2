@@ -136,6 +136,7 @@ type RoleArchetype =
   | 'dwarf'
   | 'guard'
   | 'innkeeper'
+  | 'merchant'
   | 'blacksmith'
   | 'mage'
   | 'rogue'
@@ -146,6 +147,9 @@ type RoleArchetype =
   | 'warrior';
 
 function detectArchetype(mini: MiniatureData): RoleArchetype {
+  const stationKind = mini.adventureStation?.kind;
+  if (stationKind === 'merchant') return 'merchant';
+  if (stationKind === 'blacksmith') return 'blacksmith';
   const sheet = (mini.sheet || {}) as Record<string, unknown>;
   const blob = norm(
     [
@@ -156,6 +160,7 @@ function detectArchetype(mini: MiniatureData): RoleArchetype {
       String(sheet.classOrRole || ''),
     ].join(' ')
   );
+  if (/\b(mercador|mercadora|comerciante|vendedor|vendedora|lojista|merchant|mascate|feirante)\b/.test(blob)) return 'merchant';
   if (/\b(taverneir|estalajadeir|innkeeper|garcom|bardo)\b/.test(blob)) return 'innkeeper';
   if (/\b(ferreir|blacksmith|forja|runesmith)\b/.test(blob)) return 'blacksmith';
   if (/\b(guarda|paladin|cavaleiro|guard|oathkeeper|kingslayer|rei|king)\b/.test(blob)) return 'guard';
@@ -191,10 +196,16 @@ const AMBIENT_LINES: Record<RoleArchetype, readonly string[]> = {
     'Sempre chegam histórias novas por essa porta.',
     'Se quiser descansar ou beber algo, é só chamar.',
   ],
+  merchant: [
+    'Heh heh heh... o que vai comprar hoje, estranho?',
+    'Tenho mercadoria rara sob o manto... chegue mais perto, estranho.',
+    'Se tiver saque ou tesouro sobrando, eu pago um preço justo!',
+    'Bons negócios mantêm a gente vivo por estas bandas, heh heh...',
+  ],
   blacksmith: [
-    'Preciso manter a bigorna quente e as lâminas afiadas.',
-    'Ferro bom pede paciência e braço firme.',
-    'Se sua arma estiver cega, traga aqui.',
+    'A forja está ardendo! Traga couro ou minério que eu bato aço de verdade.',
+    'Heh... uma armadura bem temperada vale mais que mil rezas na masmorra.',
+    'Precisa reforçar o equipamento ou negociar na bigorna? Chegue mais, estranho!',
   ],
   mage: [
     'As correntes arcanas estão agitadas hoje...',
@@ -241,6 +252,17 @@ export function planAutonomousThinkNlp(req: ThinkRequest): ThinkResult {
   const hurt = isHurt(req.speaker);
   const seed = hashStr(`${req.roomId}:${req.speaker.id}:${Math.floor(Date.now() / 15000)}`);
   const roll = (seed % 100) / 100;
+
+  // Mercadores e ferreiros permanecem junto ao posto para atender clientes.
+  if ((role === 'merchant' || role === 'blacksmith') && !req.speaker.recruitedByUserId) {
+    const say = roll > 0.66 ? limitNpcSpeech(pick(AMBIENT_LINES[role], seed >> 6)) : undefined;
+    return {
+      action: 'stay',
+      say,
+      seconds: 26 + (seed % 18),
+      thought: role === 'merchant' ? 'Atendendo a barraca e chamando fregueses.' : 'Mantendo a forja acesa no posto.',
+    };
+  }
 
   // Ferido e tem cama perto -> descansar
   if (hurt && req.hasBed) {
@@ -354,9 +376,14 @@ export function generateNpcReplyNlp(req: DialogueRequest): string {
         `Seja bem-vindo, ${otherName}! Sente-se, tem bebida quente e novidades frescas.`,
         `Ora, olá ${otherName}! O que vai querer hoje?`,
       ],
+      merchant: [
+        `Bem-vindo, estranho! Heh heh heh... o que está comprando hoje, ${otherName}?`,
+        `Ora, ora... chegue mais perto, ${otherName}! Tenho coisas raras à venda sob o manto.`,
+        `Boas-vindas ao balcão, estranho! Compro seu saque e vendo o que mantém você vivo.`,
+      ],
       blacksmith: [
-        `Olá, ${otherName}! Precisa afiar uma lâmina ou forjar algo resistente?`,
-        `Salve, ${otherName}! Cuidado com as faíscas — o que procura?`,
+        `Bem-vindo à forja, estranho! Heh... o que vamos martelar ou reforçar hoje, ${otherName}?`,
+        `Salve, ${otherName}! O fogo está quente e o martelo pronto — traga couro, minério e ouro!`,
       ],
       mage: [
         `Saudações, ${otherName}. Senti sua presença antes mesmo de chegar.`,
@@ -391,6 +418,28 @@ export function generateNpcReplyNlp(req: DialogueRequest): string {
 
   // 3. Despedida
   if (/\b(tchau|adeus|ate logo|ate mais|falou|vou indo|ate breve)\b/.test(text)) {
+    if (role === 'merchant') {
+      return limitNpcSpeech(
+        pick(
+          [
+            `Heh heh heh... volte sempre, estranho!`,
+            `Até a próxima, ${otherName}! Guarde bem esse ouro e volte inteiro.`,
+          ],
+          seed
+        )
+      );
+    }
+    if (role === 'blacksmith') {
+      return limitNpcSpeech(
+        pick(
+          [
+            `Volte quando sua lâmina cegar ou precisar de aço novo, estranho!`,
+            `Vá firme, ${otherName}! Se o escudo rachar, a forja vai estar acesa.`,
+          ],
+          seed
+        )
+      );
+    }
     return limitNpcSpeech(
       pick(
         [
@@ -405,6 +454,12 @@ export function generateNpcReplyNlp(req: DialogueRequest): string {
 
   // 4. Agradecimento
   if (/\b(obrigad|valeu|agradec|grato|grata)\b/.test(text)) {
+    if (role === 'merchant') {
+      return limitNpcSpeech(`Heh heh heh... obrigado você, estranho! É sempre um prazer fazer negócios.`);
+    }
+    if (role === 'blacksmith') {
+      return limitNpcSpeech(`Disponha, ${otherName}! Cuide bem desse aço que ele cuida de você.`);
+    }
     return limitNpcSpeech(
       pick(
         [
@@ -483,13 +538,32 @@ export function generateNpcReplyNlp(req: DialogueRequest): string {
     );
   }
 
-  // 10. Comprar / vender / itens / arma / bebida
-  if (/\b(comprar|vender|preco|item|espada|arco|pocao|cerveja|bebida|comida|armadura|forja)\b/.test(text)) {
+  // 10. Comprar / vender / negociar / itens / arma / bebida / forja
+  if (/\b(comprar|vender|preco|desconto|negoci|barganh|item|itens|loja|mercadoria|espada|arco|pocao|cerveja|bebida|comida|armadura|forja|couro|minerio|ferro|prata|escudo)\b/.test(text)) {
+    if (role === 'merchant') {
+      return limitNpcSpeech(
+        pick(
+          [
+            'Heh heh heh... tenho poções, mantimentos, ferramentas e pago bem pela sua pilhagem! Podemos até negociar o preço se tiver boa lábia, estranho.',
+            'O que está comprando — ou vendendo — hoje, estranho? Abra o balcão comigo e vamos fechar negócio!',
+          ],
+          seed
+        )
+      );
+    }
     if (role === 'innkeeper') {
       return limitNpcSpeech('Temos hidromel gelado, ensopado quente e quartos limpos — é só puxar uma cadeira!');
     }
     if (role === 'blacksmith') {
-      return limitNpcSpeech('Posso reforçar sua armadura e afiar sua lâmina. Aço de primeira qualidade!');
+      return limitNpcSpeech(
+        pick(
+          [
+            'Posso curtir couro e forjar armaduras de couro, ferro ou prata na hora! Se souber negociar, até conversamos sobre o ouro, estranho.',
+            'Traga seu couro e minério para a bigorna! Aqui só sai aço firme de verdade.',
+          ],
+          seed
+        )
+      );
     }
     return limitNpcSpeech('Não sou mercador, mas se encontrar bom equipamento na viagem, guarde bem.');
   }

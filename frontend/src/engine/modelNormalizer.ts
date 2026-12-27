@@ -33,7 +33,7 @@ const MAX_MODEL_TEXTURE_DIM = 512;
 const MAX_PARSED_MODEL_CACHE = 96;
 const MAX_CONCURRENT_MODEL_LOADS = 2;
 let activeModelLoads = 0;
-const pendingModelLoadSlots: Array<() => void> = [];
+const pendingModelLoadSlots: Array<{ key: string; priority: boolean; start: () => void }> = [];
 const stlLoader = new STLLoader();
 
 export type ModelLodLevel = 'high' | 'medium' | 'low';
@@ -66,7 +66,7 @@ export function resolveModelLodSource(
     : { assetId: variant, remoteUrl, level };
 }
 
-async function acquireModelLoadSlot(): Promise<void> {
+async function acquireModelLoadSlot(key: string, priority: boolean): Promise<void> {
   if (activeModelLoads < MAX_CONCURRENT_MODEL_LOADS) {
     activeModelLoads += 1;
     return;
@@ -74,13 +74,14 @@ async function acquireModelLoadSlot(): Promise<void> {
 
   // The active count includes slots reserved for queued callers. release keeps
   // the count unchanged when handing a slot directly to the next waiter.
-  await new Promise<void>((resolve) => pendingModelLoadSlots.push(resolve));
+  await new Promise<void>((start) => pendingModelLoadSlots.push({ key, priority, start }));
 }
 
 function releaseModelLoadSlot() {
-  const next = pendingModelLoadSlots.shift();
-  if (next) {
-    next();
+  if (pendingModelLoadSlots.length) {
+    const firstPriority = pendingModelLoadSlots.findIndex(item => item.priority);
+    const [next] = pendingModelLoadSlots.splice(Math.max(0, firstPriority), 1);
+    next.start();
   } else {
     activeModelLoads = Math.max(0, activeModelLoads - 1);
   }
@@ -610,7 +611,8 @@ export async function parseRawModel(
 export async function loadAndParseAsset(
   format: ModelFormat,
   assetId?: string,
-  remoteUrl?: string
+  remoteUrl?: string,
+  priority = false
 ): Promise<THREE.Object3D> {
   const cacheKey = remoteUrl || assetId || '';
   if (!cacheKey) {
@@ -625,10 +627,17 @@ export async function loadAndParseAsset(
   }
 
   const existingLoad = inFlightModelLoads.get(cacheKey);
-  if (existingLoad) return existingLoad;
+  if (existingLoad) {
+    // An NPC may already have queued the same outfit as the local player.
+    if (priority) {
+      const pending = pendingModelLoadSlots.find(item => item.key === cacheKey);
+      if (pending) pending.priority = true;
+    }
+    return existingLoad;
+  }
 
   const task = (async () => {
-    await acquireModelLoadSlot();
+    await acquireModelLoadSlot(cacheKey, priority);
     try {
       // Re-check after waiting: another request may have completed this asset
       // while this call was queued behind two larger models.
@@ -680,8 +689,6 @@ export interface MiniAnimationControl {
   getSitEnterProgress?: () => number;
   getSitExitProgress?: () => number;
   isDancing?: () => boolean;
-  isSheathing?: () => boolean;
-  getSheathPhase?: () => number;
   isWalking: boolean;
   isTalking: boolean;
   setWalking: (walking: boolean) => void;
@@ -703,6 +710,7 @@ export interface MiniAnimationControl {
   setSitting?: (sitting: boolean) => void;
   /** Postura deitada com transicao fluida (LayToIdle reverso para deitar, normal para levantar). */
   setLying?: (lying: boolean) => void;
+  setBedProgress?: (progress: number) => void;
   /** Postura agachada (furtiva, parado ou andando). */
   setCrouching?: (crouching: boolean) => void;
   /** Estado no ar durante pulo (toca Jump_Start -> Jump_Loop e ao cair toca Jump_Land). */
@@ -711,10 +719,10 @@ export interface MiniAnimationControl {
   playPickup?: () => boolean;
   /** Toca animacao de beber pocao / consumir item uma vez. */
   playConsume?: () => boolean;
-  /** Toca animacao procedural de guardar/retirar espada e escudo sobre os ombros. */
-  playSheath?: () => boolean;
   /** Toca emote ou acao pontual (rolar, dancar, interagir). */
   playEmote?: (kind: 'roll' | 'dance' | 'interact') => boolean;
+  /** Ações de sobrevivência e coleta, com clipe nativo do modelo quando existe. */
+  playActivity?: (kind: 'fishCast' | 'fishReel' | 'hunt' | 'skin' | 'mine' | 'forage' | 'craft' | 'persuade') => boolean;
   /** Jeito de andar: 0 = masculino (quadril travado), 1 = feminino (mais rebolado). */
   setGaitStyle?: (femininity: number) => void;
   /** Velocidade de giro do corpo (rad/s, + = esquerda): passinhos ao virar parado, olhar na curva. */
@@ -787,6 +795,7 @@ export function normalizeAndDimensionModel(
     const sitEnterClip = pick(/^sit_enter$/i, /sitting.?enter/i);
     const sitExitClip = pick(/^sit_exit$/i, /sitting.?exit/i);
     const directLieDownClip = pick(/^lay_down$/i, /idle.?to.?lay/i);
+    const bedClip = pick(/^bed_rest$/i);
     const layToIdleClip = pick(/^lay_to_idle$/i, /lay.?to.?idle/i);
     const crouchWalkClip = pick(/^crouch_walk$/i, /crouch.?fwd|crouch.?walk/i);
     const crouchIdleClip = pick(/^crouch_idle$/i, /crouch.?idle|agach/i);
@@ -794,6 +803,13 @@ export function normalizeAndDimensionModel(
     const consumeSeatedClip = pick(/^consume_seated$/i);
     const consumeClip = pick(/^consume_potion$/i, /consume|drink|beber/i);
     const interactClip = pick(/^interact_action$/i, /^interact$/i);
+    const fishCastClip = pick(/^fish_cast$/i, /fish.*(cast|throw)|cast.*(line|rod)|pesca.*lan[cç]/i);
+    const fishReelClip = pick(/^fish_reel$/i, /fish.*(reel|pull)|reel.*fish|pull.*line/i);
+    const skinClip = pick(/^skin_animal$/i, /skin|harvest|carve|butcher/i);
+    const mineClip = pick(/^mine_action$/i, /^(mine|mining)(?:$|[_ .-])|pickaxe|chop.*rock/i);
+    const forageClip = pick(/^forage_action$/i, /forage|gather|collect.*fruit/i);
+    const craftClip = pick(/^craft_action$/i, /craft|smith|hammer|forge/i);
+    const persuadeClip = pick(/^persuade_action$/i, /persuad|convince|social.*gesture/i);
     const rollClip = pick(/^roll_action$/i, /^roll$/i);
     const jumpStartClip = pick(/^jump_start$/i, /jump.?start/i);
     const jumpLoopClip = pick(/^jump_loop$/i, /jump.?loop/i);
@@ -809,6 +825,9 @@ export function normalizeAndDimensionModel(
       return found ?? null;
     };
     const sprintClip = pick(/^sprint$/i, /sprint/i);
+    // Monstros voadores ficam em voo contínuo: o clipe de bater asas serve tanto
+    // como idle quanto como locomoção, evitando o passo procedural humanoide.
+    const flightClip = clips.find((c) => /fly|flight|flying/i.test(c.name)) || null;
     const runClip = options.runClipName
       ? pickByName(options.runClipName)
       : pick(/^running/i, /run|jog|corr(er|e|endo)/i);
@@ -816,11 +835,13 @@ export function normalizeAndDimensionModel(
       ? pickByName(options.walkClipName)
       : pick(/^walking_a$/i) ||
         pick(/walk|andando|caminh/i) ||
-        pick(/stride|march|move/i);
+        pick(/stride|march|move/i) ||
+        pick(/fly|flight|flying/i);
     const idleClip =
       pick(/^idle$/i) ||
       pick(/^idle/i) ||
       pick(/idle|breath|stand|respir|parado/i) ||
+      flightClip ||
       clips.find((c) => !used.has(c)) ||
       clips[0];
 
@@ -840,6 +861,7 @@ export function normalizeAndDimensionModel(
       const sitTalkAction = actionOf(sitTalkClip);
       const sitEnterAction = actionOf(sitEnterClip);
       const sitExitAction = actionOf(sitExitClip);
+      const bedAction = actionOf(bedClip);
       // Prefere o clipe original IdleToLay se a versão do catálogo o trouxer.
       // A edição Standard instalada tem apenas LayToIdle, então o fallback é
       // uma cópia reversa independente do clipe de levantar.
@@ -854,6 +876,13 @@ export function normalizeAndDimensionModel(
       const consumeSeatedAction = actionOf(consumeSeatedClip);
       const consumeAction = actionOf(consumeClip);
       const interactAction = actionOf(interactClip);
+      const fishCastAction = actionOf(fishCastClip);
+      const fishReelAction = actionOf(fishReelClip);
+      const skinAction = actionOf(skinClip);
+      const mineAction = actionOf(mineClip);
+      const forageAction = actionOf(forageClip);
+      const craftAction = actionOf(craftClip);
+      const persuadeAction = actionOf(persuadeClip);
       const rollAction = actionOf(rollClip);
       const jumpStartAction = actionOf(jumpStartClip);
       const jumpLoopAction = actionOf(jumpLoopClip);
@@ -866,11 +895,19 @@ export function normalizeAndDimensionModel(
         deathAction,
         sitEnterAction,
         sitExitAction,
+        bedAction,
         lieDownAction,
         standUpAction,
         pickupAction,
         consumeAction,
         interactAction,
+        fishCastAction,
+        fishReelAction,
+        skinAction,
+        mineAction,
+        forageAction,
+        craftAction,
+        persuadeAction,
         rollAction,
         jumpStartAction,
         jumpLandAction,
@@ -923,10 +960,6 @@ export function normalizeAndDimensionModel(
         let headBone: THREE.Bone | null = null;
         let neckBone: THREE.Bone | null = null;
         let spineBone: THREE.Bone | null = null;
-        let upperArmL: THREE.Bone | null = null;
-        let lowerArmL: THREE.Bone | null = null;
-        let upperArmR: THREE.Bone | null = null;
-        let lowerArmR: THREE.Bone | null = null;
         if (rawObject.userData?.__isQuaterniusModular) {
           inner.traverse((obj) => {
             if (!(obj as THREE.Bone).isBone) return;
@@ -935,21 +968,10 @@ export function normalizeAndDimensionModel(
             if (!headBone && n === 'head') headBone = bone;
             if (!neckBone && n === 'neck_01') neckBone = bone;
             if (!spineBone && n === 'spine_02') spineBone = bone;
-            if (!upperArmL && n === 'upperarm_l') upperArmL = bone;
-            if (!lowerArmL && n === 'lowerarm_l') lowerArmL = bone;
-            if (!upperArmR && n === 'upperarm_r') upperArmR = bone;
-            if (!lowerArmR && n === 'lowerarm_r') lowerArmR = bone;
           });
         }
         const procQ = new THREE.Quaternion();
-        const procQ2 = new THREE.Quaternion();
         const procEuler = new THREE.Euler(0, 0, 0, 'YXZ');
-        const axisX = new THREE.Vector3(1, 0, 0);
-        const axisZ = new THREE.Vector3(0, 0, 1);
-        let sheathActive = false;
-        let sheathProgress = 0;
-        const SHEATH_DURATION = 0.56;
-
         let walkScale = 1;
         let runScale = 1;
         let sprintScale = 1;
@@ -977,6 +999,7 @@ export function normalizeAndDimensionModel(
                             : 1;
         const resolveAction = (): THREE.AnimationAction | null => {
           if (deadState && deathAction) return deathAction;
+          if (lyingState && bedAction) return bedAction;
           if (lyingState && lieDownAction) return lieDownAction;
           if (oneShot) return oneShot;
           if (airborneState && (jumpLoopAction || jumpStartAction)) {
@@ -1049,8 +1072,8 @@ export function normalizeAndDimensionModel(
           hasDeathClip: Boolean(deathAction),
           hasLyingClip: Boolean(lieDownAction && standUpAction),
           hasJumpClip: Boolean(jumpStartAction || jumpLoopAction),
-          isStandingUp: () => oneShot === standUpAction || oneShot === sitExitAction,
-          isSittingDown: () => oneShot === sitEnterAction,
+          isStandingUp: () => !!oneShot && (oneShot === standUpAction || oneShot === sitExitAction),
+          isSittingDown: () => !!oneShot && oneShot === sitEnterAction,
           getSitEnterProgress: () => {
             if (!sittingState) return 0;
             if (oneShot === sitEnterAction && sitEnterAction) {
@@ -1066,9 +1089,7 @@ export function normalizeAndDimensionModel(
             }
             return 1;
           },
-          isDancing: () => oneShot === danceAction,
-          isSheathing: () => sheathActive,
-          getSheathPhase: () => (sheathActive ? Math.min(1, sheathProgress) : 1),
+          isDancing: () => !!danceAction && oneShot === danceAction,
           get isWalking() {
             return walkingState;
           },
@@ -1126,48 +1147,7 @@ export function normalizeAndDimensionModel(
             }
           },
           applyProceduralLayer(dt: number) {
-            if (deadState) {
-              sheathActive = false;
-              return;
-            }
-            if (sheathActive) {
-              sheathProgress += dt / SHEATH_DURATION;
-              if (sheathProgress >= 1) {
-                sheathActive = false;
-                sheathProgress = 0;
-              } else {
-                const raw = Math.sin(sheathProgress * Math.PI);
-                const w = raw * raw * (3 - 2 * raw);
-                // Braço direito sobe por cima do ombro para guardar/retirar espada nas costas
-                if (upperArmR) {
-                  procQ.setFromAxisAngle(axisX, 2.5 * w);
-                  procQ2.setFromAxisAngle(axisZ, -0.18 * w);
-                  upperArmR.quaternion.multiply(procQ.multiply(procQ2));
-                }
-                if (lowerArmR) {
-                  procQ.setFromAxisAngle(axisX, 1.72 * w);
-                  lowerArmR.quaternion.multiply(procQ);
-                }
-                // Braço esquerdo sobe por cima do ombro esquerdo para guardar/retirar escudo
-                if (upperArmL) {
-                  procQ.setFromAxisAngle(axisX, 2.3 * w);
-                  procQ2.setFromAxisAngle(axisZ, -0.12 * w);
-                  upperArmL.quaternion.multiply(procQ.multiply(procQ2));
-                }
-                if (lowerArmL) {
-                  procQ.setFromAxisAngle(axisX, 1.7 * w);
-                  lowerArmL.quaternion.multiply(procQ);
-                }
-                if (spineBone) {
-                  procEuler.set(-0.07 * w, -0.12 * w, 0);
-                  spineBone.quaternion.multiply(procQ.setFromEuler(procEuler));
-                }
-                if (headBone) {
-                  procEuler.set(0.05 * w, -0.14 * w, 0);
-                  headBone.quaternion.multiply(procQ.setFromEuler(procEuler));
-                }
-              }
-            }
+            if (deadState) return;
             if (lyingState || sittingState) {
               turnRateSmooth = 0;
               return;
@@ -1218,6 +1198,10 @@ export function normalizeAndDimensionModel(
               }
             }
           },
+          setBedProgress: bedAction ? (progress: number) => {
+            bedAction.paused = true;
+            bedAction.time = Math.min(0.99999, progress);
+          } : undefined,
           setLying(lying: boolean) {
             if (lying === lyingState) return;
             lyingState = lying;
@@ -1225,7 +1209,7 @@ export function normalizeAndDimensionModel(
               oneShot = null;
               transition(0.25);
             } else {
-              if (standUpAction && !walkingState && !deadState) {
+              if (!bedAction && standUpAction && !walkingState && !deadState) {
                 playOnce(standUpAction, 0.18);
               } else {
                 oneShot = null;
@@ -1271,12 +1255,6 @@ export function normalizeAndDimensionModel(
             }
             return playOnce(consumeAction || interactAction, 0.12);
           },
-          playSheath() {
-            if (deadState) return false;
-            sheathActive = true;
-            sheathProgress = 0;
-            return true;
-          },
           playEmote(kind: 'roll' | 'dance' | 'interact') {
             const act =
               kind === 'roll'
@@ -1284,6 +1262,24 @@ export function normalizeAndDimensionModel(
                 : kind === 'dance'
                   ? danceAction
                   : interactAction;
+            return playOnce(act, 0.12);
+          },
+          playActivity(kind: 'fishCast' | 'fishReel' | 'hunt' | 'skin' | 'mine' | 'forage' | 'craft' | 'persuade') {
+            const act = kind === 'fishCast'
+              ? fishCastAction
+              : kind === 'fishReel'
+                ? fishReelAction
+                : kind === 'hunt'
+                  ? attackActions[0] || interactAction
+                  : kind === 'skin'
+                    ? skinAction || pickupAction || interactAction
+                    : kind === 'mine'
+                      ? mineAction
+                      : kind === 'forage'
+                        ? forageAction || pickupAction || interactAction
+                        : kind === 'craft'
+                          ? craftAction || interactAction
+                          : persuadeAction || talkAction || interactAction;
             return playOnce(act, 0.12);
           },
           playAttack() {
@@ -1434,20 +1430,19 @@ export function normalizeAndDimensionModel(
   });
 
   const isQuaterniusModular = Boolean(rawObject.userData?.__isQuaterniusModular);
-  // Oculta armas acopladas nas maos durante a medicao do bounding box para que uma
-  // lanca ou Claymore longa nunca encolha o personagem nem desloque o centro dos pes.
-  const hiddenWeaponNodes: THREE.Object3D[] = [];
-  if (isQuaterniusModular) {
-    inner.traverse((ch) => {
-      if (ch.userData?.__modularWeapon && ch.visible) {
-        ch.visible = false;
-        hiddenWeaponNodes.push(ch);
-      }
-    });
-  }
-
-  inner.updateMatrixWorld(true);
-  const rawBox = new THREE.Box3().setFromObject(inner);
+  // Box3.setFromObject inclui os filhos invisíveis. Use só as partes do
+  // corpo para que lanças, galhadas e asas não alterem o pivô nem a altura.
+  const measureBody = () => {
+    inner.updateMatrixWorld(true);
+    const box = new THREE.Box3();
+    if (isQuaterniusModular) {
+      inner.traverse(node => {
+        if ((node as THREE.Mesh).isMesh && /^Base_/.test(node.name)) box.expandByObject(node);
+      });
+    }
+    return box.isEmpty() ? box.setFromObject(inner) : box;
+  };
+  const rawBox = measureBody();
   const rawSize = new THREE.Vector3();
   const rawCenter = new THREE.Vector3();
   rawBox.getSize(rawSize);
@@ -1488,10 +1483,9 @@ export function normalizeAndDimensionModel(
   const finalScale = baseScale * (options.scaleMultiplier || 1);
 
   inner.scale.multiplyScalar(finalScale);
-  inner.updateMatrixWorld(true);
-
-  // Re-compute bounding box after scaling so bottom-center rests cleanly on 0 or base top
-  const scaledBox = new THREE.Box3().setFromObject(inner);
+  const frame = isQuaterniusModular && rawObject.userData.heroFrame;
+  if (frame) inner.scale.multiply(new THREE.Vector3(frame.width, frame.height, frame.width));
+  const scaledBox = measureBody();
   const scaledCenter = new THREE.Vector3();
   const scaledSize = new THREE.Vector3();
   scaledBox.getCenter(scaledCenter);
@@ -1503,15 +1497,11 @@ export function normalizeAndDimensionModel(
   inner.position.z -= scaledCenter.z;
   inner.position.y += baseOffsetY - scaledBox.min.y + wallMountOffsetY;
 
-  // Restaura a visibilidade das armas acopladas apos centralizar o corpo
-  for (const w of hiddenWeaponNodes) {
-    w.visible = true;
-  }
-
   wrapper.add(inner);
   // Usado por posturas que giram o modelo em torno do pivô dos pés. Ao
   // deitar, metade desta altura compensa o corpo para mantê-lo centralizado.
   wrapper.userData.normalizedHeight = scaledSize.y;
+  if (frame) wrapper.userData.heroHeight = scaledSize.y;
   if (animControl) {
     wrapper.userData.animControl = animControl;
   }

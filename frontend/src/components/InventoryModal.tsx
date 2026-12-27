@@ -187,16 +187,30 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       hp: nextHp,
       inventory: nextInv,
       weaponsDrawn: false,
-      heldDrink: {
-        kind: url.includes('chalice.glb') ? 'wine' : url.includes('mug.glb') ? 'beer' : 'potion',
-        name: item.name,
-        modelUrl: url,
-        healHp: heal,
-        sipsLeft: 1,
+      heldDrink: null,
+      actionAnim: { kind: 'consume', seq: Date.now(), drinkUrl: url },
+    });
+    notify(`Bebeu ${item.name}! PV: ${nextHp}/${mini.maxHp}`);
+  };
+
+  const handleEatFood = (item: InventoryItem) => {
+    if (!canEdit || !item.foodValue) return;
+    const current = mini.survival || { hunger: 100, energy: 100, hydration: 100, lastUpdated: Date.now() };
+    const nextHunger = Math.min(100, Math.max(0, current.hunger) + item.foodValue);
+    const nextInv = rawInventory
+      .map((entry) => entry.id === item.id ? { ...entry, quantity: (entry.quantity || 1) - 1 } : entry)
+      .filter((entry) => (entry.quantity || 0) > 0);
+    onUpdateMini(mini.id, {
+      inventory: nextInv,
+      survival: {
+        ...current,
+        hunger: nextHunger,
+        hydration: Math.min(100, (current.hydration ?? 100) + (item.waterValue || 0)),
+        lastUpdated: Date.now(),
       },
       actionAnim: { kind: 'consume', seq: Date.now() },
     });
-    notify(`Bebeu ${item.name}! PV: ${nextHp}/${mini.maxHp}`);
+    notify(`Comeu ${item.name}. Fome: ${Math.round(nextHunger)}%.`);
   };
 
   const handleToggleEquip = (item: InventoryItem, forceHand?: 'right' | 'left') => {
@@ -328,7 +342,9 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   };
 
   const handlePrimaryAction = (item: InventoryItem) => {
-    if (item.kind === 'potion_hp' || item.kind === 'potion_mp') {
+    if (item.foodValue && item.kind === 'misc') {
+      handleEatFood(item);
+    } else if (item.kind === 'potion_hp' || item.kind === 'potion_mp') {
       handleUsePotion(item);
     } else {
       handleToggleEquip(item);
@@ -398,20 +414,20 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       className={
         embedded
           ? 'flex-1 min-h-0 flex flex-col overflow-hidden bg-[#0a0d13] text-stone-100'
-          : 'w-full max-w-5xl h-[82vh] max-h-[680px] bg-[#0a0d13]/95 border border-stone-600/70 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-stone-100'
+          : 'w-full max-w-5xl h-[min(90dvh,720px)] max-h-[90dvh] bg-[#0a0d13]/95 border border-stone-600/70 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-stone-100'
       }
       onClick={(e) => e.stopPropagation()}
     >
       {/* Top bar estilo Skyrim (somente no modal independente) */}
       {!embedded && (
-        <div className="flex items-center justify-between px-5 py-3 border-b border-stone-800 bg-gradient-to-r from-[#0e131c] via-[#131924] to-[#0e131c]">
-          <div className="flex items-center gap-3">
-            <Backpack className="w-5 h-5 text-amber-300" />
-            <div>
-              <h3 className="text-sm font-bold tracking-[0.14em] uppercase text-stone-100">
+        <div className="shrink-0 flex items-center justify-between gap-2 px-3 sm:px-5 py-3 border-b border-stone-800 bg-gradient-to-r from-[#0e131c] via-[#131924] to-[#0e131c]">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <Backpack className="w-5 h-5 text-amber-300 shrink-0" />
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold tracking-[0.12em] uppercase text-stone-100 truncate">
                 Bolsa — {mini.name}
               </h3>
-              <p className="text-[11px] text-stone-400">
+              <p className="text-[11px] text-stone-400 truncate">
                 Escolha o item para inspecionar em 3D, equipar nas mãos, beber poção ou largar no chão
               </p>
             </div>
@@ -419,7 +435,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 cursor-pointer"
+            className="p-1.5 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 cursor-pointer shrink-0"
             title="Fechar Bolsa (I ou Esc)"
           >
             <X className="w-4 h-4" />
@@ -427,10 +443,10 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         </div>
       )}
 
-        {/* 3 Colunas estilo Skyrim */}
-        <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[190px_1fr_310px] overflow-hidden">
+        {/* 3 Colunas estilo Skyrim (empilhadas com scroll no mobile/tablet) */}
+        <div className="flex-1 min-h-0 flex flex-col overflow-y-auto md:grid md:grid-cols-[170px_minmax(0,1fr)_270px] lg:grid-cols-[190px_minmax(0,1fr)_310px] md:overflow-hidden">
           {/* Coluna 1: Categorias */}
-          <div className="border-b md:border-b-0 md:border-r border-stone-800/90 bg-[#0c1018] p-2.5 flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto">
+          <div className="shrink-0 border-b md:border-b-0 md:border-r border-stone-800/90 bg-[#0c1018] p-2 flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto">
             {categories.map((cat) => {
               const Icon = cat.icon;
               const active = category === cat.id;
@@ -439,24 +455,24 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                   key={cat.id}
                   type="button"
                   onClick={() => setCategory(cat.id)}
-                  className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs tracking-wide transition-colors cursor-pointer shrink-0 ${
+                  className={`flex items-center justify-between gap-2 px-2.5 sm:px-3 py-2 rounded-lg text-xs tracking-wide transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
                     active
-                      ? 'bg-stone-100/10 text-amber-200 font-bold border-l-2 border-amber-400'
+                      ? 'bg-stone-100/10 text-amber-200 font-bold border-b-2 md:border-b-0 md:border-l-2 border-amber-400'
                       : 'text-stone-400 hover:text-stone-100 hover:bg-stone-800/40'
                   }`}
                 >
-                  <span className="flex items-center gap-2">
-                    <Icon className="w-3.5 h-3.5" />
-                    <span>{cat.label}</span>
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{cat.label}</span>
                   </span>
-                  <span className="text-[10px] font-mono text-stone-500">{cat.count}</span>
+                  <span className="text-[10px] font-mono text-stone-500 shrink-0">{cat.count}</span>
                 </button>
               );
             })}
           </div>
 
           {/* Coluna 2: Lista de Itens */}
-          <div className="border-b md:border-b-0 md:border-r border-stone-800/90 bg-[#0e121b] overflow-y-auto p-2">
+          <div className="min-h-[160px] max-h-[34dvh] md:max-h-none md:min-h-0 border-b md:border-b-0 md:border-r border-stone-800/90 bg-[#0e121b] overflow-y-auto p-2">
             {filteredItems.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-2">
                 <Package className="w-8 h-8 text-stone-600" />
@@ -500,7 +516,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                           {(item.quantity || 1) > 1 ? ` (${item.quantity})` : ''}
                         </span>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex flex-wrap items-center justify-end gap-1 shrink-0 max-w-[48%]">
                         {eqR && (
                           <span className="px-1.5 py-0.5 text-[10px] rounded bg-amber-500/20 text-amber-200 border border-amber-500/40 font-semibold">
                             Dir.
@@ -516,6 +532,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                             +{item.healHp || 15} PV
                           </span>
                         )}
+                        {item.foodValue && <span className="px-1.5 py-0.5 text-[10px] rounded bg-amber-500/15 text-amber-300">+{item.foodValue} fome</span>}
+                        {item.waterValue && <span className="px-1.5 py-0.5 text-[10px] rounded bg-cyan-500/15 text-cyan-300">+{item.waterValue} água</span>}
                       </div>
                     </button>
                   );
@@ -525,7 +543,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
           </div>
 
           {/* Coluna 3: Inspeção 3D + Ações (estilo Skyrim) */}
-          <div className="bg-[#090c12] p-4 flex flex-col items-center justify-between gap-3 overflow-y-auto">
+          <div className="min-w-0 md:min-h-0 bg-[#090c12] p-3 sm:p-4 flex flex-col items-center justify-between gap-3 md:overflow-y-auto">
             {selectedItem ? (
               <>
                 <div className="w-full flex flex-col items-center gap-3">
@@ -551,7 +569,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                     <p className="text-[11px] text-stone-400">
                       {selectedItem.description || 'Item coletado durante a aventura.'}
                     </p>
-                    <div className="flex items-center justify-center gap-3 pt-1 text-[11px] font-mono text-stone-300">
+                    <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 pt-1 text-[11px] font-mono text-stone-300">
                       {(selectedItem.kind === 'potion_hp' || selectedItem.kind === 'potion_mp') && (
                         <span className="text-emerald-300">
                           CURA: +{selectedItem.healHp || 15} PV
@@ -566,6 +584,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                               : 'NA BOLSA'}
                         </span>
                       )}
+                      {selectedItem.foodValue && <span className="text-amber-300">ALIMENTO: +{selectedItem.foodValue} FOME</span>}
+                      {selectedItem.waterValue && <span className="text-cyan-300">ÁGUA: +{selectedItem.waterValue}</span>}
                       {selectedItem.kind === 'shield' && (
                         <span className="text-sky-300">
                           {isSelectedLeft ? 'EQUIPADO (MÃO ESQ.)' : 'NA BOLSA'}
@@ -596,6 +616,17 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                         <span>🍺 Levar na Mão (Beber Sentado com G)</span>
                       </button>
                     </>
+                  )}
+
+                  {selectedItem.foodValue && selectedItem.kind === 'misc' && (
+                    <button
+                      type="button"
+                      onClick={() => handleEatFood(selectedItem)}
+                      className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 cursor-pointer"
+                    >
+                      <span>🍎</span>
+                      <span>[E] Comer (+{selectedItem.foodValue} fome)</span>
+                    </button>
                   )}
 
                   {selectedItem.kind === 'weapon' && selectedItem.weaponId && (
@@ -720,8 +751,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         </div>
 
         {/* Rodapé estilo Skyrim: Barra de HP, Ouro, Status de Armas (Costas vs Mãos) e Customizador */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-2.5 border-t border-stone-800 bg-[#0d111a]">
-          <div className="flex flex-wrap items-center gap-4">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 px-3 sm:px-5 py-2.5 border-t border-stone-800 bg-[#0d111a]">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-4">
             <div className="flex items-center gap-2">
               <Heart className="w-3.5 h-3.5 text-rose-400" />
               <div className="w-28 h-2 rounded-full bg-stone-800 overflow-hidden border border-stone-700">
@@ -744,9 +775,10 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  canEdit && onUpdateMini(mini.id, { weaponsDrawn: !mini.weaponsDrawn })
+                  canEdit && !mini.activityPose && mini.pose !== 'lying' && mini.pose !== 'sitting' &&
+                    onUpdateMini(mini.id, { weaponsDrawn: !mini.weaponsDrawn, actionAnim: { kind: 'sheath', seq: Date.now() } })
                 }
-                disabled={inCombat || !canEdit}
+                disabled={inCombat || !canEdit || !!mini.activityPose || mini.pose === 'lying' || mini.pose === 'sitting'}
                 title={
                   inCombat
                     ? 'Em batalha: armas sacadas automaticamente!'
@@ -770,7 +802,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
             {inlineNotice && (
               <span className="px-2.5 py-1 rounded-lg bg-emerald-950/70 border border-emerald-500/50 text-[11px] text-emerald-200 font-medium">
                 {inlineNotice}
@@ -802,7 +834,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[130] flex items-center justify-center bg-black/80 backdrop-blur-sm p-3"
+      className="fixed inset-0 z-[130] flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-3"
       onClick={onClose}
     >
       {content}

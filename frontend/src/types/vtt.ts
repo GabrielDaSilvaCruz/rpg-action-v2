@@ -33,7 +33,11 @@ export type PropKind =
   | 'crystal'
   | 'grave'
   | 'bridge'
-  | 'fountain';
+  | 'fountain'
+  | 'fishing_rod'
+  | 'fish_basket'
+  | 'fishing_net'
+  | 'reeds';
 
 export interface TileCell {
   x: number;
@@ -160,19 +164,21 @@ export interface RigConfig {
   cape?: RigAccessoryLine;
 }
 
-export type QuaterniusRaceId =
-  | 'human_male'
-  | 'human_female'
-  | 'elf_male'
-  | 'elf_female'
-  | 'orc_male'
-  | 'orc_female';
+export type HeroLineage = 'human' | 'elf' | 'orc' | 'dwarf' | 'halfling' | 'drow' | 'tiefling' | 'aasimar' | 'goblin';
+export type QuaterniusRaceId = `${HeroLineage}_${'male' | 'female'}`;
+export type HeroAdornment = 'none' | 'diadem' | 'antlers' | 'goggles';
 
 export type QuaterniusOutfitStyle = 'none' | 'ranger' | 'peasant';
 
 export interface ModularEquipmentConfig {
   /** Corpo base / raca do personagem modular Quaternius */
   race?: QuaterniusRaceId;
+  physique?: 'original' | 'heroic' | 'bold';
+  hairTint?: string;
+  tunicTint?: string;
+  legTint?: string;
+  scarfTint?: string;
+  adornment?: HeroAdornment;
   /** Tom de pele para humanos ('light' | 'dark') */
   skinTone?: 'light' | 'dark';
   /** Penteado acoplado na cabeca ('none' | 'hair_long' | 'hair_parted' | 'hair_buns' | 'hair_buzzed' | 'hair_buzzed_female') */
@@ -230,6 +236,10 @@ export interface PickupItemData {
   armorPatch?: Partial<ModularEquipmentConfig>;
   /** Pontos de vida restaurados ao consumir (ex.: 15 para Pocao de Vida) */
   healHp?: number;
+  /** Pontos de fome restaurados ao comer. */
+  foodValue?: number;
+  /** Hidratação restaurada ao consumir. */
+  waterValue?: number;
   /** Quantidade de moedas ao pegar */
   coins?: number;
   /** URL do modelo 3D usada ao largar o item de volta no chao */
@@ -246,9 +256,57 @@ export interface InventoryItem {
   weaponId?: string;
   armorPatch?: Partial<ModularEquipmentConfig>;
   healHp?: number;
+  foodValue?: number;
+  waterValue?: number;
   coins?: number;
   modelUrl?: string;
   description?: string;
+}
+
+export type AdventureStationKind = 'merchant' | 'blacksmith' | 'fishing' | 'mining' | 'fruit' | 'campfire';
+
+export interface SurvivalStats {
+  /** 0 = faminto, 100 = saciado. */
+  hunger: number;
+  /** 0 = exausto, 100 = descansado. */
+  energy: number;
+  /** 0 = com sede, 100 = hidratado. Opcional em personagens antigos. */
+  hydration?: number;
+  /** Timestamp usado para a queda gradual dos medidores. */
+  lastUpdated: number;
+}
+
+export interface AdventureStationData {
+  kind: AdventureStationKind;
+  remaining?: number;
+  respawnsAt?: number;
+  /** Um estágio por impacto, de inteira (0) até quebrada (5). */
+  damageStage?: 0 | 1 | 2 | 3 | 4 | 5;
+}
+
+export interface GatheringTarget {
+  stationId: string;
+  /** Centro da célula de água ou da rocha, no espaço do cenário. */
+  x: number;
+  z: number;
+  originX: number;
+  originZ: number;
+}
+
+export interface AdventureProgress {
+  fishingXp?: number;
+  miningXp?: number;
+  foragingXp?: number;
+  craftingXp?: number;
+  huntingXp?: number;
+  persuasionXp?: number;
+  starterQuest?: {
+    fished?: boolean;
+    sold?: boolean;
+    mined?: boolean;
+    crafted?: boolean;
+    rewarded?: boolean;
+  };
 }
 
 export interface MiniatureData {
@@ -283,6 +341,20 @@ export interface MiniatureData {
   collisionDepth?: number | null;
   sheet?: CharacterSheet;
   sceneId?: string; // ID do mapa/cenário em que esta miniatura se encontra
+  /** Histórico sincronizado de entradas por portal para voltar à mesma posição de origem. */
+  portalReturnStack?: Array<{
+    sceneId: string;
+    x: number;
+    z: number;
+    sceneName: string;
+    entryRotY: number;
+  }>;
+  /** Ação contínua visível no mundo 3D enquanto pesca ou minera. */
+  activityPose?: 'fishing' | 'mining' | null;
+  activityTarget?: GatheringTarget | null;
+  /** Fase atual do gesto para posicionar ferramentas e linha no mundo 3D. */
+  activityPhase?: 'bait' | 'cast' | 'waiting' | 'bite' | 'reel' | 'ready' | 'swing' | null;
+  activityPhaseStartedAt?: number | null;
   aiControlled?: boolean;
   /** 0 PV em combate: salvaguardas contra a morte (D&D 5e). */
   deathSaves?: { successes: number; failures: number; stable: boolean; dead?: boolean } | null;
@@ -296,9 +368,10 @@ export interface MiniatureData {
   recruitedPlayerMiniId?: string; // Personagem que o recrutado segue continuamente
   pose?: 'standing' | 'sitting' | 'lying' | 'crouching'; // Postura sincronizada (em pé, sentado, deitado, agachado)
   /** Ação animada pontual sincronizada (pegar item, beber poção, interagir, rolar, dançar, guardar armas, pular). */
-  actionAnim?: { kind: 'pickup' | 'consume' | 'interact' | 'roll' | 'dance' | 'sheath' | 'jump'; seq: number } | null;
+  actionAnim?: { kind: 'pickup' | 'consume' | 'interact' | 'roll' | 'dance' | 'sheath' | 'jump' | 'fishCast' | 'fishReel' | 'hunt' | 'skin' | 'mine' | 'forage' | 'craft' | 'persuade'; seq: number; drinkUrl?: string } | null;
   restingOnId?: string | null; // Objeto de cenário usado para descansar
   restingSlot?: number | null; // Vaga lateral em camas com mais de um lugar
+  restingSide?: number | null; // Lateral de acesso ao colchão no eixo X do móvel
   walkClipName?: string; // Nome exato do clip de animação de caminhada embutido no GLB
   runClipName?: string; // Nome exato do clip de animação de corrida embutido no GLB
   modularEquipment?: ModularEquipmentConfig | null; // Configuracao modular de armadura, cabelo e armas destacaveis (Quaternius)
@@ -318,6 +391,14 @@ export interface MiniatureData {
   inventory?: InventoryItem[];
   /** Moedas de ouro coletadas pelo personagem. */
   gold?: number;
+  /** Estação ou recurso do mundo usado pelo modo aventura. */
+  adventureStation?: AdventureStationData;
+  /** Experiência das atividades de exploração, coleta e fabricação. */
+  adventureProgress?: AdventureProgress;
+  /** Necessidades do modo sobrevivência. */
+  survival?: SurvivalStats;
+  /** Impede coletar a mesma criatura derrotada mais de uma vez. */
+  carcassHarvested?: boolean;
 }
 
 export interface RoomUser {

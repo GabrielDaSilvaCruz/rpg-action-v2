@@ -74,7 +74,7 @@ export const EntryLobby: React.FC<EntryLobbyProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-30 flex flex-col justify-between p-6 md:p-10 pointer-events-none">
+    <div className="fixed inset-0 z-30 flex flex-col justify-between gap-4 overflow-y-auto p-4 sm:p-6 md:p-10 pointer-events-none">
       {/* Subtle dark warm vignette matching Rafael's atmospheric castelo overlay */}
       <div
         className="absolute inset-0 pointer-events-none"
@@ -112,7 +112,7 @@ export const EntryLobby: React.FC<EntryLobbyProps> = ({
       {/* Left-aligned Antique Gold Panel leaving 60%+ of live 3D diorama visible */}
       <form
         onSubmit={handleSubmit}
-        className="rafael-panel relative z-10 w-full max-w-md p-6 md:p-7 pointer-events-auto"
+        className="rafael-panel relative z-10 w-full max-w-md p-4 sm:p-6 md:p-7 pointer-events-auto"
       >
         <div className="flex items-center gap-3.5 mb-4 pb-3.5 border-b border-[#aa8d55]/35">
           <div className="rafael-seal w-11 h-11 p-0.5 shrink-0">
@@ -181,7 +181,7 @@ export const EntryLobby: React.FC<EntryLobbyProps> = ({
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-[10px] uppercase tracking-[0.18em] text-[#bda36c] mb-1.5">
                 Código da Sala

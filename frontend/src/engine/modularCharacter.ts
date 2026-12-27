@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { clone as cloneSkinnedObject } from 'three/addons/utils/SkeletonUtils.js';
 import type { ModularEquipmentConfig, QuaterniusRaceId } from '../types/vtt';
+import { makeBedClip } from './bedPose';
+import { FANTASY_HEROES, LINEAGES, lineageOf } from './heroLineages';
+import { attachOrnaments } from './heroOrnaments';
+import { fitPhysique } from './heroPhysique';
+import { applySlotState, createEquipmentMotion, type WeaponAttachmentSlot } from './equipmentMotion';
 
 export const QUATERNIUS_BASE_PATH = '/models/quaternius';
 export const QUATERNIUS_ANIM_URLS = [
@@ -17,48 +22,16 @@ export interface QuaterniusRaceOption {
   hasHorns?: boolean;
 }
 
-export const QUATERNIUS_RACES: QuaterniusRaceOption[] = [
-  {
-    id: 'human_male',
-    label: 'Humano (Masc.)',
-    gender: 'male',
-    url: `${QUATERNIUS_BASE_PATH}/characters/human_male.glb`,
-    supportsSkinTone: true,
-  },
-  {
-    id: 'human_female',
-    label: 'Humana (Fem.)',
-    gender: 'female',
-    url: `${QUATERNIUS_BASE_PATH}/characters/human_female.glb`,
-    supportsSkinTone: true,
-  },
-  {
-    id: 'elf_male',
-    label: 'Elfo (Masc.)',
-    gender: 'male',
-    url: `${QUATERNIUS_BASE_PATH}/characters/elf_male.glb`,
-    hasHorns: true,
-  },
-  {
-    id: 'elf_female',
-    label: 'Elfa (Fem.)',
-    gender: 'female',
-    url: `${QUATERNIUS_BASE_PATH}/characters/elf_female.glb`,
-    hasHorns: true,
-  },
-  {
-    id: 'orc_male',
-    label: 'Orc (Masc.)',
-    gender: 'male',
-    url: `${QUATERNIUS_BASE_PATH}/characters/orc_male.glb`,
-  },
-  {
-    id: 'orc_female',
-    label: 'Orc (Fem.)',
-    gender: 'female',
-    url: `${QUATERNIUS_BASE_PATH}/characters/orc_female.glb`,
-  },
-];
+export const QUATERNIUS_RACES: QuaterniusRaceOption[] = LINEAGES.flatMap(lineage =>
+  (['male', 'female'] as const).map((gender, i): QuaterniusRaceOption => ({
+    id: `${lineage.id}_${gender}`,
+    label: `${lineage.names[i]} (${i ? 'Fem.' : 'Masc.'})`,
+    gender,
+    url: `${QUATERNIUS_BASE_PATH}/characters/${lineage.base}_${gender}.glb`,
+    supportsSkinTone: lineage.base === 'human' && !lineage.skin,
+    hasHorns: lineage.id === 'elf' || lineage.id === 'tiefling',
+  }))
+);
 
 export interface QuaterniusHairOption {
   id: string;
@@ -327,6 +300,7 @@ export const QUATERNIUS_PRESETS: QuaterniusPreset[] = [
       leftHandWeapon: 'shield_celtic',
     },
   },
+  ...FANTASY_HEROES,
 ];
 
 export function isQuaterniusModularUrl(url?: string | null): boolean {
@@ -366,10 +340,12 @@ export function getRaceUrl(race?: QuaterniusRaceId): string {
 export function getDefaultModularConfig(race: QuaterniusRaceId = 'human_male'): ModularEquipmentConfig {
   return {
     race,
+    physique: 'heroic',
     skinTone: 'light',
-    hair: race === 'human_male' ? 'hair_parted' : race === 'human_female' ? 'hair_long' : 'none',
+    hair: lineageOf(race).base === 'human'
+      ? (race.endsWith('_female') ? 'hair_long' : 'hair_parted') : 'none',
     beard: false,
-    hideHorns: true,
+    hideHorns: lineageOf(race).id !== 'tiefling',
     torso: 'peasant',
     arms: 'peasant',
     legs: 'peasant',
@@ -510,7 +486,7 @@ function enhanceDragonwildsTexture(srcTex: THREE.Texture): THREE.Texture {
  * Aplica rim-light solar quente (Fresnel) + preenchimento quente nas sombras
  * típico dos personagens de RuneScape: Dragonwilds.
  */
-function applyDragonwildsRimShader(mat: THREE.MeshStandardMaterial, rimStrength = 0.28): void {
+export function applyDragonwildsRimShader(mat: THREE.MeshStandardMaterial, rimStrength = 0.28): void {
   if (mat.userData.__dragonwildsRim) return;
   mat.userData.__dragonwildsRim = true;
   mat.onBeforeCompile = (shader) => {
@@ -519,10 +495,15 @@ function applyDragonwildsRimShader(mat: THREE.MeshStandardMaterial, rimStrength 
       `
       vec3 dwN = normalize(normal);
       vec3 dwV = normalize(vViewPosition);
-      float dwRim = pow(1.0 - clamp(dot(dwN, dwV), 0.0, 1.0), 3.0);
-      // Brilho quente solar recortando a silhueta + sombras quentes pintadas à mão
-      outgoingLight += vec3(1.0, 0.89, 0.66) * dwRim * ${rimStrength.toFixed(2)};
-      outgoingLight += diffuseColor.rgb * vec3(0.075, 0.055, 0.04);
+      vec3 dwWorld = inverseTransformDirection(dwN, viewMatrix);
+      float dwSky = smoothstep(-0.62, 0.78, dwWorld.y);
+      float dwEdge = 1.0 - clamp(dot(dwN, dwV), 0.0, 1.0);
+      float dwRim = pow(dwEdge, mix(2.45, 4.0, metalnessFactor));
+      vec3 dwEdgeColor = mix(vec3(0.29, 0.61, 1.0), vec3(1.0, 0.76, 0.38), dwSky);
+      float dwLight = clamp(dot(outgoingLight, vec3(0.27, 0.55, 0.18)) * 2.8, 0.08, 1.0);
+      outgoingLight *= mix(vec3(0.88, 0.91, 1.05), vec3(1.04, 1.0, 0.95), dwSky);
+      outgoingLight += dwEdgeColor * dwRim * ${rimStrength.toFixed(2)} * dwLight;
+      outgoingLight += diffuseColor.rgb * (0.035 + dwSky * 0.046) * (1.0 - metalnessFactor);
       #include <opaque_fragment>
       `
     );
@@ -722,6 +703,9 @@ function buildRetargetedClips(
     }
   }
 
+  const sit = result.find(clip => clip.name === 'Sit_Enter');
+  const rest = result.find(clip => clip.name === 'Lay_To_Idle');
+  if (sit && rest) result.push(makeBedClip(sit, rest));
   return result;
 }
 
@@ -752,6 +736,46 @@ function rebindSkinnedMeshToTarget(
   skinned.frustumCulled = false;
 }
 
+// Dye in linear space, keeping the original highlights, seams and folds.
+// A uniform lets every color of one fabric share the same shader program.
+function applyDye(mat: THREE.MeshStandardMaterial, hex: string | undefined, layer: 'hair' | 'skin' | 'fabric') {
+  if (!hex || !/^#[0-9a-f]{6}$/i.test(hex)) return;
+  const previous = mat.onBeforeCompile;
+  const key = mat.customProgramCacheKey();
+  mat.onBeforeCompile = (shader, renderer) => {
+    previous.call(mat, shader, renderer);
+    shader.uniforms.heroDye = { value: new THREE.Color(hex) };
+    shader.fragmentShader = 'uniform vec3 heroDye;\n' + shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+       float value = dot(diffuseColor.rgb, vec3(0.27, 0.61, 0.12));
+       ${layer === 'skin'
+         ? 'diffuseColor.rgb = mix(diffuseColor.rgb, heroDye * (0.09 + value * 2.18), 0.95);'
+         : layer === 'hair'
+           ? 'diffuseColor.rgb = heroDye * (0.15 + sqrt(value) * 1.68);'
+           : 'diffuseColor.rgb = mix(diffuseColor.rgb, heroDye * (0.12 + sqrt(value) * 1.53), 0.9);'}`
+    );
+  };
+  mat.customProgramCacheKey = () => key + '-' + layer;
+}
+
+// Rest-space coordinates follow the skin through all animation clips.
+function trimCoveredSkin(mat: THREE.MeshStandardMaterial, part: 'arms' | 'legs') {
+  const previous = mat.onBeforeCompile;
+  const key = mat.customProgramCacheKey();
+  mat.onBeforeCompile = (shader, renderer) => {
+    previous.call(mat, shader, renderer);
+    shader.vertexShader = 'varying float exposedSkin;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>', `#include <begin_vertex>
+       exposedSkin = ${part === 'arms' ? 'abs(position.x) - 0.48' : '0.47 - position.y'};`
+    );
+    shader.fragmentShader = 'varying float exposedSkin;\n' + shader.fragmentShader.replace(
+      '#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n if (exposedSkin < 0.0) discard;'
+    );
+  };
+  mat.customProgramCacheKey = () => key + '-' + part;
+}
+
 function applyMaterialVariant(
   root: THREE.Object3D,
   tex: THREE.Texture | null,
@@ -775,8 +799,9 @@ function applyMaterialVariant(
         c.color = tintColor.clone();
       }
       if (metallicArmor && 'metalness' in c) {
-        c.metalness = 0.78;
-        c.roughness = 0.30;
+        c.metalness = 0.66;
+        c.roughness = 0.38;
+        c.envMapIntensity = 0.86;
         if ('roughnessMap' in c) c.roughnessMap = null;
         if ('metalnessMap' in c) c.metalnessMap = null;
         if (metalBump) {
@@ -787,7 +812,8 @@ function applyMaterialVariant(
       } else {
         // Tecido / couro aveludado estilo RuneScape: Dragonwilds (sem brilho plástico)
         c.metalness = 0.04;
-        c.roughness = 0.80;
+        c.roughness = 0.84;
+        c.envMapIntensity = 0.52;
         if (clothBump) {
           c.bumpMap = clothBump;
           c.bumpScale = 0.008;
@@ -802,22 +828,9 @@ function applyMaterialVariant(
 }
 
 export interface WeaponHolsterControl {
-  setDrawn: (drawn: boolean) => void;
-  isDrawn: () => boolean;
-  setStowed?: (stowed: boolean) => void;
-  isStowed?: () => boolean;
-  hasWeapons?: () => boolean;
-  setHeldDrink?: (url: string | null) => void;
-}
-
-interface WeaponAttachmentSlot {
-  pivot: THREE.Group;
-  handBone: THREE.Bone;
-  backBone: THREE.Bone | null;
-  handPos: THREE.Vector3;
-  handRot: THREE.Euler;
-  backPos: THREE.Vector3;
-  backRot: THREE.Euler;
+  restorePose: () => void;
+  playSip: (url: string) => void;
+  step: (dt: number, yaw: number, drawn: boolean, stowed: boolean, animate: boolean, drinkUrl: string | null) => void;
 }
 
 function createWeaponSlot(
@@ -838,6 +851,38 @@ function createWeaponSlot(
       m.castShadow = true;
       m.receiveShadow = true;
       m.frustumCulled = false;
+      m.userData.__modularWeapon = true;
+      const finish = (source: THREE.Material) => {
+        if (!(source instanceof THREE.MeshStandardMaterial)) return source;
+        const mat = source.clone();
+        // Preserve the authored steel, brass and wood instead of applying the skin finish.
+        const metal = mat.metalness > 0.4;
+        mat.envMapIntensity = metal ? 0.8 : 0.48;
+        if (metal) mat.roughness = THREE.MathUtils.clamp(mat.roughness, 0.28, 0.46);
+        applyDragonwildsRimShader(mat, metal ? 0.36 : 0.18);
+        if (!mat.map && (metal || /wood/i.test(mat.name))) {
+          const shade = mat.onBeforeCompile;
+          mat.onBeforeCompile = (shader, renderer) => {
+            shade.call(mat, shader, renderer);
+            // Equipment meshes have no UVs. Grain stays fixed to the weapon as it moves.
+            shader.vertexShader = 'varying vec3 gearLocal;\n' + shader.vertexShader.replace(
+              '#include <begin_vertex>', '#include <begin_vertex>\n gearLocal = position;'
+            );
+            shader.fragmentShader = 'varying vec3 gearLocal;\n' + shader.fragmentShader.replace(
+              '#include <color_fragment>',
+              `#include <color_fragment>
+               float across = gearLocal.x + gearLocal.z * 0.69;
+               float grain = across * 280. + sin(gearLocal.y * 9. + across * 29.) * 2.8;
+               float grooves = sin(grain) * 0.6 + sin(grain * 2.42) * 0.4;
+               float brushed = sin((gearLocal.y + across * 0.56) * 85.) * 0.045;
+               diffuseColor.rgb *= 1.0 + ${metal ? 'brushed + grooves * 0.035' : 'grooves * 0.25'};`
+            );
+          };
+          mat.customProgramCacheKey = () => metal ? 'gear-metal-v1' : 'gear-wood-v1';
+        }
+        return mat;
+      };
+      m.material = Array.isArray(m.material) ? m.material.map(finish) : finish(m.material);
     }
   });
 
@@ -878,32 +923,18 @@ function createWeaponSlot(
     handPos = new THREE.Vector3(0, 0.085, 0.015);
     handRot = new THREE.Euler(Math.PI / 2, 0, 0);
     if (hand === 'right') {
-      // Cabo acima do ombro direito (-X, +Y), lâmina reta paralela às costas (z = -0.145, sem inclinar em X p/ nunca furar o escudo!)
-      backPos = new THREE.Vector3(-0.15, 0.21, -0.145);
+      backPos = new THREE.Vector3(-0.245, 0.235, -0.16);
       backRot = new THREE.Euler(0.0, 0, Math.PI + 0.52);
     } else {
       // Arma secundária: cabo acima do ombro esquerdo (+X, +Y), lâmina paralela às costas
-      backPos = new THREE.Vector3(0.15, 0.21, -0.145);
+      backPos = new THREE.Vector3(0.245, 0.235, -0.16);
       backRot = new THREE.Euler(0.0, 0, Math.PI - 0.52);
     }
   }
 
   pivot.add(model);
-  return { pivot, handBone, backBone, handPos, handRot, backPos, backRot };
-}
-
-function applySlotState(slot: WeaponAttachmentSlot, drawn: boolean) {
-  const targetParent = drawn || !slot.backBone ? slot.handBone : slot.backBone;
-  if (slot.pivot.parent !== targetParent) {
-    targetParent.add(slot.pivot);
-  }
-  if (drawn || !slot.backBone) {
-    slot.pivot.position.copy(slot.handPos);
-    slot.pivot.rotation.copy(slot.handRot);
-  } else {
-    slot.pivot.position.copy(slot.backPos);
-    slot.pivot.rotation.copy(slot.backRot);
-  }
+  return { pivot, handBone, backBone, handPos, handRot, backPos, backRot,
+    side: hand === 'right' ? -1 : 1, shield: option.kind === 'shield' };
 }
 
 /**
@@ -929,10 +960,13 @@ export async function assembleQuaterniusCharacter(
   };
 
   const raceMeta = QUATERNIUS_RACES.find((r) => r.id === race) || QUATERNIUS_RACES[0];
-  const genderPrefix = raceMeta.gender; // 'male' | 'female'
+  const genderPrefix = raceMeta.gender;
+  const lineage = lineageOf(race);
+  const shortSleeves = config.arms === 'peasant' && genderPrefix === 'male';
 
   const charRoot = cloneSkinnedObject(baseRawObj);
   charRoot.userData.__isQuaterniusModular = true;
+  charRoot.userData.heroFrame = { width: lineage.width, height: lineage.height };
   charRoot.userData.__alreadyCloned = true;
 
   // Mapeia os 65 ossos vivos e o container onde ficam os SkinnedMeshes do personagem
@@ -968,7 +1002,6 @@ export async function assembleQuaterniusCharacter(
           c.map = skinTex;
           c.roughness = 0.68;
           c.metalness = 0.02;
-          applyDragonwildsRimShader(c, 0.24);
           c.needsUpdate = true;
           return c;
         });
@@ -990,13 +1023,14 @@ export async function assembleQuaterniusCharacter(
     if (!(ch as THREE.Mesh).isMesh) return;
     const n = ch.name;
     if (n === 'Base_Torso' && hasTorso) ch.visible = false;
-    if (n === 'Base_Arms' && hasArms) ch.visible = false;
-    if (n === 'Base_Legs' && hasLegs) ch.visible = false;
+    if (n === 'Base_Arms' && hasArms && !shortSleeves) ch.visible = false;
+    if (n === 'Base_Hands' && config.arms === 'peasant' && genderPrefix === 'female') ch.visible = false;
+    if (n === 'Base_Legs' && hasLegs && hasBoots) ch.visible = false;
     if (n === 'Base_Feet' && hasBoots) ch.visible = false;
     // Esconde cabelo embutido do elfo/orc quando usa capuz ou cabelo modular
     if (/hair/i.test(n) && (config.hood || hasCustomHair)) ch.visible = false;
     // Esconde chifres do elfo quando pedido ou sob capuz
-    if (/horn/i.test(n) && (config.hideHorns || config.hood)) ch.visible = false;
+    if (/horn/i.test(n) && (lineage.id !== 'elf' || config.hideHorns || config.hood || config.adornment === 'antlers')) ch.visible = false;
   });
 
   // 3. Determina quais pecas precisam ser carregadas de Ranger e Peasant
@@ -1038,7 +1072,15 @@ export async function assembleQuaterniusCharacter(
       }
     });
     for (const partMesh of toAttach) {
-      applyMaterialVariant(partMesh, variantTex, config.armorTint, config.metallicArmor);
+      const dye = partMesh.name === 'Part_Body' || partMesh.name === 'Part_Arms'
+        ? config.tunicTint : partMesh.name === 'Part_Legs' ? config.legTint : undefined;
+      applyMaterialVariant(partMesh, variantTex, dye ? undefined : config.armorTint, config.metallicArmor);
+      if (dye) {
+        const materials = Array.isArray(partMesh.material) ? partMesh.material : [partMesh.material];
+        for (const material of materials) {
+          if (material instanceof THREE.MeshStandardMaterial) applyDye(material, dye, 'fabric');
+        }
+      }
       rebindSkinnedMeshToTarget(partMesh, targetBoneByName, meshContainer);
     }
   };
@@ -1141,91 +1183,38 @@ export async function assembleQuaterniusCharacter(
 
   await Promise.all(tasks);
 
-  let currentDrawn = initialDrawn;
-  let currentDrinkUrl: string | null = null;
-  let drinkLoadSeq = 0;
-  // Acopla o copo à mão que a animação Consume realmente leva à boca. A UAL
-  // pode trocar o lado entre revisões; medir o giro do braço evita copos parados.
-  const consumeClip = ualBundle?.clips.find((clip) => clip.name === 'Consume');
-  const handMotion = (side: 'l' | 'r') => {
-    if (!consumeClip) return 0;
-    let motion = 0;
-    for (const track of consumeClip.tracks) {
-      if (!track.name.endsWith('.quaternion')) continue;
-      const boneName = track.name.slice(0, track.name.lastIndexOf('.')).split('.').pop() || '';
-      if (!/^(upperarm|lowerarm|hand)_/i.test(boneName) || !boneName.toLowerCase().endsWith(`_${side}`)) continue;
-      const values = track.values;
-      if (values.length < 8) continue;
-      const start = new THREE.Quaternion().fromArray(values, 0);
-      let maxAngle = 0;
-      for (let i = 4; i + 3 < values.length; i += 4) {
-        maxAngle = Math.max(maxAngle, start.angleTo(new THREE.Quaternion().fromArray(values, i)));
-      }
-      motion += maxAngle;
-    }
-    return motion;
-  };
-  const drinkHandSide = handMotion('r') > handMotion('l') ? 'r' : 'l';
-  const drinkHand = targetBoneByName.get(`hand_${drinkHandSide}`) || targetBoneByName.get('hand_l') || null;
+  fitPhysique(charRoot, genderPrefix, config.physique);
+
   const drinkPivot = new THREE.Group();
   drinkPivot.name = '__modular_held_drink';
   drinkPivot.userData.__modularWeapon = true;
-  // Boca do copo (+Y) alinhada ao eixo que sobe até a boca no clipe Consume.
-  drinkPivot.position.set(drinkHandSide === 'l' ? -0.02 : 0.02, 0.085, 0.032);
-  drinkPivot.rotation.set(Math.PI / 2, 0, 0);
-  if (drinkHand) {
-    drinkHand.add(drinkPivot);
-  }
-
-  const clearDrinkMesh = () => {
-    while (drinkPivot.children.length > 0) {
-      drinkPivot.remove(drinkPivot.children[0]);
-    }
+  charRoot.add(drinkPivot);
+  const motion = createEquipmentMotion(charRoot, weaponSlots, drinkPivot, initialDrawn);
+  let currentDrinkUrl: string | null = null;
+  let drinkLoadSeq = 0;
+  const setDrink = (url: string | null) => {
+    if (url === currentDrinkUrl) return;
+    currentDrinkUrl = url;
+    const seq = ++drinkLoadSeq;
+    drinkPivot.clear();
+    if (!url) return;
+    void loadAssetFn(url).then(rawCup => {
+      if (seq !== drinkLoadSeq) return;
+      const cup = cloneSkinnedObject(rawCup);
+      cup.traverse(child => {
+        if (child instanceof THREE.Mesh) child.castShadow = child.receiveShadow = true;
+      });
+      drinkPivot.add(cup);
+    }).catch(() => {
+      if (seq === drinkLoadSeq) console.warn('Não foi possível carregar a bebida', url);
+    });
   };
-
-  let currentStowed = false;
   const weaponHolster: WeaponHolsterControl = {
-    isDrawn: () => currentDrawn,
-    setDrawn: (drawn: boolean) => {
-      if (drawn === currentDrawn) return;
-      currentDrawn = drawn;
-      for (const slot of weaponSlots) {
-        applySlotState(slot, drawn);
-      }
-    },
-    isStowed: () => currentStowed,
-    setStowed: (stowed: boolean) => {
-      if (stowed === currentStowed) return;
-      currentStowed = stowed;
-      for (const slot of weaponSlots) {
-        slot.pivot.visible = !stowed;
-      }
-    },
-    hasWeapons: () => weaponSlots.length > 0,
-    setHeldDrink: (url: string | null) => {
-      const nextUrl = url || null;
-      if (nextUrl === currentDrinkUrl) return;
-      currentDrinkUrl = nextUrl;
-      drinkLoadSeq += 1;
-      const mySeq = drinkLoadSeq;
-      clearDrinkMesh();
-      if (!nextUrl || !drinkHand) return;
-      loadAssetFn(nextUrl)
-        .then((rawCup) => {
-          if (mySeq !== drinkLoadSeq || currentDrinkUrl !== nextUrl) return;
-          const cup = cloneSkinnedObject(rawCup);
-          cup.traverse((ch) => {
-            if ((ch as THREE.Mesh).isMesh) {
-              const m = ch as THREE.Mesh;
-              m.castShadow = true;
-              m.receiveShadow = true;
-            }
-          });
-          cup.scale.setScalar(1.15);
-          clearDrinkMesh();
-          drinkPivot.add(cup);
-        })
-        .catch(() => {});
+    restorePose: motion.restore,
+    playSip: motion.sip,
+    step(dt, yaw, drawn, stowed, animate, drinkUrl) {
+      for (const slot of weaponSlots) slot.pivot.visible = !stowed;
+      motion.update(dt, yaw, drawn, animate, drinkUrl, setDrink);
     },
   };
   charRoot.userData.weaponHolster = weaponHolster;
@@ -1249,13 +1238,25 @@ export async function assembleQuaterniusCharacter(
       c.roughness = Math.max(0.62, c.roughness || 0.72);
       c.metalness = Math.min(0.12, c.metalness || 0.04);
       if (c.map) c.map.anisotropy = 8;
-      applyDragonwildsRimShader(c, 0.25);
+      const hair = /hair|beard|brow/i.test(mesh.name);
+      const eyes = /eyes/i.test(mesh.name);
+      const skin = mesh.name.startsWith('Base_');
+      if (eyes) {
+        c.roughness = 0.27;
+        if (lineage.eyes) c.emissive.set(lineage.eyes).multiplyScalar(0.18);
+      }
+      applyDragonwildsRimShader(c, hair ? 0.32 : 0.21);
+      if (hair) applyDye(c, config.hairTint || lineage.hair, 'hair');
+      if (skin) applyDye(c, lineage.skin, 'skin');
+      if (mesh.name === 'Base_Arms' && shortSleeves) trimCoveredSkin(c, 'arms');
+      if (mesh.name === 'Base_Legs' && hasLegs && !hasBoots) trimCoveredSkin(c, 'legs');
       c.needsUpdate = true;
       return c;
     });
     mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
   });
 
+  attachOrnaments(charRoot, targetBoneByName, config);
   return charRoot;
 }
 

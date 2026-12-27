@@ -693,26 +693,26 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
     PROVIDERS.find((item) => item.id === provider)?.label || provider;
 
   return (
-    <div className="pointer-events-none fixed bottom-3 right-3 top-16 z-[80] flex w-[min(420px,calc(100vw-1.5rem))] items-stretch">
+    <div className="pointer-events-none fixed bottom-2 right-2 top-14 sm:bottom-3 sm:right-3 sm:top-16 z-[80] flex w-[min(420px,calc(100vw-1rem))] sm:w-[min(420px,calc(100vw-1.5rem))] items-stretch">
       <section
         role="dialog"
         aria-labelledby="ai-assistant-title"
         className="pointer-events-auto flex w-full flex-col overflow-hidden rounded-2xl border border-stone-700 bg-[#11151d] text-stone-100 shadow-2xl"
       >
-        <header className="flex items-center justify-between border-b border-stone-800 px-4 py-3">
-          <div className="flex items-center gap-2.5">
-            <Bot className="h-5 w-5 text-amber-300" />
-            <div>
-              <h2 id="ai-assistant-title" className="text-sm font-bold">
+        <header className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-3 sm:px-4 py-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Bot className="h-5 w-5 text-amber-300 shrink-0" />
+            <div className="min-w-0">
+              <h2 id="ai-assistant-title" className="text-sm font-bold truncate">
                 Assistente de RPG com IA
               </h2>
-              <p className="text-[11px] text-stone-400">
+              <p className="text-[11px] text-stone-400 truncate">
                 Sessões, cenários e fichas
                 {roomState ? ` · Mapa ${roomState.cols}×${roomState.rows}` : ''}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             {messages.length > 0 && (
               <button
                 type="button"
@@ -1050,7 +1050,7 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
 
               <div className="flex min-h-0 flex-1 flex-col p-3">
                 <div className="mb-2 flex flex-wrap items-end gap-2">
-                  <label className="min-w-40 flex-1 text-xs text-stone-300">
+                  <label className="min-w-[140px] flex-1 text-xs text-stone-300">
                     Tipo de ajuda
                     <select
                       value={task}
@@ -1067,7 +1067,7 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                       ))}
                     </select>
                   </label>
-                  <label className="min-w-40 flex-1 text-xs text-stone-300">
+                  <label className="min-w-[140px] flex-1 text-xs text-stone-300">
                     Provedor ativo
                     <select
                       value={provider}
@@ -1093,7 +1093,7 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                   ref={messageListRef}
                   role="log"
                   aria-label="Conversa com o assistente de RPG"
-                  className="min-h-36 flex-1 space-y-2 overflow-y-auto rounded-xl border border-stone-800 bg-[#090c11] p-3"
+                  className="min-h-36 flex-1 space-y-2 overflow-y-auto overflow-x-hidden rounded-xl border border-stone-800 bg-[#090c11] p-2.5 sm:p-3"
                 >
                   {messages.length === 0 ? (
                     <div className="flex h-full min-h-28 flex-col items-center justify-center gap-2 text-center text-xs text-stone-500">
@@ -1108,10 +1108,10 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                     messages.map((message, index) => (
                       <article
                         key={`${index}-${message.role}`}
-                        className={`rounded-xl border p-2.5 ${
+                        className={`rounded-xl border p-2.5 min-w-0 ${
                           message.role === 'user'
-                            ? 'ml-8 border-sky-500/20 bg-sky-950/20'
-                            : 'mr-4 border-stone-700 bg-[#151a23]'
+                            ? 'ml-4 sm:ml-8 border-sky-500/20 bg-sky-950/20'
+                            : 'mr-2 sm:mr-4 border-stone-700 bg-[#151a23]'
                         }`}
                       >
                         <div className="mb-1 flex items-center justify-between gap-2">
@@ -1296,7 +1296,7 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                     type="button"
                     onClick={() => imageInputRef.current?.click()}
                     title="Anexar imagem de referência (planta, mapa ou print) — ou cole com Ctrl+V"
-                    className="flex h-11 items-center justify-center rounded-xl border border-stone-700 bg-[#090c11] px-2.5 text-stone-300 hover:border-amber-500/60 hover:text-amber-300 cursor-pointer"
+                    className="flex h-11 shrink-0 items-center justify-center rounded-xl border border-stone-700 bg-[#090c11] px-2.5 text-stone-300 hover:border-amber-500/60 hover:text-amber-300 cursor-pointer"
                     aria-label="Anexar imagem"
                   >
                     <ImagePlus className="h-4 w-4" />
@@ -1318,13 +1318,13 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                     maxLength={6000}
                     rows={2}
                     placeholder="Escreva sua ideia ou cole uma imagem (Ctrl+V)..."
-                    className="min-h-12 flex-1 resize-y rounded-xl border border-stone-700 bg-[#090c11] px-3 py-2 text-xs text-white placeholder:text-stone-600"
+                    className="min-h-12 min-w-0 flex-1 resize-y rounded-xl border border-stone-700 bg-[#090c11] px-3 py-2 text-xs text-white placeholder:text-stone-600"
                     aria-label="Mensagem para o assistente de IA"
                   />
                   <button
                     type="submit"
                     disabled={loading || (!input.trim() && !attachedImage) || !configuredProviders.has(provider)}
-                    className="flex h-11 items-center gap-1.5 rounded-xl bg-amber-500 px-3 text-xs font-bold text-stone-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-amber-500 px-3 text-xs font-bold text-stone-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Send className="h-3.5 w-3.5" />
                     Enviar

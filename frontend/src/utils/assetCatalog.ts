@@ -238,10 +238,11 @@ const MONSTER_ITEMS: CuratedAssetItem[] = [
     description: 'Esqueleto morto-vivo com animações nativas de caminhada e ataque.',
     color: '#cbd5e1',
   }),
-  makeMonsterItem('q-monster-dragon', 'Dragão', 'monsters/dragon.glb', {
-    description: 'Dragão alado animado (2×2 casas) com animações nativas embutidas.',
-    footprint: 2,
-    color: '#b91c1c',
+  makeMonsterItem('q-monster-dragon', 'Dragão Ancião', 'monsters/dragon.glb', {
+    description: 'Dragão colossal de escamas escuras, asas amplas verde-douradas, cauda articulada e sopro incandescente.',
+    footprint: 4,
+    scaleMultiplier: 1.1,
+    color: '#394334',
   }),
   makeMonsterItem('q-monster-slime', 'Slime', 'monsters/slime.glb', {
     description: 'Geleia / Slime de masmorra animado.',
@@ -493,6 +494,34 @@ const NATURE_ITEMS: CuratedAssetItem[] = [
   makePropItem('q-nature-fern', 'Samambaia', 'nature', 'nature/fern.glb', { footprint: 1, scaleMultiplier: 0.85, collision: false }),
   makePropItem('q-nature-flowers', 'Grupo de Flores', 'nature', 'nature/flowers.glb', { footprint: 1, scaleMultiplier: 0.85, collision: false }),
   makePropItem('q-nature-rock-path', 'Caminho de Pedras', 'nature', 'nature/rock_path.glb', { footprint: 1, scaleMultiplier: 1.0, collision: false }),
+  {
+    ...makePropItem('proc-fishing-rod', 'Suporte com Varas de Pesca', 'nature', 'props/fishing_rod.glb', {
+      footprint: 1, scaleMultiplier: 1.0, collision: false,
+      description: 'Suporte de madeira com duas varas, linhas, molinetes e boias coloridas.',
+    }),
+    format: 'builtin', url: 'proc:fishing_rod', sourceLabel: 'Procedural 3D',
+  },
+  {
+    ...makePropItem('proc-fish-basket', 'Cesto de Peixes Frescos', 'nature', 'props/fish_basket.glb', {
+      footprint: 1, scaleMultiplier: 1.0, collision: false,
+      description: 'Cesto de madeira trançada com peixes recém-pescados à mostra.',
+    }),
+    format: 'builtin', url: 'proc:fish_basket', sourceLabel: 'Procedural 3D',
+  },
+  {
+    ...makePropItem('proc-fishing-net', 'Rede de Pesca no Suporte', 'nature', 'props/fishing_net.glb', {
+      footprint: 1, scaleMultiplier: 1.0, collision: false,
+      description: 'Rede de corda montada em uma armação de madeira no píer.',
+    }),
+    format: 'builtin', url: 'proc:fishing_net', sourceLabel: 'Procedural 3D',
+  },
+  {
+    ...makePropItem('proc-reeds', 'Juncos da Margem', 'nature', 'nature/reeds.glb', {
+      footprint: 1, scaleMultiplier: 1.0, collision: false,
+      description: 'Touceira de juncos e taboas para decorar lagoas e margens de rios.',
+    }),
+    format: 'builtin', url: 'proc:reeds', sourceLabel: 'Procedural 3D',
+  },
   makePropItem('ambient-butterflies', '🦋 Borboletas Voando', 'nature', 'nature/flowers.glb', { footprint: 1, scaleMultiplier: 0.55, collision: false, color: '#f0cf82' }),
   makePropItem('ambient-birds', '🐦 Pássaros Pequenos Voando', 'nature', 'nature/bush_flowers.glb', { footprint: 1, scaleMultiplier: 0.55, collision: false, color: '#7dd3fc' }),
 ];

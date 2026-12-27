@@ -11,7 +11,8 @@ Plataforma de **Virtual Tabletop (VTT) 3D em tempo real** com arquitetura separa
 - **Tabuleiro 3D Multi-Cenários**: cenas simultâneas isoladas, presets de mundo demonstrativo, texturas procedurais PBR com *normal maps*, transições de porta 3D e 11 atmosferas (8 climas externos + 3 interiores modulares).
 - **Personagens Modulares & Auto-Rigging**: customização de personagens Quaternius (raças, cabelos, roupas, armas e animações UAL1/UAL2), auto-rig humanoide de 24 ossos para modelos sem esqueleto e animador procedural para esqueletos nativos (UniRig, Mixamo, UE, Blender).
 - **Combate por Turnos & Dados 3D**: iniciativa sincronizada, controle de deslocamento/alcance por grade, acerto/dano, testes de morte, câmera cinematográfica, fichas completas e dados físicos 3D.
-- **Inventário 3D & Modo Game**: visão em 3ª pessoa, prompts de interação por proximidade (`Enter` / `G`) e Bolsa 3D (`I`) para equipar itens, beber poções e pegar/soltar/entregar itens no mapa.
+- **Modo Aventura & Sobrevivência**: pesca animada com minigame, caça e coleta de couro/carne, cozinha, fome, sede, energia e descanso, mineração, frutas comestíveis, mercado com persuasão, couro curtido, fabricação de armaduras, ouro e habilidades salvas no personagem.
+- **Inventário 3D**: prompts de interação por proximidade (`Enter` / `G`) e Bolsa 3D (`I`) para equipar itens, beber poções e pegar/soltar/entregar itens no mapa.
 - **NPCs Autônomos com IA & Voz (TTS)**: movimentação, conversas e reação a combate no servidor, modo híbrido NLP/LLM + RAG com Ollama local e voz via Gemini TTS com fallback automático para Edge TTS.
 - **Assistente de IA Multimodal**: geração/edição de mapas e fichas com pré-visualização, suporte a imagens e chaves de API criptografadas (`AES-256-GCM`).
 - **Áudio & Comunicação**: trilha sonora sincronizada via YouTube e voz/vídeo WebRTC P2P.

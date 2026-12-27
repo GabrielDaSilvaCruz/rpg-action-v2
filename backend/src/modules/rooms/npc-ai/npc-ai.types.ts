@@ -28,6 +28,7 @@ export interface MiniatureData {
   pose?: 'standing' | 'lying';
   restingOnId?: string | null;
   restingSlot?: number | null;
+  adventureStation?: { kind?: string; [key: string]: unknown };
   [key: string]: unknown;
 }
 

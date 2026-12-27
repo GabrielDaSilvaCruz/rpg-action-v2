@@ -116,23 +116,22 @@ const SKY_PALETTES: Record<
     seed: 17,
   },
   sunny: {
-    // Bright sunlit cumulus clouds with warm silver-gold edges
-    zenith: [42, 118, 206],
-    mid: [112, 174, 232],
-    horizon: [232, 214, 198],
-    ground: [92, 118, 142],
-    cloudDark: [124, 138, 162],
-    cloudLight: [252, 246, 236],
-    cloudRim: [255, 238, 198],
+    zenith: [32, 80, 163],
+    mid: [76, 163, 214],
+    horizon: [255, 222, 194],
+    ground: [95, 115, 156],
+    cloudDark: [134, 140, 185],
+    cloudLight: [255, 251, 236],
+    cloudRim: [255, 224, 177],
     sunU: 0.58,
     sunV: 0.26,
     sunColor: [255, 248, 224],
     sunRadius: 0.042,
     sunGlow: 1.15,
-    cloudCoverage: 0.48,
-    cloudSharpness: 2.5,
-    cloudOpacity: 0.92,
-    mountainColor: [126, 148, 172],
+    cloudCoverage: 0.49,
+    cloudSharpness: 3.1,
+    cloudOpacity: 0.95,
+    mountainColor: [180, 193, 216],
     mountainHeight: 0.05,
     drawGodRays: true,
     seed: 41,
@@ -329,7 +328,8 @@ export function getOutdoorSkyTexture(
 
   for (let y = 0; y < H; y++) {
     const v = y / H; // 0 = zenith, 0.5 = horizon, 1 = nadir
-    const skyT = clamp01(v / horizonV);
+    // A câmera de ombro vê principalmente os últimos graus acima da linha do mar.
+    const skyT = Math.pow(clamp01(v / horizonV), env === 'sunny' ? 2.15 : 1);
 
     // Base sky vertical gradient
     let baseR: number;
@@ -355,23 +355,11 @@ export function getOutdoorSkyTexture(
       baseB = lerp(p.horizon[2] * 0.72, p.ground[2], gt);
     }
 
-    // Clouds are rendered on a separate transparent dome so they can pass in
-    // front of the Sun/Moon without dragging the background and stars along.
-    const cloudFade = 0;
-
     for (let x = 0; x < W; x++) {
       const u = x / W;
       let r = baseR;
       let g = baseG;
       let b = baseB;
-
-      // Angular distance to sun/moon (wrap horizontally)
-      let du = u - p.sunU;
-      if (du > 0.5) du -= 1;
-      if (du < -0.5) du += 1;
-      const dv = v - p.sunV;
-      // Equirectangular aspect correction (W = 2*H)
-      const distSun = Math.hypot(du * 2.0, dv);
 
       if (v <= horizonV + 0.01) {
         if (isHurricane) {
@@ -422,47 +410,6 @@ export function getOutdoorSkyTexture(
           }
         }
 
-        // Layered volumetric-look clouds with directional backlit rim
-        if (cloudFade > 0.005) {
-          // Slight horizontal stretching for realistic cloud banks
-          const n1 = fbmPeriodic(u, v * 1.55, 6, 4, p.seed, 5);
-          const n2 = fbmPeriodic(u + 0.13, v * 2.7, 12, 8, p.seed + 19, 4);
-          const n3 = fbmPeriodic(u - 0.08, v * 4.2, 24, 12, p.seed + 53, 2);
-          const rawDensity = n1 * 0.64 + n2 * 0.26 + n3 * 0.1;
-          const density = clamp01(
-            ((rawDensity - p.cloudCoverage) / Math.max(0.18, 1 - p.cloudCoverage)) *
-              p.cloudSharpness * 1.65
-          );
-
-          if (density > 0.005) {
-            const stepLen = 0.014;
-            const invDist = 1 / Math.max(0.02, distSun);
-            const towardU = u - (du * invDist) * stepLen * 0.5;
-            const towardV = clamp01(v - (dv * invDist) * stepLen);
-            const nSun =
-              fbmPeriodic(towardU, towardV * 1.65, 6, 4, p.seed, 3) * 0.72 +
-              fbmPeriodic(towardU + 0.13, towardV * 2.8, 12, 8, p.seed + 19, 2) * 0.28;
-            const sunDensity = clamp01((nSun - p.cloudCoverage) * p.cloudSharpness);
-
-            const rim = clamp01((density - sunDensity) * 2.4 + Math.exp(-distSun * 5.2) * 0.85);
-            const lit = clamp01(0.32 + (1 - density) * 0.45 + rim * 0.55);
-
-            let cr = lerp(p.cloudDark[0], p.cloudLight[0], lit);
-            let cg = lerp(p.cloudDark[1], p.cloudLight[1], lit);
-            let cb = lerp(p.cloudDark[2], p.cloudLight[2], lit);
-
-            const rimBoost = clamp01(rim * (0.45 + Math.exp(-distSun * 3.8) * 0.9));
-            cr = lerp(cr, p.cloudRim[0], rimBoost * 0.85);
-            cg = lerp(cg, p.cloudRim[1], rimBoost * 0.85);
-            cb = lerp(cb, p.cloudRim[2], rimBoost * 0.85);
-
-            const body = density * density * (3 - 2 * density);
-            const alpha = clamp01(body * p.cloudOpacity * cloudFade);
-            r = lerp(r, cr, alpha);
-            g = lerp(g, cg, alpha);
-            b = lerp(b, cb, alpha);
-          }
-        }
       } else if (isHurricane) {
         // Churning dark stormy mist below the horizon
         const chop = fbmPeriodic(u, v * 3.5, 16, 8, p.seed + 211, 3);
@@ -514,8 +461,9 @@ export function getOutdoorCloudTexture(
   if (cached) return cached;
 
   const p = SKY_PALETTES[env];
-  const W = 512;
-  const H = 256;
+  const sunlit = env === 'sunny' || env === 'sunset';
+  const W = sunlit ? 1024 : 512;
+  const H = W / 2;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
@@ -553,7 +501,7 @@ export function getOutdoorCloudTexture(
       // pinwheel artifact produced when cloud shapes converge at the zenith.
       const topT = clamp01((v - 0.1) / 0.15);
       const topFade = topT * topT * (3 - 2 * topT);
-      const horizonT = clamp01((v - 0.37) / 0.13);
+      const horizonT = sunlit ? clamp01((v - 0.415) / 0.08) : clamp01((v - 0.37) / 0.13);
       const horizonFade = 1 - horizonT * horizonT * (3 - 2 * horizonT);
       verticalFade = topFade * horizonFade;
     }
@@ -590,11 +538,16 @@ export function getOutdoorCloudTexture(
 
       const body = density * density * (3 - 2 * density);
       const eyeRimBoost = isHurricane ? clamp01(1 - (v - 0.13) / 0.12) * 0.28 : 0;
-      const lit = clamp01(0.32 + (1 - density) * 0.5 + eyeRimBoost);
-
-      const r = lerp(p.cloudDark[0], p.cloudLight[0], lit);
-      const g = lerp(p.cloudDark[1], p.cloudLight[1], lit);
-      const b = lerp(p.cloudDark[2], p.cloudLight[2], lit);
+      // Sample above the cloud to light the upper contours and shade the base.
+      const exposed = sunlit
+        ? clamp01(0.42 + (n1 - fbmPeriodic(sampleU, v * 1.55 - 0.026, 6, 4, p.seed, 4)) * 4)
+        : 0;
+      const lit = sunlit ? clamp01(0.14 + exposed * 0.73 + n2 * 0.28)
+        : clamp01(0.32 + (1 - density) * 0.5 + eyeRimBoost);
+      const rim = exposed * (1 - density) * 0.72;
+      const r = lerp(lerp(p.cloudDark[0], p.cloudLight[0], lit), p.cloudRim[0], rim);
+      const g = lerp(lerp(p.cloudDark[1], p.cloudLight[1], lit), p.cloudRim[1], rim);
+      const b = lerp(lerp(p.cloudDark[2], p.cloudLight[2], lit), p.cloudRim[2], rim);
 
       data[idx] = r;
       data[idx + 1] = g;

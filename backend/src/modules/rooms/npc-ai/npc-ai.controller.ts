@@ -3016,10 +3016,14 @@ export class NpcAiController {
     const seconds = Math.max(8, Math.min(90, Number(decision.seconds) || 25));
     brain.nextThinkAt = now + rand(20000, 35000);
     brain.lastDecision = decision.action;
+    const isStationVendor =
+      (mini.adventureStation?.kind === 'merchant' || mini.adventureStation?.kind === 'blacksmith') &&
+      !mini.recruitedByUserId;
 
     switch (decision.action) {
       case 'talk': {
         if (!sameSceneTarget || sameSceneTarget.isPropOnly) break;
+        if (isStationVendor && dist(here, sameSceneTarget) > 4) break;
         brain.mode = 'seek';
         brain.partnerId = sameSceneTarget.id;
         brain.until = now + 25000;
@@ -3028,6 +3032,7 @@ export class NpcAiController {
       }
       case 'visit': {
         if (!sameSceneTarget) break;
+        if (isStationVendor && dist(here, sameSceneTarget) > 4) break;
         const reach = (c: Cell) =>
           sameSceneTarget.isPropOnly
             ? cellsToMiniArea(sameSceneTarget, Math.round(c.x), Math.round(c.z)) <= 1
@@ -3046,6 +3051,7 @@ export class NpcAiController {
         return true;
       }
       case 'rest': {
+        if (isStationVendor) break;
         if (now < (brain.restCooldownUntil ?? 0)) break;
         const bed =
           sameSceneTarget && isBedMini(sameSceneTarget) && freeBedSlot(sameSceneTarget, minis, mini.id) !== undefined
@@ -3063,6 +3069,7 @@ export class NpcAiController {
         return true;
       }
       case 'follow': {
+        if (isStationVendor) break;
         if (!sameSceneTarget || sameSceneTarget.isPropOnly) break;
         this.startFollow(brain, mini, sceneId, sameSceneTarget.id, 'casual', now);
         brain.followUntil = now + seconds * 1000;
@@ -3077,6 +3084,7 @@ export class NpcAiController {
         return true;
       }
       case 'leave': {
+        if (isStationVendor) break;
         if (ctx.trip || !mini.aiUsePortals) break;
         const portal = this.pickOutgoingPortal(state, here, sceneId, scenes);
         if (!portal) break;

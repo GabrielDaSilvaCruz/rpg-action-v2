@@ -239,7 +239,7 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-5 pointer-events-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-4 pointer-events-auto"
       onClick={onClose}
     >
       <div
@@ -248,11 +248,11 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
         aria-label={`Ficha de ${name}`}
         onClick={(e) => e.stopPropagation()}
         className={`w-full flex flex-col bg-[#12161e] border border-stone-700/80 rounded-2xl shadow-2xl overflow-hidden text-stone-200 transition-all ${
-          activeTab === 'bag' ? 'max-w-5xl h-[86vh] max-h-[720px]' : 'max-w-3xl max-h-[90vh]'
+          activeTab === 'bag' ? 'max-w-5xl h-[min(90dvh,760px)] max-h-[90dvh]' : 'max-w-4xl max-h-[92dvh]'
         }`}
       >
         {/* Top Modal Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 bg-[#0c0f15] border-b border-stone-800">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 px-3 sm:px-5 py-3 bg-[#0c0f15] border-b border-stone-800">
           <div className="flex items-center gap-2.5 min-w-0">
             <div
               className={`w-9 h-9 rounded-xl flex items-center justify-center border shrink-0 ${
@@ -354,8 +354,8 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
           <>
         {/* GM Quick Configuration Bar */}
         {role === 'gm' && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 bg-[#161b25] border-b border-stone-800/90 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 sm:px-5 py-2.5 bg-[#161b25] border-b border-stone-800/90 text-xs">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <span className="flex items-center gap-1 text-amber-300 font-medium">
                 <Crown className="w-3.5 h-3.5" />
                 Mestre:
@@ -385,7 +385,7 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
               <select
                 value={templateId}
                 onChange={(e) => handleApplyTemplate(e.target.value)}
-                className="px-2.5 py-1 bg-[#0c0f15] border border-stone-700 rounded-lg text-stone-200"
+                className="max-w-full px-2.5 py-1 bg-[#0c0f15] border border-stone-700 rounded-lg text-stone-200"
               >
                 <option value="">Aplicar Modelo Pronta...</option>
                 <optgroup label="Modelos de Monstros">
@@ -405,11 +405,11 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
               </select>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <select
                 value={ownerName}
                 onChange={(e) => setOwnerName(e.target.value)}
-                className="px-2.5 py-1 bg-[#0c0f15] border border-stone-700 rounded-lg text-stone-200"
+                className="max-w-full px-2.5 py-1 bg-[#0c0f15] border border-stone-700 rounded-lg text-stone-200"
               >
                 <option value="">Editavel: Qualquer Jogador</option>
                 <option value="__GM__">Editavel: Apenas Mestre</option>
@@ -453,10 +453,10 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
         )}
 
         {/* Scrollable Sheet Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-3 sm:p-5 space-y-4 sm:space-y-5">
           {/* Identity Fields */}
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-            <label className="sm:col-span-2 block">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
+            <label className="sm:col-span-2 lg:col-span-5 block min-w-0">
               <span className="text-[11px] text-stone-400 block mb-1">Nome</span>
               <input
                 type="text"
@@ -467,7 +467,7 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
                 className="w-full px-3 py-2 text-sm font-semibold bg-[#0c0f15] border border-stone-700 rounded-lg text-stone-100 disabled:opacity-70 focus:outline-none focus:border-amber-500"
               />
             </label>
-            <label className="block">
+            <label className="lg:col-span-3 block min-w-0">
               <span className="text-[11px] text-stone-400 block mb-1">
                 {sheet.isMonster ? 'Tipo / Criatura' : 'Raca / Origem'}
               </span>
@@ -481,11 +481,11 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
                 className="w-full px-3 py-2 text-xs bg-[#0c0f15] border border-stone-700 rounded-lg text-stone-200 disabled:opacity-70 focus:outline-none focus:border-amber-500"
               />
             </label>
-            <label className="block">
+            <label className="lg:col-span-4 block min-w-0">
               <span className="text-[11px] text-stone-400 block mb-1">
                 {sheet.isMonster ? 'Papel / Desafio' : 'Classe / Nivel'}
               </span>
-              <div className="flex gap-1.5">
+              <div className="flex gap-1.5 min-w-0">
                 <input
                   type="text"
                   disabled={!canEdit}
@@ -493,7 +493,7 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
                   value={sheet.classOrRole}
                   onChange={(e) => setSheet({ ...sheet, classOrRole: e.target.value })}
                   placeholder="Classe"
-                  className="w-full px-2.5 py-2 text-xs bg-[#0c0f15] border border-stone-700 rounded-lg text-stone-200 disabled:opacity-70 focus:outline-none focus:border-amber-500"
+                  className="min-w-0 flex-1 px-2.5 py-2 text-xs bg-[#0c0f15] border border-stone-700 rounded-lg text-stone-200 disabled:opacity-70 focus:outline-none focus:border-amber-500"
                 />
                 <input
                   type="text"
@@ -502,19 +502,19 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
                   value={sheet.levelOrCr}
                   onChange={(e) => setSheet({ ...sheet, levelOrCr: e.target.value })}
                   placeholder="Nv/ND"
-                  className="w-20 px-2 py-2 text-xs font-mono-tabular bg-[#0c0f15] border border-stone-700 rounded-lg text-amber-300 disabled:opacity-70 focus:outline-none focus:border-amber-500"
+                  className="w-20 sm:w-24 shrink-0 px-2 py-2 text-xs font-mono-tabular bg-[#0c0f15] border border-stone-700 rounded-lg text-amber-300 disabled:opacity-70 focus:outline-none focus:border-amber-500"
                 />
               </div>
             </label>
           </div>
 
           {/* Combat Vitals Strip: HP + AC + Speed + Initiative */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-12 gap-3">
             {/* HP Box */}
-            <div className="md:col-span-6 p-3.5 bg-[#0c0f15] border border-stone-800 rounded-xl space-y-2">
-              <div className="flex items-center justify-between gap-2">
+            <div className="sm:col-span-3 lg:col-span-5 p-3.5 bg-[#0c0f15] border border-stone-800 rounded-xl space-y-2 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-xs font-semibold text-rose-300">
-                  <Heart className="w-4 h-4 text-rose-400" />
+                  <Heart className="w-4 h-4 text-rose-400 shrink-0" />
                   Pontos de Vida (PV)
                 </span>
                 <div className="flex items-center gap-1.5 font-mono-tabular">
@@ -550,7 +550,7 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
               </div>
 
               {canEdit && (
-                <div className="flex items-center justify-between gap-1 pt-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
                   <div className="flex items-center gap-1">
                     {[-5, -1].map((delta) => (
                       <button
@@ -580,10 +580,13 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
             </div>
 
             {/* AC, Speed, Initiative */}
-            <div className="md:col-span-2 p-3.5 bg-[#0c0f15] border border-stone-800 rounded-xl flex flex-col justify-between">
-              <span className="flex items-center gap-1 text-[11px] text-stone-400">
-                <Shield className="w-3.5 h-3.5 text-sky-400" />
-                CA (Armadura)
+            <div className="lg:col-span-2 p-3.5 bg-[#0c0f15] border border-stone-800 rounded-xl flex flex-col justify-between gap-2 min-w-0">
+              <span
+                className="flex items-center gap-1.5 text-[11px] text-stone-400 whitespace-nowrap"
+                title="Classe de Armadura"
+              >
+                <Shield className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>CA</span>
               </span>
               <input
                 type="number"
@@ -594,30 +597,30 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
                 onChange={(e) =>
                   setSheet({ ...sheet, ac: Math.max(1, parseInt(e.target.value || '10', 10)) })
                 }
-                className="w-full mt-1 px-2 py-1 text-lg font-bold font-mono-tabular text-center bg-[#161b24] border border-stone-700 rounded-lg text-sky-300 disabled:opacity-70"
+                className="w-full px-2 py-1.5 text-lg font-bold font-mono-tabular text-center bg-[#161b24] border border-stone-700 rounded-lg text-sky-300 disabled:opacity-70"
               />
             </div>
 
-            <div className="md:col-span-2 p-3.5 bg-[#0c0f15] border border-stone-800 rounded-xl flex flex-col justify-between">
-              <span className="text-[11px] text-stone-400">Deslocamento</span>
+            <div className="lg:col-span-3 p-3.5 bg-[#0c0f15] border border-stone-800 rounded-xl flex flex-col justify-between gap-2 min-w-0">
+              <span className="text-[11px] text-stone-400 whitespace-nowrap">Deslocamento</span>
               <input
                 type="text"
                 disabled={!canEdit}
                 maxLength={32}
                 value={sheet.speed}
                 onChange={(e) => setSheet({ ...sheet, speed: e.target.value })}
-                className="w-full mt-1 px-2 py-1.5 text-xs font-mono-tabular text-center bg-[#161b24] border border-stone-700 rounded-lg text-stone-200 disabled:opacity-70"
+                className="w-full px-2.5 py-2 text-xs font-mono-tabular text-center bg-[#161b24] border border-stone-700 rounded-lg text-stone-200 disabled:opacity-70"
               />
             </div>
 
-            <div className="md:col-span-2 p-3.5 bg-[#0c0f15] border border-stone-800 rounded-xl flex flex-col justify-between">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] text-stone-400">Iniciativa</span>
+            <div className="lg:col-span-2 p-3.5 bg-[#0c0f15] border border-stone-800 rounded-xl flex flex-col justify-between gap-2 min-w-0">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[11px] text-stone-400 whitespace-nowrap">Iniciativa</span>
                 <button
                   type="button"
                   title="Rolar Iniciativa (d20 + bonus)"
                   onClick={() => onRollDice(20, sheet.initiativeBonus)}
-                  className="p-1 text-amber-400 hover:text-amber-300 bg-[#181d27] rounded cursor-pointer"
+                  className="p-1 text-amber-400 hover:text-amber-300 bg-[#181d27] rounded cursor-pointer shrink-0"
                 >
                   <Dices className="w-3.5 h-3.5" />
                 </button>
@@ -634,7 +637,7 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
                     initiativeBonus: parseInt(e.target.value || '0', 10) || 0,
                   })
                 }
-                className="w-full mt-1 px-2 py-1 text-base font-bold font-mono-tabular text-center bg-[#161b24] border border-stone-700 rounded-lg text-amber-300 disabled:opacity-70"
+                className="w-full px-2 py-1.5 text-base font-bold font-mono-tabular text-center bg-[#161b24] border border-stone-700 rounded-lg text-amber-300 disabled:opacity-70"
               />
             </div>
           </div>
@@ -646,14 +649,14 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
                 Atributos (clique no dado para testar d20 + mod)
               </h3>
             </div>
-            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 sm:gap-2.5">
               {STAT_FIELDS.map(({ key, label }) => {
                 const score = sheet.stats[key];
                 const mod = calcMod(score);
                 return (
                   <div
                     key={key}
-                    className="p-2.5 bg-[#0c0f15] border border-stone-800 rounded-xl flex flex-col items-center gap-1.5"
+                    className="p-2.5 bg-[#0c0f15] border border-stone-800 rounded-xl flex flex-col items-center gap-1.5 min-w-0"
                   >
                     <span className="text-[11px] font-bold tracking-wider text-stone-400">
                       {label}
@@ -671,7 +674,7 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
                           stats: { ...sheet.stats, [key]: val },
                         });
                       }}
-                      className="w-14 px-1.5 py-1 text-base font-bold font-mono-tabular text-center bg-[#161b24] border border-stone-700 rounded-lg text-stone-100 disabled:opacity-70"
+                      className="w-full max-w-[4.5rem] px-1.5 py-1 text-base font-bold font-mono-tabular text-center bg-[#161b24] border border-stone-700 rounded-lg text-stone-100 disabled:opacity-70"
                     />
                     <button
                       type="button"
@@ -690,7 +693,7 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
 
           {/* Attacks & Combat Actions */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-stone-300">
                 <Swords className="w-3.5 h-3.5 text-amber-400" />
                 Ataques & Acoes
@@ -716,145 +719,155 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
               {sheet.attacks.map((atk, idx) => (
                 <div
                   key={idx}
-                  className="flex flex-wrap sm:flex-nowrap items-center gap-2 p-2 bg-[#0c0f15] border border-stone-800 rounded-xl"
+                  className="p-2.5 bg-[#0c0f15] border border-stone-800 rounded-xl space-y-2 min-w-0"
                 >
-                  <input
-                    type="text"
-                    disabled={!canEdit}
-                    maxLength={48}
-                    value={atk.name}
-                    onChange={(e) => {
-                      const next = [...sheet.attacks];
-                      next[idx] = { ...atk, name: e.target.value };
-                      setSheet({ ...sheet, attacks: next });
-                    }}
-                    placeholder="Nome da arma / magia"
-                    className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs bg-[#161b24] border border-stone-700 rounded-lg text-stone-100 disabled:opacity-70"
-                  />
-                  <input
-                    type="text"
-                    disabled={!canEdit}
-                    maxLength={12}
-                    value={atk.bonus}
-                    onChange={(e) => {
-                      const next = [...sheet.attacks];
-                      next[idx] = { ...atk, bonus: e.target.value };
-                      setSheet({ ...sheet, attacks: next });
-                    }}
-                    placeholder="+5"
-                    className="w-16 px-2 py-1.5 text-xs font-mono-tabular text-center bg-[#161b24] border border-stone-700 rounded-lg text-amber-300 disabled:opacity-70"
-                  />
-                  <input
-                    type="text"
-                    disabled={!canEdit}
-                    maxLength={48}
-                    value={atk.damage}
-                    onChange={(e) => {
-                      const next = [...sheet.attacks];
-                      next[idx] = { ...atk, damage: e.target.value };
-                      setSheet({ ...sheet, attacks: next });
-                    }}
-                    placeholder="1d8+3 Cortante"
-                    className="w-40 px-2.5 py-1.5 text-xs bg-[#161b24] border border-stone-700 rounded-lg text-stone-200 disabled:opacity-70"
-                  />
-                  <label
-                    className="flex items-center gap-1 text-[11px] text-stone-300 whitespace-nowrap"
-                    title="Marcado: no combate rola d20 + bônus contra a CA do alvo antes do dano. Desmarcado: acerta sozinho (ex.: Mísseis Mágicos) e só rola o dano."
-                  >
+                  <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_5rem_minmax(0,13.5rem)] gap-2">
                     <input
-                      type="checkbox"
+                      type="text"
                       disabled={!canEdit}
-                      checked={atk.needsHit !== false}
+                      maxLength={48}
+                      value={atk.name}
                       onChange={(e) => {
                         const next = [...sheet.attacks];
-                        next[idx] = { ...atk, needsHit: e.target.checked };
+                        next[idx] = { ...atk, name: e.target.value };
                         setSheet({ ...sheet, attacks: next });
                       }}
-                      className="accent-amber-500"
+                      placeholder="Nome da arma / magia"
+                      className="w-full min-w-0 px-2.5 py-1.5 text-xs bg-[#161b24] border border-stone-700 rounded-lg text-stone-100 disabled:opacity-70"
                     />
-                    Pede acerto
-                  </label>
-                  <label
-                    className="flex items-center gap-1 text-[11px] text-stone-300 whitespace-nowrap"
-                    title="Alcance em casas. Vazio = corpo a corpo (1 casa), ou 12 se o nome parece de arma à distância/magia."
-                  >
-                    Alcance
                     <input
-                      type="number"
-                      min={1}
-                      max={60}
+                      type="text"
                       disabled={!canEdit}
-                      value={typeof atk.range === 'number' ? atk.range : ''}
-                      placeholder="1"
+                      maxLength={12}
+                      value={atk.bonus}
                       onChange={(e) => {
                         const next = [...sheet.attacks];
-                        const v = parseInt(e.target.value, 10);
-                        next[idx] = { ...atk, range: Number.isFinite(v) && v > 0 ? Math.min(60, v) : undefined };
+                        next[idx] = { ...atk, bonus: e.target.value };
                         setSheet({ ...sheet, attacks: next });
                       }}
-                      className="w-12 px-1.5 py-1 text-xs text-center bg-[#161b24] border border-stone-700 rounded-lg text-stone-200 disabled:opacity-70"
+                      placeholder="+5"
+                      className="w-full px-2 py-1.5 text-xs font-mono-tabular text-center bg-[#161b24] border border-stone-700 rounded-lg text-amber-300 disabled:opacity-70"
                     />
-                  </label>
-                  {onStartAttackAim && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onStartAttackAim(mini.id, {
-                          name: atk.name || 'Ataque',
-                          bonus: parseAttackBonus(atk.bonus),
-                          damage: atk.damage || '',
-                        })
-                      }
-                      title={`Direcionar ataque "${atk.name}" no tabuleiro em linha reta + rolar d20 ${atk.bonus}`}
-                      className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-rose-600/25 hover:bg-rose-500 hover:text-stone-950 border border-rose-500/50 rounded-lg text-rose-200 transition-colors cursor-pointer"
-                    >
-                      <Swords className="w-3.5 h-3.5" />
-                      <span>Atacar</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onRollDice(20, parseAttackBonus(atk.bonus), 1, `${atk.name || 'Ataque'} · Acerto`)
-                    }
-                    title={`Rolar Acerto (${atk.name}: 1d20 ${atk.bonus})`}
-                    className="flex items-center gap-1 px-2 py-1.5 text-xs font-medium bg-amber-600/20 hover:bg-amber-600 hover:text-stone-950 border border-amber-500/40 rounded-lg text-amber-300 transition-colors cursor-pointer"
-                  >
-                    <Dices className="w-3.5 h-3.5" />
-                    <span>d20</span>
-                  </button>
-                  {(() => {
-                    const dmg = parseDiceFormula(atk.damage);
-                    if (!dmg) return null;
-                    return (
+                    <input
+                      type="text"
+                      disabled={!canEdit}
+                      maxLength={48}
+                      value={atk.damage}
+                      onChange={(e) => {
+                        const next = [...sheet.attacks];
+                        next[idx] = { ...atk, damage: e.target.value };
+                        setSheet({ ...sheet, attacks: next });
+                      }}
+                      placeholder="1d8+3 Cortante"
+                      className="w-full min-w-0 px-2.5 py-1.5 text-xs bg-[#161b24] border border-stone-700 rounded-lg text-stone-200 disabled:opacity-70"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label
+                        className="flex items-center gap-1.5 text-[11px] text-stone-300 whitespace-nowrap cursor-pointer"
+                        title="Marcado: no combate rola d20 + bônus contra a CA do alvo antes do dano. Desmarcado: acerta sozinho (ex.: Mísseis Mágicos) e só rola o dano."
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={!canEdit}
+                          checked={atk.needsHit !== false}
+                          onChange={(e) => {
+                            const next = [...sheet.attacks];
+                            next[idx] = { ...atk, needsHit: e.target.checked };
+                            setSheet({ ...sheet, attacks: next });
+                          }}
+                          className="accent-amber-500"
+                        />
+                        Pede acerto
+                      </label>
+                      <label
+                        className="flex items-center gap-1.5 text-[11px] text-stone-300 whitespace-nowrap"
+                        title="Alcance em casas. Vazio = corpo a corpo (1 casa), ou 12 se o nome parece de arma à distância/magia."
+                      >
+                        <span>Alcance</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={60}
+                          disabled={!canEdit}
+                          value={typeof atk.range === 'number' ? atk.range : ''}
+                          placeholder="1"
+                          onChange={(e) => {
+                            const next = [...sheet.attacks];
+                            const v = parseInt(e.target.value, 10);
+                            next[idx] = { ...atk, range: Number.isFinite(v) && v > 0 ? Math.min(60, v) : undefined };
+                            setSheet({ ...sheet, attacks: next });
+                          }}
+                          className="w-14 px-1.5 py-1 text-xs text-center bg-[#161b24] border border-stone-700 rounded-lg text-stone-200 disabled:opacity-70"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                      {onStartAttackAim && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onStartAttackAim(mini.id, {
+                              name: atk.name || 'Ataque',
+                              bonus: parseAttackBonus(atk.bonus),
+                              damage: atk.damage || '',
+                            })
+                          }
+                          title={`Direcionar ataque "${atk.name}" no tabuleiro em linha reta + rolar d20 ${atk.bonus}`}
+                          className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-rose-600/25 hover:bg-rose-500 hover:text-stone-950 border border-rose-500/50 rounded-lg text-rose-200 transition-colors cursor-pointer"
+                        >
+                          <Swords className="w-3.5 h-3.5" />
+                          <span>Atacar</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() =>
-                          onRollDice(dmg.die, dmg.modifier, dmg.count, `${atk.name || 'Ataque'} · Dano`)
+                          onRollDice(20, parseAttackBonus(atk.bonus), 1, `${atk.name || 'Ataque'} · Acerto`)
                         }
-                        title={`Rolar Dano (${atk.name}: ${dmg.notation})`}
-                        className="flex items-center gap-1 px-2 py-1.5 text-xs font-semibold bg-orange-600/25 hover:bg-orange-500 hover:text-stone-950 border border-orange-500/50 rounded-lg text-orange-200 transition-colors cursor-pointer whitespace-nowrap"
+                        title={`Rolar Acerto (${atk.name}: 1d20 ${atk.bonus})`}
+                        className="flex items-center gap-1 px-2 py-1.5 text-xs font-medium bg-amber-600/20 hover:bg-amber-600 hover:text-stone-950 border border-amber-500/40 rounded-lg text-amber-300 transition-colors cursor-pointer"
                       >
                         <Dices className="w-3.5 h-3.5" />
-                        <span>{dmg.notation}</span>
+                        <span>d20</span>
                       </button>
-                    );
-                  })()}
-                  {canEdit && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSheet({
-                          ...sheet,
-                          attacks: sheet.attacks.filter((_, i) => i !== idx),
-                        })
-                      }
-                      aria-label="Remover ataque"
-                      className="p-1.5 text-stone-500 hover:text-rose-400 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+                      {(() => {
+                        const dmg = parseDiceFormula(atk.damage);
+                        if (!dmg) return null;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onRollDice(dmg.die, dmg.modifier, dmg.count, `${atk.name || 'Ataque'} · Dano`)
+                            }
+                            title={`Rolar Dano (${atk.name}: ${dmg.notation})`}
+                            className="flex items-center gap-1 px-2 py-1.5 text-xs font-semibold bg-orange-600/25 hover:bg-orange-500 hover:text-stone-950 border border-orange-500/50 rounded-lg text-orange-200 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <Dices className="w-3.5 h-3.5" />
+                            <span>{dmg.notation}</span>
+                          </button>
+                        );
+                      })()}
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSheet({
+                              ...sheet,
+                              attacks: sheet.attacks.filter((_, i) => i !== idx),
+                            })
+                          }
+                          aria-label="Remover ataque"
+                          className="p-1.5 text-stone-500 hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
               ))}
               {sheet.attacks.length === 0 && (
@@ -864,11 +877,11 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
           </div>
 
           {/* Abilities, Equipment & Notes */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="block">
-              <span className="flex items-center gap-1.5 text-xs font-semibold text-stone-300 mb-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-                Habilidades, Magias & Tracos
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <label className="flex flex-col min-w-0">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-stone-300 mb-1.5 min-h-[26px]">
+                <Sparkles className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                <span>Habilidades, Magias & Tracos</span>
               </span>
               <textarea
                 rows={4}
@@ -877,21 +890,21 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
                 value={sheet.abilities}
                 onChange={(e) => setSheet({ ...sheet, abilities: e.target.value })}
                 placeholder="Magias preparadas, talentos, resistencias, acoes lendarias..."
-                className="w-full p-2.5 text-xs bg-[#0c0f15] border border-stone-700 rounded-xl text-stone-200 disabled:opacity-70 focus:outline-none focus:border-amber-500"
+                className="w-full flex-1 p-2.5 text-xs bg-[#0c0f15] border border-stone-700 rounded-xl text-stone-200 disabled:opacity-70 focus:outline-none focus:border-amber-500"
               />
             </label>
 
-            <div className="block space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-col space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2 min-h-[26px]">
                 <span className="flex items-center gap-1.5 text-xs font-semibold text-stone-300">
-                  <Backpack className="w-3.5 h-3.5 text-amber-400" />
-                  {sheet.isMonster ? 'Tesouro / Loot' : 'Equipamento & Mochila'}
+                  <Backpack className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>{sheet.isMonster ? 'Tesouro / Loot' : 'Equipamento & Mochila'}</span>
                 </span>
                 {onUpdateMini && (
                   <button
                     type="button"
                     onClick={() => setActiveTab('bag')}
-                    className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-bold rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/50 text-amber-200 transition-colors cursor-pointer"
+                    className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-bold rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/50 text-amber-200 transition-colors cursor-pointer shrink-0"
                   >
                     <Backpack className="w-3.5 h-3.5" />
                     <span>Abrir Bolsa 3D ({bagDisplayCount})</span>
@@ -918,7 +931,7 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
                   {!rightWeaponMeta && !leftWeaponMeta && (
                     <span className="text-stone-400">Sem armas equipadas</span>
                   )}
-                  <span className="ml-auto flex items-center gap-1 font-mono text-amber-300">
+                  <span className="ml-auto flex items-center gap-1 font-mono text-amber-300 shrink-0">
                     <Coins className="w-3 h-3" />
                     {goldCount} PO
                   </span>
@@ -931,7 +944,7 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
                 value={sheet.equipment}
                 onChange={(e) => setSheet({ ...sheet, equipment: e.target.value })}
                 placeholder="Anotacoes extras de equipamento, itens magicos..."
-                className="w-full p-2.5 text-xs bg-[#0c0f15] border border-stone-700 rounded-xl text-stone-200 disabled:opacity-70 focus:outline-none focus:border-amber-500"
+                className="w-full flex-1 p-2.5 text-xs bg-[#0c0f15] border border-stone-700 rounded-xl text-stone-200 disabled:opacity-70 focus:outline-none focus:border-amber-500"
               />
             </div>
           </div>
@@ -953,15 +966,15 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
 
           {canEdit && (
             <label className="block">
-              <span className="flex items-center gap-1.5 text-xs font-semibold text-stone-300 mb-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-sky-400" />
-                Contexto do personagem (IA)
+              <span className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-stone-300 mb-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>Contexto do personagem (IA)</span>
                 <span className="font-normal text-stone-500">
                   — a IA usa isto quando ele fala e age; outros personagens não sabem
                 </span>
               </span>
               <textarea
-                rows={5}
+                rows={4}
                 maxLength={2000}
                 value={sheet.aiContext || ''}
                 onChange={(e) => setSheet({ ...sheet, aiContext: e.target.value })}
@@ -979,13 +992,13 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
         </div>
 
         {/* Bottom Modal Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 bg-[#0c0f15] border-t border-stone-800">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 px-3 sm:px-5 py-3 bg-[#0c0f15] border-t border-stone-800">
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
               onClick={handleSaveToLibrary}
               title="Salvar modelo desta ficha na sua biblioteca pessoal para invocar em outros mapas"
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-all cursor-pointer ${
+              className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-lg border transition-all cursor-pointer ${
                 libraryNotice
                   ? 'bg-emerald-950/80 border-emerald-500 text-emerald-300'
                   : 'bg-[#181d27] hover:bg-[#222938] border-stone-700 text-stone-300 hover:text-amber-300'
@@ -1027,7 +1040,7 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
             <button
               type="button"
               onClick={onClose}

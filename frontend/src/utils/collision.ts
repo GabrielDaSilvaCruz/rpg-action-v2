@@ -60,6 +60,7 @@ export function miniCoversCell(mini: MiniatureData, x: number, z: number): boole
 // Todos os personagens, monstros e objetos de cenário possuem colisão por padrão,
 // exceto itens explicitamente marcados com collision === false (portais, aberturas, loot no chão).
 export function hasMiniCollision(mini: MiniatureData): boolean {
+  if (mini.adventureStation?.kind === 'mining' && (mini.adventureStation.respawnsAt ?? 0) > Date.now()) return false;
   if (mini.collision === false) return false;
   return true;
 }

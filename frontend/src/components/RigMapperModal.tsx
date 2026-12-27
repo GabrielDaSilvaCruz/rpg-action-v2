@@ -1305,11 +1305,11 @@ export const RigMapperModal: React.FC<RigMapperModalProps> = ({
     : null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3">
-      <div className="w-full max-w-5xl h-[min(90vh,720px)] bg-[#12161f] border border-stone-700/80 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-stone-100">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-3">
+      <div className="w-full max-w-5xl h-[min(92dvh,760px)] max-h-[92dvh] bg-[#12161f] border border-stone-700/80 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-stone-100">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-stone-800 bg-[#161b26]">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 sm:py-3 border-b border-stone-800 bg-[#161b26]">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <Bone className="w-5 h-5 text-sky-400 shrink-0" />
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-white truncate">
@@ -1321,52 +1321,54 @@ export const RigMapperModal: React.FC<RigMapperModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 bg-[#0d1118] p-1 rounded-lg border border-stone-800">
+          <div className="flex items-center gap-2 shrink-0 ml-auto">
+            <div className="flex items-center gap-1 bg-[#0d1118] p-1 rounded-lg border border-stone-800">
+              <button
+                type="button"
+                onClick={() => setStep('map')}
+                className={`px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  step === 'map'
+                    ? 'bg-sky-500 text-stone-950 font-semibold'
+                    : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                1. Posicionar Juntas
+              </button>
+              <button
+                type="button"
+                disabled={!rigConfig || loading}
+                onClick={() => setStep('preview')}
+                className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
+                  step === 'preview'
+                    ? 'bg-emerald-500 text-stone-950 font-semibold'
+                    : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                <Play className="w-3.5 h-3.5" />
+                2. Testar Animações
+              </button>
+            </div>
+
             <button
               type="button"
-              onClick={() => setStep('map')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                step === 'map'
-                  ? 'bg-sky-500 text-stone-950 font-semibold'
-                  : 'text-stone-300 hover:text-white'
-              }`}
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 cursor-pointer shrink-0"
+              aria-label="Fechar"
             >
-              1. Posicionar Juntas
-            </button>
-            <button
-              type="button"
-              disabled={!rigConfig || loading}
-              onClick={() => setStep('preview')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer disabled:opacity-40 ${
-                step === 'preview'
-                  ? 'bg-emerald-500 text-stone-950 font-semibold'
-                  : 'text-stone-300 hover:text-white'
-              }`}
-            >
-              <Play className="w-3.5 h-3.5" />
-              2. Testar Animações
+              <X className="w-4 h-4" />
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 cursor-pointer"
-            aria-label="Fechar"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 min-h-0 flex flex-col md:flex-row">
+        <div className="flex-1 min-h-0 flex flex-col overflow-y-auto md:flex-row md:overflow-hidden">
           {/* 3D Viewport */}
-          <div className="relative flex-1 min-h-[320px] bg-[#0f131b]">
+          <div className="relative shrink-0 md:shrink md:flex-1 h-[42dvh] min-h-[260px] md:h-auto md:min-h-0 bg-[#0f131b]">
             <div ref={mountRef} className="w-full h-full" />
 
             {/* Camera View Presets + Filtro de Lado */}
-            <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5">
-              <div className="flex items-center gap-1 bg-[#12161f]/90 border border-stone-700/70 rounded-lg p-1 backdrop-blur">
+            <div className="absolute top-2.5 left-2.5 right-2.5 flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1 bg-[#12161f]/90 border border-stone-700/70 rounded-lg p-1 backdrop-blur">
                 {(
                   [
                     ['front', 'Frente'],
@@ -1467,7 +1469,7 @@ export const RigMapperModal: React.FC<RigMapperModalProps> = ({
           </div>
 
           {/* Right Controls Panel */}
-          <div className="w-full md:w-80 border-t md:border-t-0 md:border-l border-stone-800 bg-[#141923] flex flex-col overflow-y-auto p-3.5 gap-3">
+          <div className="w-full md:w-72 lg:w-80 shrink-0 border-t md:border-t-0 md:border-l border-stone-800 bg-[#141923] flex flex-col md:overflow-y-auto p-3 sm:p-3.5 gap-3">
             {hasNativeSkeleton && (
               <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-2.5 text-[11px] text-amber-200 leading-relaxed space-y-2.5">
                 <p>Este GLB já possui esqueleto e animações próprias embutidas. O rig manual só é usado para modelos estáticos (sem animações no arquivo).</p>
@@ -2006,8 +2008,8 @@ export const RigMapperModal: React.FC<RigMapperModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-stone-800 bg-[#161b26]">
-          <div>
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 sm:py-3 border-t border-stone-800 bg-[#161b26]">
+          <div className="flex flex-wrap items-center gap-2">
             {hasNativeSkeleton && availableClipNames.length > 0 && (
               <button
                 type="button"
@@ -2039,7 +2041,7 @@ export const RigMapperModal: React.FC<RigMapperModalProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
             <button
               type="button"
               onClick={onClose}

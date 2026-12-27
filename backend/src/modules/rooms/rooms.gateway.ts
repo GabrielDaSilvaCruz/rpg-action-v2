@@ -831,6 +831,11 @@ export class RoomsGateway
   private killCombatant(room: RoomEntity, mini: any, reason: string, delayMs = 3400) {
     const id = mini.id;
     const name = mini.name;
+    const isMonster = Boolean(
+      mini.sheet?.isMonster ||
+      room.combat?.entries?.some((entry: any) => (entry.miniId || entry.id) === id && entry.isMonster)
+    );
+    const remainsForMs = isMonster ? Math.max(delayMs, 45000) : delayMs;
     console.log(`[Combate] ${name} morreu (${reason})`);
     // `dead` faz a miniatura ir apagando na tela até sumir.
     this.broadcastMiniPatch(room, mini, {
@@ -849,7 +854,7 @@ export class RoomsGateway
       this.broadcast(room.roomId, { type: 'mini:deleted', payload: { id } });
       this.removeCombatEntry(room, id);
       this.schedulePersistToPostgres(room.roomId);
-    }, delayMs);
+    }, remainsForMs);
   }
 
   private removeCombatEntry(room: RoomEntity, miniId: string) {
@@ -1429,6 +1434,28 @@ export class RoomsGateway
     this.saveTimers.set(roomId, timer);
   }
 
+  private normalizeAnnotationsMap(raw: Record<string, any> | undefined): Record<string, any> {
+    if (!raw || typeof raw !== 'object') return {};
+    const out: Record<string, any> = {};
+    for (const [key, ann] of Object.entries(raw)) {
+      if (!ann || typeof ann !== 'object') continue;
+      const id = typeof ann.id === 'string' && ann.id ? ann.id : key;
+      out[id] = { ...ann, id };
+    }
+    return out;
+  }
+
+  private normalizeRoomAnnotations(room: RoomEntity) {
+    room.annotations = this.normalizeAnnotationsMap(room.annotations);
+    if (room.scenes && typeof room.scenes === 'object') {
+      for (const scene of Object.values(room.scenes) as any[]) {
+        if (scene && typeof scene === 'object') {
+          scene.annotations = this.normalizeAnnotationsMap(scene.annotations);
+        }
+      }
+    }
+  }
+
   private async getOrCreateLiveRoom(roomId: string): Promise<RoomEntity & { users: RoomUser[] }> {
     const id = (roomId || 'MESA-01').trim().toUpperCase() || 'MESA-01';
     let room = this.liveRooms.get(id);
@@ -1444,6 +1471,7 @@ export class RoomsGateway
           combat: persisted.combat || null,
           users: [],
         };
+        this.normalizeRoomAnnotations(room);
       } else {
         const defaultSceneId = 'scene-default';
         room = {
@@ -1900,10 +1928,18 @@ export class RoomsGateway
             room.activeSceneId ||
             'scene-default';
           const annId = msg.payload?.id || msg.payload?.annotation?.id;
-          const sceneExisting =
-            annId && room.scenes?.[targetSceneId]?.annotations?.[annId];
+          const sceneAnns = room.scenes?.[targetSceneId]?.annotations;
+          let sceneMatchKey: string | undefined = annId && sceneAnns?.[annId] ? annId : undefined;
+          if (!sceneMatchKey && annId && sceneAnns) {
+            sceneMatchKey = Object.keys(sceneAnns).find((k) => sceneAnns[k]?.id === annId);
+          }
+          const sceneExisting = sceneMatchKey && sceneAnns ? sceneAnns[sceneMatchKey] : undefined;
+          let rootMatchKey: string | undefined = annId && room.annotations[annId] ? annId : undefined;
+          if (!rootMatchKey && annId) {
+            rootMatchKey = Object.keys(room.annotations).find((k) => room.annotations[k]?.id === annId);
+          }
           const existing =
-            sceneExisting || (annId && room.annotations[annId]) || msg.payload?.annotation;
+            sceneExisting || (rootMatchKey && room.annotations[rootMatchKey]) || msg.payload?.annotation;
           if (existing && annId) {
             const updated = {
               ...existing,
@@ -1912,9 +1948,15 @@ export class RoomsGateway
             };
             if (room.scenes && targetSceneId && room.scenes[targetSceneId]) {
               if (!room.scenes[targetSceneId].annotations) room.scenes[targetSceneId].annotations = {};
+              if (sceneMatchKey && sceneMatchKey !== annId) {
+                delete room.scenes[targetSceneId].annotations[sceneMatchKey];
+              }
               room.scenes[targetSceneId].annotations[annId] = updated;
             }
             if (!msg.payload.sceneId || targetSceneId === room.activeSceneId) {
+              if (rootMatchKey && rootMatchKey !== annId) {
+                delete room.annotations[rootMatchKey];
+              }
               room.annotations[annId] = updated;
             }
             this.broadcast(room.roomId, {
@@ -1928,14 +1970,22 @@ export class RoomsGateway
 
         case 'annotation:delete': {
           if (msg.payload?.id) {
+            const delId = msg.payload.id;
             const targetSceneId = msg.payload.sceneId || session.user.currentSceneId || room.activeSceneId || 'scene-default';
             if (room.scenes && targetSceneId && room.scenes[targetSceneId]?.annotations) {
-              delete room.scenes[targetSceneId].annotations[msg.payload.id];
+              const sceneAnns = room.scenes[targetSceneId].annotations;
+              delete sceneAnns[delId];
+              for (const k of Object.keys(sceneAnns)) {
+                if (sceneAnns[k]?.id === delId) delete sceneAnns[k];
+              }
             }
-            delete room.annotations[msg.payload.id];
+            delete room.annotations[delId];
+            for (const k of Object.keys(room.annotations)) {
+              if (room.annotations[k]?.id === delId) delete room.annotations[k];
+            }
             this.broadcast(room.roomId, {
               type: 'annotation:deleted',
-              payload: { id: msg.payload.id, sceneId: targetSceneId },
+              payload: { id: delId, sceneId: targetSceneId },
             });
             this.schedulePersistToPostgres(room.roomId);
           }
@@ -1984,6 +2034,7 @@ export class RoomsGateway
             if (msg.payload.rows) {
               room.rows = Math.max(4, Math.min(32, Math.round(Number(msg.payload.rows) || 20)));
             }
+            this.normalizeRoomAnnotations(room);
 
             this.broadcast(room.roomId, {
               type: 'map:restored',

@@ -1558,6 +1558,131 @@ export function createTerrainProp(
     const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.1, 0.12, 12), brassMat);
     bowl.position.y = 0.62;
     group.add(basin, water, spire, bowl);
+  } else if (kind === 'fishing_rod') {
+    const rodWood = new THREE.MeshStandardMaterial({ color: 0x80502e, roughness: 0.66 });
+    const cork = new THREE.MeshStandardMaterial({ color: 0xc99a62, roughness: 0.9 });
+    const bobberRed = new THREE.MeshStandardMaterial({ color: 0xd9503d, roughness: 0.4 });
+    const stand = new THREE.Mesh(createBeveledRectGeo(0.72, 0.1, 0.32, 0.035), woodMat);
+    stand.position.y = 0.05;
+    group.add(stand);
+    for (const side of [-1, 1]) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.025, 1.38, 8), rodWood);
+      pole.position.set(side * 0.2, 0.78, -0.01);
+      pole.rotation.z = side * -0.14;
+      const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.038, 0.21, 8), cork);
+      grip.position.set(side * 0.2, 0.2, -0.01);
+      grip.rotation.z = side * -0.14;
+      const reel = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.055, 12), darkIron);
+      reel.position.set(side * 0.2, 0.42, 0.06);
+      reel.rotation.x = Math.PI / 2;
+      const reelHub = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.068, 10), brassMat);
+      reelHub.position.copy(reel.position);
+      reelHub.rotation.copy(reel.rotation);
+      const guide = new THREE.Mesh(new THREE.TorusGeometry(0.025, 0.006, 5, 10), brassMat);
+      guide.position.set(side * 0.25, 1.38, -0.01);
+      guide.rotation.x = Math.PI / 2;
+      const linePath = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.25, 1.36, -0.01),
+        new THREE.Vector3(side * 0.22, 0.9, 0.08),
+        new THREE.Vector3(side * 0.21, 0.5, 0.15),
+        new THREE.Vector3(side * 0.22, 0.24, 0.2),
+      ]);
+      const line = new THREE.Mesh(new THREE.TubeGeometry(linePath, 12, 0.004, 4, false), cork);
+      const bobber = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 6), bobberRed);
+      bobber.scale.y = 1.45;
+      bobber.position.set(side * 0.22, 0.22, 0.2);
+      const bobberTip = new THREE.Mesh(new THREE.SphereGeometry(0.027, 8, 6), new THREE.MeshStandardMaterial({ color: 0xf3e1bd, roughness: 0.6 }));
+      bobberTip.position.set(side * 0.22, 0.255, 0.2);
+      group.add(pole, grip, reel, reelHub, guide, line, bobber, bobberTip);
+    }
+  } else if (kind === 'fish_basket') {
+    const basketMat = new THREE.MeshStandardMaterial({ color: 0x97623b, roughness: 0.9 });
+    const basketBand = new THREE.MeshStandardMaterial({ color: 0x4c3021, roughness: 0.82 });
+    const fishGold = new THREE.MeshStandardMaterial({ color: 0xd99547, roughness: 0.55 });
+    const fishBlue = new THREE.MeshStandardMaterial({ color: 0x6da7a3, roughness: 0.52 });
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.22, 0.34, 14, 1, true), basketMat);
+    body.position.y = 0.19;
+    const bottom = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.055, 14), woodMat);
+    bottom.position.y = 0.035;
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.275, 0.026, 6, 18), woodMat);
+    rim.position.y = 0.36;
+    const lowBand = new THREE.Mesh(new THREE.TorusGeometry(0.235, 0.016, 5, 18), basketBand);
+    lowBand.position.y = 0.1;
+    group.add(body, bottom, rim, lowBand);
+    for (let i = 0; i < 9; i += 1) {
+      const angle = (i / 9) * Math.PI * 2;
+      const slat = new THREE.Mesh(createBeveledRectGeo(0.034, 0.29, 0.045, 0.006), basketMat);
+      slat.position.set(Math.cos(angle) * 0.22, 0.19, Math.sin(angle) * 0.22);
+      slat.rotation.y = -angle;
+      group.add(slat);
+    }
+    const fishBodyGeo = new THREE.SphereGeometry(0.075, 9, 7);
+    fishBodyGeo.scale(0.58, 0.62, 1.55);
+    for (let i = 0; i < 3; i += 1) {
+      const fish = new THREE.Mesh(fishBodyGeo, i === 1 ? fishBlue : fishGold);
+      fish.position.set((i - 1) * 0.1, 0.34 + (i % 2) * 0.035, -0.015 + (i % 2) * 0.07);
+      fish.rotation.y = (i - 1) * 0.42;
+      fish.rotation.x = -0.28;
+      group.add(fish);
+      const tail = new THREE.Mesh(new THREE.ConeGeometry(0.044, 0.095, 5), i === 1 ? fishBlue : fishGold);
+      tail.position.set((i - 1) * 0.1, 0.35 + (i % 2) * 0.035, -0.15 + (i % 2) * 0.07);
+      tail.rotation.x = -Math.PI / 2;
+      group.add(tail);
+    }
+  } else if (kind === 'fishing_net') {
+    const ropeMat = new THREE.MeshStandardMaterial({ color: 0xb9a37d, roughness: 0.95 });
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x765032, roughness: 0.78 });
+    const left = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.036, 1.08, 8), poleMat);
+    const right = left.clone();
+    left.position.set(-0.38, 0.54, 0);
+    right.position.set(0.38, 0.54, 0);
+    const topBar = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.84, 8), poleMat);
+    topBar.rotation.z = Math.PI / 2;
+    topBar.position.set(0, 1.06, 0);
+    const bottomBar = topBar.clone();
+    bottomBar.position.y = 0.2;
+    const netPositions: number[] = [];
+    const cols = 8;
+    const rows = 7;
+    for (let x = 0; x <= cols; x += 1) {
+      const px = -0.34 + (x / cols) * 0.68;
+      netPositions.push(px, 0.24, 0.045, px, 1.01, 0.045);
+    }
+    for (let y = 0; y <= rows; y += 1) {
+      const py = 0.24 + (y / rows) * 0.77;
+      netPositions.push(-0.34, py, 0.045, 0.34, py, 0.045);
+    }
+    const netGeo = new THREE.BufferGeometry();
+    netGeo.setAttribute('position', new THREE.Float32BufferAttribute(netPositions, 3));
+    const net = new THREE.LineSegments(netGeo, ropeMat);
+    group.add(left, right, topBar, bottomBar, net);
+  } else if (kind === 'reeds') {
+    const reedMat = new THREE.MeshStandardMaterial({ color: 0x547c3d, roughness: 0.92 });
+    const leafMats = [
+      new THREE.MeshStandardMaterial({ color: 0x71964b, roughness: 0.9, side: THREE.DoubleSide }),
+      new THREE.MeshStandardMaterial({ color: 0x91a84e, roughness: 0.9, side: THREE.DoubleSide }),
+    ];
+    const seedMat = new THREE.MeshStandardMaterial({ color: 0x76533a, roughness: 0.95 });
+    for (let i = 0; i < 6; i += 1) {
+      const angle = (i / 6) * Math.PI * 2;
+      const radius = 0.1 + (i % 2) * 0.1;
+      const height = 0.58 + (i % 3) * 0.13;
+      const x = Math.cos(angle) * radius;
+      const z = Math.sin(angle) * radius;
+      const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.016, height, 5), reedMat);
+      stalk.position.set(x, height / 2, z);
+      stalk.rotation.z = Math.cos(angle) * 0.1;
+      const seed = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.021, 0.15, 7), seedMat);
+      seed.position.set(x + Math.cos(angle) * 0.04, height + 0.055, z + Math.sin(angle) * 0.04);
+      group.add(stalk, seed);
+      for (let leaf = 0; leaf < 2; leaf += 1) {
+        const blade = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.36 + leaf * 0.04, 5), leafMats[(i + leaf) % leafMats.length]);
+        blade.position.set(x + (leaf === 0 ? -0.06 : 0.06), 0.25 + leaf * 0.08, z + (leaf === 0 ? 0.04 : -0.04));
+        blade.rotation.z = leaf === 0 ? 0.42 : -0.38;
+        blade.rotation.x = angle * 0.25;
+        group.add(blade);
+      }
+    }
   }
 
   group.traverse((child) => {

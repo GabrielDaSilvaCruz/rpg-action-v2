@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
 import {
   computeBedApproachPlan,
-  computeBedPlacement,
   computeSeatApproachPlan,
   computeStandUpPlan,
+  findFreeVendorSpotNearProp,
   findInteractTarget,
+  findStationVendor,
+  inferAdventureStationKind,
   isTrainingDummy,
   shortName,
   type InteractTarget,
   type SeatApproachWaypoint,
 } from './utils/interactTargets';
+import { buildVendorNpcTemplate } from './utils/vendorDialogues';
 import {
   getGamepadLabels,
   readGamepadSnapshot,
@@ -23,6 +26,8 @@ import {
   stepGamepadFocus,
 } from './utils/gamepadUiNav';
 import { InteractPrompt } from './components/InteractPrompt';
+import { EQUIPMENT_MS, SIP_MS } from './utils/characterTiming';
+import { findFishingSpot, miningApproach, rockStage, GATHER } from './utils/gathering';
 import { DiceRollToast } from './components/DiceRollToast';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { auth, testConnection } from './firebase';
@@ -35,6 +40,7 @@ import {
 } from './services/firestoreSync';
 
 import {
+  type AdventureStationKind,
   AttackEffectEvent,
   NpcSpeechEvent,
   BlockedMovementLogEntry,
@@ -99,6 +105,7 @@ import { getStackableItemTier } from './utils/surfaceStacking';
 import { combatBlockReason, controlsCombatant } from './utils/combatTurns';
 import CombatOverlay from './components/CombatOverlay';
 import { InventoryModal } from './components/InventoryModal';
+import { AdventureActivityHUD } from './components/AdventureActivitiesModal';
 import { npcTts } from './utils/npcTts';
 import {
   AnnotationBrush,
@@ -176,6 +183,56 @@ function canMiniOccupy(
   return getContinuousCollisionPenetration(state, mini, x, z) <= 1e-4;
 }
 
+function normalizeAnnotationsMap(
+  raw: Record<string, MapAnnotation> | undefined
+): Record<string, MapAnnotation> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, MapAnnotation> = {};
+  for (const [key, ann] of Object.entries(raw)) {
+    if (!ann || typeof ann !== 'object') continue;
+    const id = typeof ann.id === 'string' && ann.id ? ann.id : key;
+    out[id] = { ...ann, id };
+  }
+  return out;
+}
+
+function normalizeRoomAnnotations(room: RoomState): RoomState {
+  const nextAnns = normalizeAnnotationsMap(room.annotations);
+  let nextScenes = room.scenes;
+  if (room.scenes && typeof room.scenes === 'object') {
+    nextScenes = {};
+    for (const [sid, sc] of Object.entries(room.scenes)) {
+      nextScenes[sid] = sc
+        ? { ...sc, annotations: normalizeAnnotationsMap(sc.annotations) }
+        : sc;
+    }
+  }
+  return {
+    ...room,
+    annotations: nextAnns,
+    ...(nextScenes ? { scenes: nextScenes } : {}),
+  };
+}
+
+function stripLeadingEmojiLabel(text: string): string {
+  return text
+    .replace(/^[\p{Extended_Pictographic}\uFE0F\u200D\s↩️📍🗺️🚪]+/u, '')
+    .replace(/\s*\(mesmo mapa\)\s*$/i, '')
+    .trim();
+}
+
+function findAnnotationKey(
+  annotations: Record<string, MapAnnotation> | undefined,
+  id: string
+): string | null {
+  if (!annotations) return null;
+  if (annotations[id]) return id;
+  for (const [k, ann] of Object.entries(annotations)) {
+    if (ann?.id === id) return k;
+  }
+  return null;
+}
+
 /**
  * Procura a posição livre mais próxima de (x, z) na cena de destino, dando
  * preferência para a frente do personagem. Evita que ele chegue em cima da
@@ -187,9 +244,10 @@ function findFreeArrivalSpot(
   mini: MiniatureData,
   x: number,
   z: number,
-  rotationY: number
+  rotationY: number,
+  sceneOverride?: RoomScene
 ): { x: number; z: number } {
-  const scene = state.scenes?.[sceneId];
+  const scene = sceneOverride || state.scenes?.[sceneId];
   // Cena recém-criada ainda não está no estado: mantém o destino escolhido.
   if (!scene) return { x, z };
   const firstSceneId = Object.keys(state.scenes || {})[0];
@@ -336,6 +394,14 @@ export default function App() {
   showBalloonsRef.current = showBalloons;
   /** NPC com quem o jogador esta conversando (clicou no modo interagir). */
   const [npcTalk, setNpcTalk] = useState<{ npcId: string; playerMiniId: string } | null>(null);
+  const [adventureActivity, setAdventureActivity] = useState<{
+    stationId: string;
+    vendorId?: string;
+    actorId: string;
+    kind: AdventureStationKind;
+    target?: MiniatureData['activityTarget'];
+    approachMs?: number;
+  } | null>(null);
   const [hasAiAccount, setHasAiAccount] = useState(() => Boolean(readAiSessionToken()));
   const [npcVoiceOn, setNpcVoiceOn] = useState(() => npcTts.isEnabled);
   // Fala dos NPCs com volume pela distância: diz ao TTS onde cada NPC está.
@@ -434,11 +500,17 @@ export default function App() {
   // precisa sair dele antes de poder usá-lo de novo (sem ida-e-volta).
   const portalInsideRef = useRef<Record<string, string>>({});
   const portalCooldownRef = useRef<Record<string, number>>({});
+  const portalEntryPositionsRef = useRef<
+    Record<string, { sceneId: string; x: number; z: number; rotationY: number }>
+  >({});
   const portalReturnStackRef = useRef<
     Record<
       string,
       Array<{ sceneId: string; x: number; z: number; sceneName: string; entryRotY: number }>
     >
+  >({});
+  const localTeleportRef = useRef<
+    Record<string, { sceneId: string; x: number; z: number; rotationY: number; at: number }>
   >({});
 
   const [viewSceneId, setViewSceneId] = useState<string>('scene-default');
@@ -868,56 +940,126 @@ export default function App() {
         }
 
         case 'annotation-create': {
+          const currSceneId = viewSceneIdRef.current;
           if (isUndo) {
             setRoomState((prev) => {
+              const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+              if (nextScenes && nextScenes[currSceneId]?.annotations) {
+                const nextSceneAnns = { ...nextScenes[currSceneId].annotations };
+                delete nextSceneAnns[entry.annotation.id];
+                nextScenes[currSceneId] = { ...nextScenes[currSceneId], annotations: nextSceneAnns };
+              }
               const nextAnn = { ...(prev.annotations || {}) };
               delete nextAnn[entry.annotation.id];
-              return { ...prev, annotations: nextAnn };
+              return { ...prev, annotations: nextAnn, ...(nextScenes ? { scenes: nextScenes } : {}) };
             });
             setSelectedAnnotationId((curr) => (curr === entry.annotation.id ? null : curr));
-            sendWs({ type: 'annotation:delete', payload: { id: entry.annotation.id } });
+            sendWs({ type: 'annotation:delete', payload: { id: entry.annotation.id, sceneId: currSceneId } });
           } else {
-            setRoomState((prev) => ({
-              ...prev,
-              annotations: {
-                ...(prev.annotations || {}),
-                [entry.annotation.id]: entry.annotation,
-              },
-            }));
-            sendWs({ type: 'annotation:create', payload: { annotation: entry.annotation } });
+            setRoomState((prev) => {
+              const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+              if (nextScenes && nextScenes[currSceneId]) {
+                nextScenes[currSceneId] = {
+                  ...nextScenes[currSceneId],
+                  annotations: {
+                    ...(nextScenes[currSceneId].annotations || {}),
+                    [entry.annotation.id]: entry.annotation,
+                  },
+                };
+              }
+              const firstSceneKey = nextScenes ? Object.keys(nextScenes)[0] : undefined;
+              const isRootScene = !nextScenes || currSceneId === (prev.activeSceneId || firstSceneKey);
+              return {
+                ...prev,
+                ...(isRootScene
+                  ? {
+                      annotations: {
+                        ...(prev.annotations || {}),
+                        [entry.annotation.id]: entry.annotation,
+                      },
+                    }
+                  : {}),
+                ...(nextScenes ? { scenes: nextScenes } : {}),
+              };
+            });
+            sendWs({ type: 'annotation:create', payload: { annotation: entry.annotation, sceneId: currSceneId } });
           }
           break;
         }
 
         case 'annotation-delete': {
+          const currSceneId = viewSceneIdRef.current;
           if (isUndo) {
-            setRoomState((prev) => ({
-              ...prev,
-              annotations: {
-                ...(prev.annotations || {}),
-                [entry.annotation.id]: entry.annotation,
-              },
-            }));
-            sendWs({ type: 'annotation:create', payload: { annotation: entry.annotation } });
+            setRoomState((prev) => {
+              const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+              if (nextScenes && nextScenes[currSceneId]) {
+                nextScenes[currSceneId] = {
+                  ...nextScenes[currSceneId],
+                  annotations: {
+                    ...(nextScenes[currSceneId].annotations || {}),
+                    [entry.annotation.id]: entry.annotation,
+                  },
+                };
+              }
+              const firstSceneKey = nextScenes ? Object.keys(nextScenes)[0] : undefined;
+              const isRootScene = !nextScenes || currSceneId === (prev.activeSceneId || firstSceneKey);
+              return {
+                ...prev,
+                ...(isRootScene
+                  ? {
+                      annotations: {
+                        ...(prev.annotations || {}),
+                        [entry.annotation.id]: entry.annotation,
+                      },
+                    }
+                  : {}),
+                ...(nextScenes ? { scenes: nextScenes } : {}),
+              };
+            });
+            sendWs({ type: 'annotation:create', payload: { annotation: entry.annotation, sceneId: currSceneId } });
           } else {
             setRoomState((prev) => {
+              const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+              if (nextScenes && nextScenes[currSceneId]?.annotations) {
+                const nextSceneAnns = { ...nextScenes[currSceneId].annotations };
+                delete nextSceneAnns[entry.annotation.id];
+                nextScenes[currSceneId] = { ...nextScenes[currSceneId], annotations: nextSceneAnns };
+              }
               const nextAnn = { ...(prev.annotations || {}) };
               delete nextAnn[entry.annotation.id];
-              return { ...prev, annotations: nextAnn };
+              return { ...prev, annotations: nextAnn, ...(nextScenes ? { scenes: nextScenes } : {}) };
             });
             setSelectedAnnotationId((curr) => (curr === entry.annotation.id ? null : curr));
-            sendWs({ type: 'annotation:delete', payload: { id: entry.annotation.id } });
+            sendWs({ type: 'annotation:delete', payload: { id: entry.annotation.id, sceneId: currSceneId } });
           }
           break;
         }
 
         case 'annotation-update': {
+          const currSceneId = viewSceneIdRef.current;
           const target = isUndo ? entry.before : entry.after;
-          setRoomState((prev) => ({
-            ...prev,
-            annotations: { ...(prev.annotations || {}), [entry.id]: target },
-          }));
-          sendWs({ type: 'annotation:update', payload: { id: entry.id, patch: target } });
+          setRoomState((prev) => {
+            const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
+            if (nextScenes && nextScenes[currSceneId]) {
+              nextScenes[currSceneId] = {
+                ...nextScenes[currSceneId],
+                annotations: {
+                  ...(nextScenes[currSceneId].annotations || {}),
+                  [entry.id]: target,
+                },
+              };
+            }
+            const firstSceneKey = nextScenes ? Object.keys(nextScenes)[0] : undefined;
+            const isRootScene = !nextScenes || currSceneId === (prev.activeSceneId || firstSceneKey);
+            return {
+              ...prev,
+              ...(isRootScene
+                ? { annotations: { ...(prev.annotations || {}), [entry.id]: target } }
+                : {}),
+              ...(nextScenes ? { scenes: nextScenes } : {}),
+            };
+          });
+          sendWs({ type: 'annotation:update', payload: { id: entry.id, patch: target, sceneId: currSceneId } });
           break;
         }
 
@@ -1042,9 +1184,13 @@ export default function App() {
               },
             };
           }
+          const firstSceneKey = nextScenes ? Object.keys(nextScenes)[0] : undefined;
+          const isRootScene = !nextScenes || currSceneId === (prev.activeSceneId || firstSceneKey);
           return {
             ...prev,
-            annotations: { ...(prev.annotations || {}), [pastedAnn.id]: pastedAnn },
+            ...(isRootScene
+              ? { annotations: { ...(prev.annotations || {}), [pastedAnn.id]: pastedAnn } }
+              : {}),
             ...(nextScenes ? { scenes: nextScenes } : {}),
           };
         });
@@ -1088,9 +1234,13 @@ export default function App() {
             },
           };
         }
+        const firstSceneKey = nextScenes ? Object.keys(nextScenes)[0] : undefined;
+        const isRootScene = !nextScenes || currSceneId === (prev.activeSceneId || firstSceneKey);
         return {
           ...prev,
-          annotations: { ...(prev.annotations || {}), [dup.id]: dup },
+          ...(isRootScene
+            ? { annotations: { ...(prev.annotations || {}), [dup.id]: dup } }
+            : {}),
           ...(nextScenes ? { scenes: nextScenes } : {}),
         };
       });
@@ -1381,7 +1531,7 @@ export default function App() {
                 Object.keys(msg.payload.miniatures || {}).length > 0);
 
             if (hasServerData) {
-              setRoomState(msg.payload);
+              setRoomState(normalizeRoomAnnotations(msg.payload));
             } else if (userSessionRef.current.role === 'gm') {
               const defaultPreset = buildMapPreset('blank');
               const initialSnap = {
@@ -1402,7 +1552,7 @@ export default function App() {
                 payload: initialSnap,
               });
             } else {
-              setRoomState(msg.payload);
+              setRoomState(normalizeRoomAnnotations(msg.payload));
             }
             cloudInitializedRef.current = true;
             break;
@@ -1410,18 +1560,20 @@ export default function App() {
 
           case 'map:restored':
           case 'room:preset_applied':
-            setRoomState((prev) => ({
-              ...prev,
-              presetName: msg.payload.presetName || prev.presetName,
-              tiles: msg.payload.tiles || prev.tiles,
-              miniatures: msg.payload.miniatures || prev.miniatures,
-              annotations: msg.payload.annotations || prev.annotations,
-              environment: msg.payload.environment || prev.environment,
-              cols: msg.payload.cols || prev.cols,
-              rows: msg.payload.rows || prev.rows,
-              activeSceneId: msg.payload.activeSceneId || prev.activeSceneId,
-              scenes: msg.payload.scenes || prev.scenes,
-            }));
+            setRoomState((prev) =>
+              normalizeRoomAnnotations({
+                ...prev,
+                presetName: msg.payload.presetName || prev.presetName,
+                tiles: msg.payload.tiles || prev.tiles,
+                miniatures: msg.payload.miniatures || prev.miniatures,
+                annotations: msg.payload.annotations || prev.annotations,
+                environment: msg.payload.environment || prev.environment,
+                cols: msg.payload.cols || prev.cols,
+                rows: msg.payload.rows || prev.rows,
+                activeSceneId: msg.payload.activeSceneId || prev.activeSceneId,
+                scenes: msg.payload.scenes || prev.scenes,
+              })
+            );
             if (msg.payload.activeSceneId && msg.payload.scenes?.[msg.payload.activeSceneId]) {
               setViewSceneId(msg.payload.activeSceneId);
             }
@@ -1490,6 +1642,29 @@ export default function App() {
             setRoomState((prev) => {
               const incoming = msg.payload.mini;
               const local = prev.miniatures[incoming.id];
+              // Eco atrasado logo após um teleporte de portal: não puxa de volta
+              // para a cena/posição antiga enquanto o servidor processa o mini:move.
+              const recentTp = localTeleportRef.current[incoming.id];
+              const staleTeleportEcho =
+                Boolean(recentTp) &&
+                Date.now() - recentTp.at < 1800 &&
+                ((incoming.sceneId && incoming.sceneId !== recentTp.sceneId) ||
+                  Math.hypot((incoming.x ?? 0) - recentTp.x, (incoming.z ?? 0) - recentTp.z) > 1.5);
+              if (staleTeleportEcho && recentTp) {
+                return {
+                  ...prev,
+                  miniatures: {
+                    ...prev.miniatures,
+                    [incoming.id]: {
+                      ...incoming,
+                      sceneId: recentTp.sceneId,
+                      x: recentTp.x,
+                      z: recentTp.z,
+                      rotationY: recentTp.rotationY,
+                    },
+                  },
+                };
+              }
               // Andando aqui agora: a posição do servidor está um pacote atrás
               // e puxava o personagem para trás (tranco). Mantém a local.
               const pendingLocal = pendingMiniMovesRef.current[incoming.id];
@@ -1519,6 +1694,15 @@ export default function App() {
             const moveZ = msg.payload.z;
             const moveRot = msg.payload.rotationY;
             const moveSceneId = (msg.payload as any).sceneId as string | undefined;
+            const recentTp = localTeleportRef.current[moveId];
+            if (
+              recentTp &&
+              Date.now() - recentTp.at < 1800 &&
+              ((moveSceneId && moveSceneId !== recentTp.sceneId) ||
+                Math.hypot(moveX - recentTp.x, moveZ - recentTp.z) > 1.5)
+            ) {
+              break;
+            }
             const curMini = roomStateRef.current.miniatures[moveId];
             // Se este cliente está pilotando o personagem agora, ignora eco atrasado do servidor
             // (o pacote antigo puxava o personagem para trás e causava tremor ao correr!)
@@ -1602,22 +1786,30 @@ export default function App() {
           case 'annotation:created':
             setRoomState((prev) => {
               const targetSceneId = msg.payload.sceneId || viewSceneIdRef.current;
+              const ann = msg.payload.annotation;
               const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
               if (nextScenes && nextScenes[targetSceneId]) {
+                const nextSceneAnns = { ...(nextScenes[targetSceneId].annotations || {}) };
+                const legacyKey = findAnnotationKey(nextSceneAnns, ann.id);
+                if (legacyKey && legacyKey !== ann.id) delete nextSceneAnns[legacyKey];
+                nextSceneAnns[ann.id] = ann;
                 nextScenes[targetSceneId] = {
                   ...nextScenes[targetSceneId],
-                  annotations: {
-                    ...(nextScenes[targetSceneId].annotations || {}),
-                    [msg.payload.annotation.id]: msg.payload.annotation,
-                  },
+                  annotations: nextSceneAnns,
                 };
               }
+              const firstSceneKey = nextScenes ? Object.keys(nextScenes)[0] : undefined;
+              const isRootScene = !nextScenes || targetSceneId === (prev.activeSceneId || firstSceneKey);
               return {
                 ...prev,
-                annotations: {
-                  ...(prev.annotations || {}),
-                  [msg.payload.annotation.id]: msg.payload.annotation,
-                },
+                ...(isRootScene
+                  ? {
+                      annotations: {
+                        ...(prev.annotations || {}),
+                        [ann.id]: ann,
+                      },
+                    }
+                  : {}),
                 ...(nextScenes ? { scenes: nextScenes } : {}),
               };
             });
@@ -1626,22 +1818,29 @@ export default function App() {
           case 'annotation:updated':
             setRoomState((prev) => {
               const targetSceneId = msg.payload.sceneId || viewSceneIdRef.current;
+              const ann = msg.payload.annotation;
               const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
               if (nextScenes && nextScenes[targetSceneId]) {
+                const nextSceneAnns = { ...(nextScenes[targetSceneId].annotations || {}) };
+                const legacyKey = findAnnotationKey(nextSceneAnns, ann.id);
+                if (legacyKey && legacyKey !== ann.id) delete nextSceneAnns[legacyKey];
+                nextSceneAnns[ann.id] = ann;
                 nextScenes[targetSceneId] = {
                   ...nextScenes[targetSceneId],
-                  annotations: {
-                    ...(nextScenes[targetSceneId].annotations || {}),
-                    [msg.payload.annotation.id]: msg.payload.annotation,
-                  },
+                  annotations: nextSceneAnns,
                 };
+              }
+              const firstSceneKey = nextScenes ? Object.keys(nextScenes)[0] : undefined;
+              const isRootScene = !nextScenes || targetSceneId === (prev.activeSceneId || firstSceneKey);
+              const nextRootAnns = isRootScene ? { ...(prev.annotations || {}) } : undefined;
+              if (nextRootAnns) {
+                const rootLegacy = findAnnotationKey(nextRootAnns, ann.id);
+                if (rootLegacy && rootLegacy !== ann.id) delete nextRootAnns[rootLegacy];
+                nextRootAnns[ann.id] = ann;
               }
               return {
                 ...prev,
-                annotations: {
-                  ...(prev.annotations || {}),
-                  [msg.payload.annotation.id]: msg.payload.annotation,
-                },
+                ...(nextRootAnns ? { annotations: nextRootAnns } : {}),
                 ...(nextScenes ? { scenes: nextScenes } : {}),
               };
             });
@@ -1650,17 +1849,22 @@ export default function App() {
           case 'annotation:deleted':
             setRoomState((prev) => {
               const targetSceneId = msg.payload.sceneId || viewSceneIdRef.current;
+              const delId = msg.payload.id;
               const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
-              if (nextScenes && nextScenes[targetSceneId]?.annotations?.[msg.payload.id]) {
+              if (nextScenes && nextScenes[targetSceneId]?.annotations) {
                 const nextSceneAnns = { ...nextScenes[targetSceneId].annotations };
-                delete nextSceneAnns[msg.payload.id];
+                delete nextSceneAnns[delId];
+                const legacyKey = findAnnotationKey(nextSceneAnns, delId);
+                if (legacyKey) delete nextSceneAnns[legacyKey];
                 nextScenes[targetSceneId] = {
                   ...nextScenes[targetSceneId],
                   annotations: nextSceneAnns,
                 };
               }
               const nextAnnotations = { ...(prev.annotations || {}) };
-              delete nextAnnotations[msg.payload.id];
+              delete nextAnnotations[delId];
+              const rootLegacy = findAnnotationKey(nextAnnotations, delId);
+              if (rootLegacy) delete nextAnnotations[rootLegacy];
               return {
                 ...prev,
                 annotations: nextAnnotations,
@@ -2236,16 +2440,19 @@ export default function App() {
       }
 
       // Verificação de Portal / Área de Transferência ao pisar dentro do raio do portal
-      const targetSceneAnns =
-        (roomStateRef.current.scenes?.[miniSceneId]?.annotations) ||
-        roomStateRef.current.annotations ||
-        {};
-      const portal = Object.values(targetSceneAnns).find(
-        (a) =>
-          a.kind === 'portal' &&
-          a.targetMap &&
-          Math.hypot(x - a.x, z - a.z) <= Math.max(0.65, (a.radius || 1) * 0.95)
-      );
+      const targetSceneAnns = roomStateRef.current.scenes?.[miniSceneId]
+        ? roomStateRef.current.scenes[miniSceneId].annotations || {}
+        : roomStateRef.current.annotations || {};
+      let portal: MapAnnotation | undefined;
+      let bestPortalDist = Infinity;
+      for (const a of Object.values(targetSceneAnns)) {
+        if (a.kind !== 'portal' || !a.targetMap) continue;
+        const d = Math.hypot(finalPlaceX - a.x, finalPlaceZ - a.z);
+        if (d <= Math.max(0.65, (a.radius || 1) * 0.95) && d < bestPortalDist) {
+          bestPortalDist = d;
+          portal = a;
+        }
+      }
       if (portal && portal.targetMap) {
         // Só abre o prompt ao entrar no raio (não a cada passo do modo Game,
         // que re-renderizava a mesa inteira ~14x/s) e nunca logo após chegar
@@ -2254,6 +2461,12 @@ export default function App() {
         portalInsideRef.current[id] = portal.id;
         if (!wasInside && Date.now() >= (portalCooldownRef.current[id] || 0)) {
           flushPendingMiniMoves();
+          portalEntryPositionsRef.current[id] = {
+            sceneId: miniSceneId,
+            x: finalPlaceX,
+            z: finalPlaceZ,
+            rotationY: finalPlaceRot,
+          };
           handleTriggerPortal(portal, id);
         }
       } else {
@@ -2345,7 +2558,9 @@ export default function App() {
       }
 
       const baseEnriched: MiniatureData = {
-        ...(!mini.ownerUid && firebaseUser?.uid ? { ...mini, ownerUid: firebaseUser.uid } : mini),
+        ...(!mini.ownerUid && mini.ownerName !== '__GM__' && firebaseUser?.uid
+          ? { ...mini, ownerUid: firebaseUser.uid }
+          : mini),
         x: safeX,
         z: safeZ,
         sceneId: targetSceneId,
@@ -2409,6 +2624,36 @@ export default function App() {
     },
     [role, recordHistory, sendWs]
   );
+
+  // Necessidades avançam enquanto o personagem está no modo de jogo. O limite
+  // reduz o impacto de uma sessão fechada por muito tempo.
+  useEffect(() => {
+    if (inLobby || toolMode !== 'game' || !selectedMiniId) return;
+    const timer = window.setInterval(() => {
+      const actor = roomStateRef.current.miniatures[selectedMiniId];
+      if (!actor || actor.isPropOnly || actor.dead) return;
+      const now = Date.now();
+      if (!actor.survival) {
+        handleUpdateMini(actor.id, { survival: { hunger: 100, energy: 100, hydration: 100, lastUpdated: now } });
+        return;
+      }
+      const current = actor.survival;
+      const elapsed = Math.min(10 * 60 * 1000, Math.max(0, now - (current.lastUpdated || now)));
+      const hungerLoss = Math.floor(elapsed / (2 * 60 * 1000));
+      const energyLoss = Math.floor(elapsed / (4 * 60 * 1000));
+      const hydrationLoss = Math.floor(elapsed / (3 * 60 * 1000));
+      if (hungerLoss <= 0 && energyLoss <= 0 && hydrationLoss <= 0) return;
+      handleUpdateMini(actor.id, {
+        survival: {
+          hunger: Math.max(0, current.hunger - hungerLoss),
+          energy: Math.max(0, current.energy - energyLoss),
+          hydration: Math.max(0, (current.hydration ?? 100) - hydrationLoss),
+          lastUpdated: now,
+        },
+      });
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [handleUpdateMini, inLobby, selectedMiniId, toolMode]);
 
   const handleDeleteMini = useCallback(
     (id: string) => {
@@ -2823,6 +3068,9 @@ export default function App() {
   handleTriggerAttackRef.current = handleTriggerAttack;
   const handleMoveMiniRef = useRef(handleMoveMini);
   handleMoveMiniRef.current = handleMoveMini;
+  const openVendorStationRef = useRef<
+    ((station: MiniatureData, actor: MiniatureData, kind: 'merchant' | 'blacksmith') => void) | null
+  >(null);
 
   const handleGameClick = useCallback(
     (click: { miniId?: string; x: number; z: number }) => {
@@ -2849,6 +3097,15 @@ export default function App() {
           !isTrainingDummy(clicked) &&
           Boolean(clicked.aiControlled || clicked.sheet?.isMonster || clicked.ownerName === '__GM__');
         if (clickedIsNpc && Math.hypot(clicked.x - actor.x, clicked.z - actor.z) <= 3.5) {
+          const vendorKind = inferAdventureStationKind(clicked);
+          if (
+            (vendorKind === 'merchant' || vendorKind === 'blacksmith') &&
+            !clicked.dead &&
+            (typeof clicked.hp !== 'number' || clicked.hp > 0)
+          ) {
+            openVendorStationRef.current?.(clicked, actor, vendorKind);
+            return;
+          }
           setNpcTalk({ npcId: clicked.id, playerMiniId: actor.id });
           sendWs({ type: 'npc:interact', payload: { npcId: clicked.id, playerMiniId: actor.id } });
           return;
@@ -3047,6 +3304,26 @@ export default function App() {
   const handlePlaceAnnotation = useCallback(
     (x: number, z: number) => {
       if (role !== 'gm') return;
+      const currSceneId = viewSceneIdRef.current;
+      const scenes = roomStateRef.current.scenes || effectiveScenes;
+      let targetMap = annotationBrush.targetMap;
+      let targetMapName = annotationBrush.targetMapName;
+      let targetX = annotationBrush.targetX;
+      let targetZ = annotationBrush.targetZ;
+      if (annotationBrush.kind === 'portal' && !targetMap) {
+        const otherScene = Object.values(scenes).find((s) => s.id !== currSceneId);
+        if (otherScene) {
+          targetMap = otherScene.id;
+          targetMapName = otherScene.name;
+          if (typeof targetX !== 'number') targetX = Math.floor((otherScene.cols || 16) / 2);
+          if (typeof targetZ !== 'number') targetZ = Math.floor((otherScene.rows || 16) / 2);
+        } else {
+          targetMap = 'blank';
+          targetMapName = 'Mapa vazio';
+          if (typeof targetX !== 'number') targetX = 8;
+          if (typeof targetZ !== 'number') targetZ = 8;
+        }
+      }
       const annotation: MapAnnotation = {
         id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         kind: annotationBrush.kind,
@@ -3058,10 +3335,10 @@ export default function App() {
         label: annotationBrush.label.trim(),
         gmOnly: annotationBrush.gmOnly,
         createdBy: userName,
-        targetMap: annotationBrush.targetMap,
-        targetMapName: annotationBrush.targetMapName,
-        targetX: annotationBrush.targetX,
-        targetZ: annotationBrush.targetZ,
+        targetMap,
+        targetMapName,
+        targetX,
+        targetZ,
         autoTeleport: false,
       };
       recordHistory({
@@ -3070,7 +3347,6 @@ export default function App() {
         annotation: { ...annotation },
       });
       setRoomState((prev) => {
-        const currSceneId = viewSceneIdRef.current;
         const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
         if (nextScenes && nextScenes[currSceneId]) {
           nextScenes[currSceneId] = {
@@ -3092,24 +3368,28 @@ export default function App() {
         };
       });
       setSelectedAnnotationId(annotation.id);
-      sendWs({ type: 'annotation:create', payload: { annotation, sceneId: viewSceneIdRef.current } });
+      sendWs({ type: 'annotation:create', payload: { annotation, sceneId: currSceneId } });
     },
-    [role, annotationBrush, userName, recordHistory, sendWs]
+    [role, annotationBrush, userName, effectiveScenes, recordHistory, sendWs]
   );
 
   const handleUpdateAnnotation = useCallback(
     (id: string, patch: Partial<MapAnnotation>) => {
       if (role !== 'gm') return;
       const currSceneId = viewSceneIdRef.current;
+      const sceneAnns = roomStateRef.current.scenes?.[currSceneId]?.annotations;
+      const sceneKey = findAnnotationKey(sceneAnns, id);
+      const rootKey = findAnnotationKey(roomStateRef.current.annotations, id);
       const existing =
-        roomStateRef.current.scenes?.[currSceneId]?.annotations?.[id] ||
-        roomStateRef.current.annotations?.[id];
+        (sceneKey && sceneAnns ? sceneAnns[sceneKey] : undefined) ||
+        (rootKey && roomStateRef.current.annotations ? roomStateRef.current.annotations[rootKey] : undefined);
       if (!existing) return;
-      const nextAnn: MapAnnotation = { ...existing, ...patch };
+      const canonicalId = existing.id || id;
+      const nextAnn: MapAnnotation = { ...existing, ...patch, id: canonicalId };
       recordHistory({
         kind: 'annotation-update',
         label: `Editar marcador`,
-        id,
+        id: canonicalId,
         before: { ...existing },
         after: nextAnn,
         timestamp: Date.now(),
@@ -3117,31 +3397,36 @@ export default function App() {
       setRoomState((prev) => {
         const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
         let updatedScene = false;
-        if (nextScenes && nextScenes[currSceneId]?.annotations?.[id]) {
-          nextScenes[currSceneId] = {
-            ...nextScenes[currSceneId],
-            annotations: {
-              ...nextScenes[currSceneId].annotations,
-              [id]: nextAnn,
-            },
-          };
-          updatedScene = true;
+        if (nextScenes && nextScenes[currSceneId]?.annotations) {
+          const prevKey = findAnnotationKey(nextScenes[currSceneId].annotations, canonicalId) ||
+            findAnnotationKey(nextScenes[currSceneId].annotations, id);
+          if (prevKey) {
+            const nextSceneAnns = { ...nextScenes[currSceneId].annotations };
+            if (prevKey !== canonicalId) delete nextSceneAnns[prevKey];
+            nextSceneAnns[canonicalId] = nextAnn;
+            nextScenes[currSceneId] = {
+              ...nextScenes[currSceneId],
+              annotations: nextSceneAnns,
+            };
+            updatedScene = true;
+          }
         }
-        if (!prev.annotations?.[id] && !updatedScene) return prev;
+        const prevRootKey =
+          findAnnotationKey(prev.annotations, canonicalId) || findAnnotationKey(prev.annotations, id);
+        if (!prevRootKey && !updatedScene) return prev;
+        let nextRootAnns = prev.annotations;
+        if (prevRootKey) {
+          nextRootAnns = { ...(prev.annotations || {}) };
+          if (prevRootKey !== canonicalId) delete nextRootAnns[prevRootKey];
+          nextRootAnns[canonicalId] = nextAnn;
+        }
         return {
           ...prev,
-          ...(prev.annotations?.[id]
-            ? {
-                annotations: {
-                  ...prev.annotations,
-                  [id]: nextAnn,
-                },
-              }
-            : {}),
+          ...(prevRootKey ? { annotations: nextRootAnns } : {}),
           ...(nextScenes ? { scenes: nextScenes } : {}),
         };
       });
-      sendWs({ type: 'annotation:update', payload: { id, patch, sceneId: currSceneId } });
+      sendWs({ type: 'annotation:update', payload: { id: canonicalId, patch, sceneId: currSceneId } });
     },
     [role, recordHistory, sendWs]
   );
@@ -3150,38 +3435,51 @@ export default function App() {
     (id: string) => {
       if (role !== 'gm') return;
       const currSceneId = viewSceneIdRef.current;
+      const sceneAnns = roomStateRef.current.scenes?.[currSceneId]?.annotations;
+      const sceneKey = findAnnotationKey(sceneAnns, id);
+      const rootKey = findAnnotationKey(roomStateRef.current.annotations, id);
       const existing =
-        roomStateRef.current.scenes?.[currSceneId]?.annotations?.[id] ||
-        roomStateRef.current.annotations?.[id];
+        (sceneKey && sceneAnns ? sceneAnns[sceneKey] : undefined) ||
+        (rootKey && roomStateRef.current.annotations ? roomStateRef.current.annotations[rootKey] : undefined);
       if (!existing) return;
+      const canonicalId = existing.id || id;
       recordHistory({
         kind: 'annotation-delete',
         label: `Remover marcador`,
-        annotation: { ...existing },
+        annotation: { ...existing, id: canonicalId },
       });
       setRoomState((prev) => {
         const nextScenes = prev.scenes ? { ...prev.scenes } : undefined;
         let removedFromScene = false;
-        if (nextScenes && nextScenes[currSceneId]?.annotations?.[id]) {
-          const nextSceneAnns = { ...nextScenes[currSceneId].annotations };
-          delete nextSceneAnns[id];
-          nextScenes[currSceneId] = {
-            ...nextScenes[currSceneId],
-            annotations: nextSceneAnns,
-          };
-          removedFromScene = true;
+        if (nextScenes && nextScenes[currSceneId]?.annotations) {
+          const prevKey =
+            findAnnotationKey(nextScenes[currSceneId].annotations, canonicalId) ||
+            findAnnotationKey(nextScenes[currSceneId].annotations, id);
+          if (prevKey) {
+            const nextSceneAnns = { ...nextScenes[currSceneId].annotations };
+            delete nextSceneAnns[prevKey];
+            delete nextSceneAnns[canonicalId];
+            nextScenes[currSceneId] = {
+              ...nextScenes[currSceneId],
+              annotations: nextSceneAnns,
+            };
+            removedFromScene = true;
+          }
         }
-        if (!prev.annotations?.[id] && !removedFromScene) return prev;
+        const prevRootKey =
+          findAnnotationKey(prev.annotations, canonicalId) || findAnnotationKey(prev.annotations, id);
+        if (!prevRootKey && !removedFromScene) return prev;
         const next = { ...(prev.annotations || {}) };
-        delete next[id];
+        if (prevRootKey) delete next[prevRootKey];
+        delete next[canonicalId];
         return {
           ...prev,
           annotations: next,
           ...(nextScenes ? { scenes: nextScenes } : {}),
         };
       });
-      setSelectedAnnotationId((curr) => (curr === id ? null : curr));
-      sendWs({ type: 'annotation:delete', payload: { id, sceneId: currSceneId } });
+      setSelectedAnnotationId((curr) => (curr === id || curr === canonicalId ? null : curr));
+      sendWs({ type: 'annotation:delete', payload: { id: canonicalId, sceneId: currSceneId } });
     },
     [role, recordHistory, sendWs]
   );
@@ -4133,23 +4431,59 @@ export default function App() {
   );
 
   const handleMoveMiniToScene = useCallback(
-    (miniId: string, sceneId: string, targetX = 8, targetZ = 8, targetRotY?: number) => {
+    (
+      miniId: string,
+      sceneId: string,
+      targetX = 8,
+      targetZ = 8,
+      targetRotY?: number,
+      opts?: {
+        portalReturnStack?: MiniatureData['portalReturnStack'];
+        sceneOverride?: RoomScene;
+        cooldownMs?: number;
+      }
+    ) => {
       const existing = roomStateRef.current.miniatures[miniId];
       if (!existing) return;
+      // Cancela qualquer movimento em lote pendente no modo Game: sem isso,
+      // o flush agendado (550ms) sobrescrevia o teleporte e puxava o personagem
+      // de volta para a cena e posição antigas!
+      delete pendingMiniMovesRef.current[miniId];
+      if (
+        Object.keys(pendingMiniMovesRef.current).length === 0 &&
+        flushMiniMovesTimerRef.current !== null
+      ) {
+        window.clearTimeout(flushMiniMovesTimerRef.current);
+        flushMiniMovesTimerRef.current = null;
+      }
+      const prevSceneId = existing.sceneId || viewSceneIdRef.current;
       const nextRotY = typeof targetRotY === 'number' && Number.isFinite(targetRotY)
         ? targetRotY
         : existing.rotationY;
       // Nunca chega dentro de parede/porta com colisão (era o que travava o
       // personagem ao voltar por uma porta).
       if (!existing.isPropOnly) {
-        const spot = findFreeArrivalSpot(roomStateRef.current, sceneId, existing, targetX, targetZ, nextRotY);
+        const spot = findFreeArrivalSpot(
+          roomStateRef.current,
+          sceneId,
+          existing,
+          targetX,
+          targetZ,
+          nextRotY,
+          opts?.sceneOverride
+        );
         targetX = spot.x;
         targetZ = spot.z;
       }
       // Quem acabou de atravessar não reabre o prompt do portal onde chegou:
       // precisa sair do raio dele primeiro.
-      portalCooldownRef.current[miniId] = Date.now() + 1200;
-      const arrivalAnns = roomStateRef.current.scenes?.[sceneId]?.annotations || {};
+      portalCooldownRef.current[miniId] = Date.now() + (opts?.cooldownMs ?? 1500);
+      delete portalEntryPositionsRef.current[miniId];
+      const arrivalScene =
+        opts?.sceneOverride ||
+        roomStateRef.current.scenes?.[sceneId] ||
+        effectiveScenes[sceneId];
+      const arrivalAnns = arrivalScene?.annotations || {};
       const arrivalPortal = Object.values(arrivalAnns).find(
         (a) =>
           a.kind === 'portal' &&
@@ -4159,12 +4493,29 @@ export default function App() {
       if (arrivalPortal) portalInsideRef.current[miniId] = arrivalPortal.id;
       else delete portalInsideRef.current[miniId];
       if (gameOrderRef.current?.actorId === miniId) gameOrderRef.current = null;
+
+      const now = Date.now();
+      localMoveAtRef.current[miniId] = now;
+      localTeleportRef.current[miniId] = {
+        sceneId,
+        x: targetX,
+        z: targetZ,
+        rotationY: nextRotY,
+        at: now,
+      };
+      if (opts?.portalReturnStack !== undefined) {
+        portalReturnStackRef.current[miniId] = opts.portalReturnStack;
+      }
+
       const updated: MiniatureData = {
         ...existing,
         sceneId,
         x: targetX,
         z: targetZ,
         rotationY: nextRotY,
+        ...(opts?.portalReturnStack !== undefined
+          ? { portalReturnStack: opts.portalReturnStack }
+          : {}),
       };
       setRoomState((prev) => ({
         ...prev,
@@ -4173,6 +4524,9 @@ export default function App() {
           [miniId]: updated,
         },
       }));
+      if (prevSceneId === sceneId) {
+        viewportMoveRef.current?.(miniId, targetX, targetZ, nextRotY);
+      }
       sendWs({
         type: 'mini:move',
         payload: {
@@ -4183,11 +4537,17 @@ export default function App() {
           sceneId,
         },
       });
+      if (opts?.portalReturnStack !== undefined) {
+        sendWs({
+          type: 'mini:update',
+          payload: { id: miniId, patch: { portalReturnStack: opts.portalReturnStack } },
+        });
+      }
       if (role === 'player' && existing.ownerName && existing.ownerName.toLowerCase() === userName.toLowerCase()) {
         setViewSceneId(sceneId);
       }
     },
-    [role, userName, sendWs]
+    [effectiveScenes, role, userName, sendWs]
   );
 
   const handleGatherAllToScene = useCallback(
@@ -4302,92 +4662,204 @@ export default function App() {
     []
   );
 
+  const resolveReturnPortalOrigin = useCallback(
+    (
+      mini: MiniatureData | undefined,
+      miniId: string,
+      currentSceneId: string,
+      scenes: Record<string, RoomScene>,
+      portal: MapAnnotation
+    ): {
+      sceneId: string;
+      x: number;
+      z: number;
+      sceneName: string;
+      entryRotY?: number;
+      nextStack: Array<{ sceneId: string; x: number; z: number; sceneName: string; entryRotY: number }>;
+    } | null => {
+      const stack = mini?.portalReturnStack ?? portalReturnStackRef.current[miniId] ?? [];
+      // 1) Procura do topo para baixo a entrada mais recente que esteja em OUTRA cena válida
+      // (evita ficar preso voltando para a própria cena atual se a pilha ficou defasada).
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        const candidate = stack[i];
+        if (candidate && candidate.sceneId !== currentSceneId && scenes[candidate.sceneId]) {
+          return {
+            sceneId: candidate.sceneId,
+            x: candidate.x,
+            z: candidate.z,
+            sceneName: candidate.sceneName || scenes[candidate.sceneId].name,
+            entryRotY: candidate.entryRotY,
+            nextStack: stack.slice(0, i),
+          };
+        }
+      }
+
+      // 2) Fallback inteligente: procura em outro mapa um portal que aponte para a cena atual
+      const currentScene = scenes[currentSceneId];
+      const currentPreset =
+        currentScene?.presetName && currentScene.presetName !== 'blank'
+          ? currentScene.presetName
+          : undefined;
+      for (const otherScene of Object.values(scenes)) {
+        if (otherScene.id === currentSceneId) continue;
+        const incomingPortal = Object.values(otherScene.annotations || {}).find(
+          (a) =>
+            a.kind === 'portal' &&
+            (a.targetMap === currentSceneId || (currentPreset && a.targetMap === currentPreset))
+        );
+        if (incomingPortal) {
+          return {
+            sceneId: otherScene.id,
+            x: incomingPortal.x,
+            z: incomingPortal.z,
+            sceneName: otherScene.name,
+            nextStack: [],
+          };
+        }
+      }
+
+      // 3) Último fallback: primeira outra cena ativa da mesa (impede o personagem de ficar preso)
+      const fallbackScene = Object.values(scenes).find((s) => s.id !== currentSceneId);
+      if (fallbackScene) {
+        const fx =
+          typeof portal.targetX === 'number' && Number.isFinite(portal.targetX)
+            ? portal.targetX
+            : Math.floor((fallbackScene.cols || 16) / 2);
+        const fz =
+          typeof portal.targetZ === 'number' && Number.isFinite(portal.targetZ)
+            ? portal.targetZ
+            : Math.floor((fallbackScene.rows || 16) / 2);
+        return {
+          sceneId: fallbackScene.id,
+          x: fx,
+          z: fz,
+          sceneName: fallbackScene.name,
+          nextStack: [],
+        };
+      }
+
+      return null;
+    },
+    []
+  );
+
   const handleExecutePortalTeleport = useCallback(
     (portal: MapAnnotation, miniId: string) => {
       setActivePortalPrompt(null);
       if (!portal.targetMap) return;
-      if (role === 'gm') audioSynth.playPortalTeleport();
+      delete pendingMiniMovesRef.current[miniId];
+      if (gameOrderRef.current?.actorId === miniId) gameOrderRef.current = null;
       const scenes = roomStateRef.current.scenes || effectiveScenes;
       const movingMini = roomStateRef.current.miniatures[miniId];
+      const portalEntry = portalEntryPositionsRef.current[miniId];
+      const currentSceneId = portalEntry?.sceneId || movingMini?.sceneId || viewSceneIdRef.current;
 
-      // Portal dinâmico: volta exatamente para a porta/casa de onde este personagem entrou, de costas para a porta
-      if (portal.targetMap === '__RETURN__') {
-        const stack = portalReturnStackRef.current[miniId] || [];
-        const lastOrigin = stack.pop();
-        if (lastOrigin && scenes[lastOrigin.sceneId]) {
+      // Portal dinâmico (ou saída de casa/interior com histórico de porta na pilha):
+      // volta exatamente para a porta de onde este personagem entrou, de costas para a porta
+      const rawStack = movingMini?.portalReturnStack ?? portalReturnStackRef.current[miniId] ?? [];
+      const hasStackOrigin = rawStack.some(
+        (candidate) => candidate && candidate.sceneId !== currentSceneId && Boolean(scenes[candidate.sceneId])
+      );
+      const isInteriorExitWithHistory =
+        hasStackOrigin &&
+        String(scenes[currentSceneId]?.environment || '').startsWith('interior-') &&
+        /^\s*sair\b/i.test(portal.label || '');
+
+      if (portal.targetMap === '__RETURN__' || isInteriorExitWithHistory) {
+        const resolved = resolveReturnPortalOrigin(movingMini, miniId, currentSceneId, scenes, portal);
+        if (resolved && scenes[resolved.sceneId]) {
+          if (role === 'gm') audioSynth.playPortalTeleport();
           const arrivalRot = computePortalArrivalRotation(
-            scenes[lastOrigin.sceneId],
-            lastOrigin.x,
-            lastOrigin.z,
+            scenes[resolved.sceneId],
+            resolved.x,
+            resolved.z,
             miniId,
-            lastOrigin.entryRotY + Math.PI
+            typeof resolved.entryRotY === 'number' ? resolved.entryRotY + Math.PI : undefined
           );
-          // Sai um passo à frente da porta (de costas para ela), não em cima dela.
-          const exitX = lastOrigin.x + Math.round(Math.sin(arrivalRot));
-          const exitZ = lastOrigin.z + Math.round(Math.cos(arrivalRot));
-          const useDoor = isDoorPortalTransition(portal, viewSceneIdRef.current, lastOrigin.sceneId);
+          const useDoor = isDoorPortalTransition(portal, currentSceneId, resolved.sceneId);
           runDoorTransition(
-            lastOrigin.sceneName || scenes[lastOrigin.sceneId].name,
-            lastOrigin.sceneId,
+            resolved.sceneName || scenes[resolved.sceneId].name,
+            resolved.sceneId,
             () => {
-              handleMoveMiniToScene(miniId, lastOrigin.sceneId, exitX, exitZ, arrivalRot);
-              if (role === 'gm') setViewSceneId(lastOrigin.sceneId);
+              handleMoveMiniToScene(miniId, resolved.sceneId, resolved.x, resolved.z, arrivalRot, {
+                portalReturnStack: resolved.nextStack,
+                cooldownMs: useDoor ? 2200 : 5200,
+              });
+              if (role === 'gm') setViewSceneId(resolved.sceneId);
             },
             miniId,
             useDoor ? 'door' : 'carousel'
           );
           return;
         }
-        // Fallback caso o personagem não tenha histórico de entrada: volta para a primeira outra cena
-        const fallbackScene = Object.values(scenes).find((s) => s.id !== viewSceneIdRef.current);
-        if (fallbackScene) {
-          const fx = typeof portal.targetX === 'number' ? portal.targetX : Math.floor((fallbackScene.cols || 16) / 2);
-          const fz = typeof portal.targetZ === 'number' ? portal.targetZ : Math.floor((fallbackScene.rows || 16) / 2);
-          const arrivalRot = computePortalArrivalRotation(fallbackScene, fx, fz, miniId);
-          const useDoor = isDoorPortalTransition(portal, viewSceneIdRef.current, fallbackScene.id);
-          runDoorTransition(
-            fallbackScene.name,
-            fallbackScene.id,
-            () => {
-              handleMoveMiniToScene(miniId, fallbackScene.id, fx, fz, arrivalRot);
-              if (role === 'gm') setViewSceneId(fallbackScene.id);
-            },
-            miniId,
-            useDoor ? 'door' : 'carousel'
-          );
-        } else {
-          showError('Este personagem ainda não entrou por nenhuma porta para voltar.');
+        if (portal.targetMap === '__RETURN__') {
+          showError('Não há outro mapa ativo na mesa para retornar. Adicione ou selecione outro destino para este portal.');
+          return;
         }
+      }
+
+      const targetX =
+        typeof portal.targetX === 'number' && Number.isFinite(portal.targetX) ? portal.targetX : 8;
+      const targetZ =
+        typeof portal.targetZ === 'number' && Number.isFinite(portal.targetZ) ? portal.targetZ : 8;
+
+      // 1) Portal para o MESMO mapa (teleporte interno de um ponto para outro da mesma cena)
+      const directScene = scenes[portal.targetMap];
+      if (directScene && directScene.id === currentSceneId) {
+        if (Math.hypot(targetX - portal.x, targetZ - portal.z) <= 0.5) {
+          showError(
+            'Este portal está apontando para o mesmo lugar de origem. Edite o destino ou marque outra casa de chegada.'
+          );
+          return;
+        }
+        audioSynth.playPortalTeleport();
+        const arrivalRot = computePortalArrivalRotation(directScene, targetX, targetZ, miniId);
+        handleMoveMiniToScene(miniId, currentSceneId, targetX, targetZ, arrivalRot, {
+          cooldownMs: 1500,
+        });
         return;
       }
 
-      // Salva a porta de origem deste personagem na pilha de retorno antes de teletransportar
-      const currentSceneId = viewSceneIdRef.current;
+      // Prepara a pilha de retorno (só persistida no momento da troca para evitar eco de cena antiga)
       const currentSceneName = scenes[currentSceneId]?.name || 'Mapa Anterior';
-      if (!portalReturnStackRef.current[miniId]) {
-        portalReturnStackRef.current[miniId] = [];
-      }
-      const stack = portalReturnStackRef.current[miniId];
+      const stack = movingMini?.portalReturnStack ?? portalReturnStackRef.current[miniId] ?? [];
       const top = stack[stack.length - 1];
-      if (!top || top.sceneId !== currentSceneId || top.x !== portal.x || top.z !== portal.z) {
-        stack.push({
+      const originX = portalEntry?.x ?? movingMini?.x ?? portal.x;
+      const originZ = portalEntry?.z ?? movingMini?.z ?? portal.z;
+      const originRotY = portalEntry?.rotationY ?? movingMini?.rotationY ?? 0;
+      const nextStack = [...stack];
+      if (
+        !top ||
+        top.sceneId !== currentSceneId ||
+        Math.hypot(top.x - originX, top.z - originZ) > 0.25
+      ) {
+        nextStack.push({
           sceneId: currentSceneId,
-          x: portal.x,
-          z: portal.z,
+          x: originX,
+          z: originZ,
           sceneName: currentSceneName,
-          entryRotY: movingMini?.rotationY ?? 0,
+          entryRotY: originRotY,
         });
-        if (stack.length > 8) stack.shift();
+        if (nextStack.length > 8) nextStack.shift();
       }
 
-      const targetX = typeof portal.targetX === 'number' ? portal.targetX : 8;
-      const targetZ = typeof portal.targetZ === 'number' ? portal.targetZ : 8;
-
+      // 2) Portal para outro mapa já existente na mesa (por ID direto, por preset nomeado ou por nome)
+      const cleanedTargetName = stripLeadingEmojiLabel(portal.targetMapName || '').toLowerCase();
       const existingDest =
-        scenes[portal.targetMap] ||
-        Object.values(scenes).find((s) => s.presetName === portal.targetMap);
+        (directScene && directScene.id !== currentSceneId ? directScene : undefined) ||
+        (portal.targetMap !== 'blank'
+          ? Object.values(scenes).find(
+              (s) => s.id !== currentSceneId && s.presetName === portal.targetMap
+            )
+          : undefined) ||
+        (portal.targetMap.startsWith('scene-') && cleanedTargetName
+          ? Object.values(scenes).find(
+              (s) => s.id !== currentSceneId && s.name.trim().toLowerCase() === cleanedTargetName
+            )
+          : undefined);
 
       if (existingDest) {
+        if (role === 'gm') audioSynth.playPortalTeleport();
         const destScene = existingDest;
         const arrivalRot = computePortalArrivalRotation(
           destScene,
@@ -4400,7 +4872,10 @@ export default function App() {
           destScene.name,
           destScene.id,
           () => {
-            handleMoveMiniToScene(miniId, destScene.id, targetX, targetZ, arrivalRot);
+            handleMoveMiniToScene(miniId, destScene.id, targetX, targetZ, arrivalRot, {
+              portalReturnStack: nextStack,
+              cooldownMs: useDoor ? 2200 : 5200,
+            });
             if (role === 'gm') setViewSceneId(destScene.id);
           },
           miniId,
@@ -4409,9 +4884,41 @@ export default function App() {
         return;
       }
 
-      // Se for cenário salvo ou preset não instanciado
+      // Se era um ID de cena ativa que foi excluída, avisa em vez de criar um mapa vazio quebrado
+      if (portal.targetMap.startsWith('scene-')) {
+        showError('O mapa de destino deste portal não existe mais na mesa. Edite o destino do portal.');
+        return;
+      }
+
+      // 3) Se for cenário salvo ou preset não instanciado
       const savedList = getSavedScenarios();
       const custom = savedList.find((s) => s.id === portal.targetMap || s.name === portal.targetMap);
+
+      // Se o cenário salvo já estiver instanciado na mesa pelo nome, reutiliza em vez de duplicar
+      if (custom) {
+        const alreadyLoadedCustom = Object.values(scenes).find(
+          (s) => s.id !== currentSceneId && s.name.trim().toLowerCase() === custom.name.trim().toLowerCase()
+        );
+        if (alreadyLoadedCustom) {
+          if (role === 'gm') audioSynth.playPortalTeleport();
+          const arrivalRot = computePortalArrivalRotation(alreadyLoadedCustom, targetX, targetZ, miniId);
+          const useDoor = isDoorPortalTransition(portal, currentSceneId, alreadyLoadedCustom.id);
+          runDoorTransition(
+            alreadyLoadedCustom.name,
+            alreadyLoadedCustom.id,
+            () => {
+              handleMoveMiniToScene(miniId, alreadyLoadedCustom.id, targetX, targetZ, arrivalRot, {
+                portalReturnStack: nextStack,
+                cooldownMs: useDoor ? 2200 : 5200,
+              });
+              if (role === 'gm') setViewSceneId(alreadyLoadedCustom.id);
+            },
+            miniId,
+            useDoor ? 'door' : 'carousel'
+          );
+          return;
+        }
+      }
 
       let targetTiles: Record<string, TileCell>;
       let targetAnns: Record<string, MapAnnotation>;
@@ -4424,21 +4931,26 @@ export default function App() {
 
       if (custom) {
         targetTiles = JSON.parse(JSON.stringify(custom.tiles || {}));
-        targetAnns = JSON.parse(JSON.stringify(custom.annotations || {}));
+        targetAnns = normalizeAnnotationsMap(JSON.parse(JSON.stringify(custom.annotations || {})));
+        targetCols = custom.cols || 16;
+        targetRows = custom.rows || 16;
+        targetEnvironment = ((custom as SavedScenario & { environment?: SceneEnvironment }).environment) || 'sunny';
+        presetMinis = JSON.parse(JSON.stringify(custom.miniatures || {}));
         sceneTitle = custom.name;
         presetName = 'blank';
       } else {
         const preset = buildMapPreset((portal.targetMap || 'blank') as MapPresetId);
         targetTiles = preset.tiles;
-        targetAnns = preset.annotations;
+        targetAnns = normalizeAnnotationsMap(preset.annotations);
         targetCols = preset.cols;
         targetRows = preset.rows;
         targetEnvironment = preset.environment;
         presetMinis = preset.miniatures;
-        sceneTitle = portal.targetMapName || portal.targetMap;
+        sceneTitle = stripLeadingEmojiLabel(portal.targetMapName || '') || portal.targetMap;
         presetName = portal.targetMap as MapPresetId;
       }
 
+      if (role === 'gm') audioSynth.playPortalTeleport();
       const newSceneId = `scene-${Date.now()}`;
       const newScene: RoomScene = {
         id: newSceneId,
@@ -4453,7 +4965,7 @@ export default function App() {
 
       const arrivalRot = computePortalArrivalRotation(newScene, targetX, targetZ, miniId);
       const useDoor =
-        targetEnvironment.startsWith('interior-') ||
+        (targetEnvironment || '').startsWith('interior-') ||
         isDoorPortalTransition(portal, currentSceneId, newSceneId);
       runDoorTransition(
         sceneTitle,
@@ -4467,13 +4979,28 @@ export default function App() {
               sceneId: newSceneId,
             });
           });
-          handleMoveMiniToScene(miniId, newSceneId, targetX, targetZ, arrivalRot);
+          handleMoveMiniToScene(miniId, newSceneId, targetX, targetZ, arrivalRot, {
+            portalReturnStack: nextStack,
+            sceneOverride: newScene,
+            cooldownMs: useDoor ? 2200 : 5200,
+          });
         },
         miniId,
         useDoor ? 'door' : 'carousel'
       );
     },
-    [computePortalArrivalRotation, effectiveScenes, handleCreateScene, handleMoveMiniToScene, isDoorPortalTransition, role, runDoorTransition, showError]
+    [
+      computePortalArrivalRotation,
+      effectiveScenes,
+      handleCreateMini,
+      handleCreateScene,
+      handleMoveMiniToScene,
+      isDoorPortalTransition,
+      resolveReturnPortalOrigin,
+      role,
+      runDoorTransition,
+      showError,
+    ]
   );
 
   const handleStartPickPortalDestination = useCallback(
@@ -4497,32 +5024,50 @@ export default function App() {
       const { sourceSceneId, annotationId } = portalPickState;
       if (annotationId) {
         const patch = { targetX: x, targetZ: z };
+        let resolvedId = annotationId;
+        const sourceSceneAnns = roomStateRef.current.scenes?.[sourceSceneId]?.annotations;
+        const matchedSourceKey = findAnnotationKey(sourceSceneAnns, annotationId);
+        if (matchedSourceKey && sourceSceneAnns?.[matchedSourceKey]?.id) {
+          resolvedId = sourceSceneAnns[matchedSourceKey].id;
+        }
         setRoomState((prev) => {
           const nextScenes = { ...(prev.scenes || effectiveScenes) };
-          if (nextScenes[sourceSceneId]?.annotations?.[annotationId]) {
-            nextScenes[sourceSceneId] = {
-              ...nextScenes[sourceSceneId],
-              annotations: {
-                ...nextScenes[sourceSceneId].annotations,
-                [annotationId]: {
-                  ...nextScenes[sourceSceneId].annotations[annotationId],
-                  ...patch,
-                },
-              },
-            };
+          if (nextScenes[sourceSceneId]?.annotations) {
+            const key =
+              findAnnotationKey(nextScenes[sourceSceneId].annotations, resolvedId) ||
+              findAnnotationKey(nextScenes[sourceSceneId].annotations, annotationId);
+            if (key) {
+              const prevAnn = nextScenes[sourceSceneId].annotations[key];
+              const canonicalId = prevAnn.id || resolvedId;
+              const nextSceneAnns = { ...nextScenes[sourceSceneId].annotations };
+              if (key !== canonicalId) delete nextSceneAnns[key];
+              nextSceneAnns[canonicalId] = { ...prevAnn, ...patch, id: canonicalId };
+              nextScenes[sourceSceneId] = {
+                ...nextScenes[sourceSceneId],
+                annotations: nextSceneAnns,
+              };
+            }
+          }
+          const rootKey =
+            findAnnotationKey(prev.annotations, resolvedId) ||
+            findAnnotationKey(prev.annotations, annotationId);
+          let nextRootAnns = prev.annotations;
+          if (rootKey && prev.annotations?.[rootKey]) {
+            const prevRoot = prev.annotations[rootKey];
+            const canonicalId = prevRoot.id || resolvedId;
+            nextRootAnns = { ...prev.annotations };
+            if (rootKey !== canonicalId) delete nextRootAnns[rootKey];
+            nextRootAnns[canonicalId] = { ...prevRoot, ...patch, id: canonicalId };
           }
           return {
             ...prev,
             scenes: nextScenes,
-            annotations:
-              prev.annotations?.[annotationId]
-                ? { ...prev.annotations, [annotationId]: { ...prev.annotations[annotationId], ...patch } }
-                : prev.annotations,
+            ...(rootKey ? { annotations: nextRootAnns } : {}),
           };
         });
         sendWs({
           type: 'annotation:update',
-          payload: { id: annotationId, patch, sceneId: sourceSceneId },
+          payload: { id: resolvedId, patch, sceneId: sourceSceneId },
         });
       } else {
         setAnnotationBrush((prev) => ({ ...prev, targetX: x, targetZ: z }));
@@ -4535,16 +5080,47 @@ export default function App() {
 
   const handleTriggerPortal = useCallback(
     (portal: MapAnnotation, miniId: string) => {
-      const mini = roomStateRef.current.miniatures[miniId];
+      const curr = roomStateRef.current;
+      const mini = curr.miniatures[miniId];
       if (!mini) return;
+      const scenes: Record<string, RoomScene> =
+        curr.scenes && Object.keys(curr.scenes).length > 0
+          ? curr.scenes
+          : {
+              [curr.activeSceneId || 'scene-default']: {
+                id: curr.activeSceneId || 'scene-default',
+                name: 'Mapa Vazio',
+                presetName: curr.presetName || 'blank',
+                cols: curr.cols || BOARD_COLS,
+                rows: curr.rows || BOARD_ROWS,
+                tiles: curr.tiles || {},
+                annotations: curr.annotations || {},
+                environment: curr.environment || 'starry',
+              },
+            };
+      const currentSceneId = mini.sceneId || viewSceneIdRef.current;
       let displayPortal = portal;
       if (portal.targetMap === '__RETURN__') {
-        const stack = portalReturnStackRef.current[miniId] || [];
-        const lastOrigin = stack[stack.length - 1];
-        if (lastOrigin) {
+        const resolved = resolveReturnPortalOrigin(mini, miniId, currentSceneId, scenes, portal);
+        if (resolved) {
           displayPortal = {
             ...portal,
-            targetMapName: `${lastOrigin.sceneName} (${lastOrigin.x}, ${lastOrigin.z})`,
+            targetMapName: `${resolved.sceneName} (${Math.round(resolved.x)}, ${Math.round(resolved.z)})`,
+          };
+        }
+      } else if (portal.targetMap && scenes[portal.targetMap]) {
+        const destScene = scenes[portal.targetMap];
+        if (destScene.id === currentSceneId) {
+          const tx = typeof portal.targetX === 'number' ? Math.round(portal.targetX) : 8;
+          const tz = typeof portal.targetZ === 'number' ? Math.round(portal.targetZ) : 8;
+          displayPortal = {
+            ...portal,
+            targetMapName: `${portal.label || destScene.name} (${tx}, ${tz})`,
+          };
+        } else if (!portal.targetMapName || portal.targetMapName === portal.targetMap) {
+          displayPortal = {
+            ...portal,
+            targetMapName: destScene.name,
           };
         }
       }
@@ -4554,7 +5130,7 @@ export default function App() {
         miniName: mini.name,
       });
     },
-    []
+    [resolveReturnPortalOrigin]
   );
 
   // Atalho de teclado: pressionar Enter quando estiver sobre um portal para entrar sem modal travando a tela
@@ -4582,21 +5158,25 @@ export default function App() {
   const resolveInteractTarget = useCallback(
     (state: RoomState, sceneId: string, selectedId: string | null): InteractTarget | null => {
       const humanMinis = Object.fromEntries(
-        Object.entries(state.miniatures || {}).filter(([, mini]) => !mini.aiControlled)
+        Object.entries(state.miniatures || {}).filter(([, mini]) =>
+          !mini.aiControlled && (mini.sceneId || 'scene-default') === sceneId &&
+          (!mini.ownerName || mini.ownerName.trim().toLowerCase() === userName.trim().toLowerCase())
+        )
       );
       const selectedMini = selectedId ? state.miniatures?.[selectedId] : undefined;
       const actor =
-        role === 'gm' &&
-        toolMode === 'game' &&
         selectedMini &&
         !selectedMini.isPropOnly &&
-        (selectedMini.sceneId || 'scene-default') === sceneId
+        (selectedMini.sceneId || 'scene-default') === sceneId &&
+        ((role === 'gm' && toolMode === 'game') ||
+          (role === 'player' && humanMinis[selectedMini.id] && !selectedMini.sheet?.isMonster))
           ? selectedMini
           : findPlayerControlledMini(humanMinis);
-      if (!actor || (actor.sceneId || 'scene-default') !== sceneId) return null;
-      return findInteractTarget(state.miniatures || {}, actor, sceneId);
+      if (!actor) return null;
+      const pending = pendingMiniMovesRef.current[actor.id];
+      return findInteractTarget(state.miniatures || {}, pending ? { ...actor, ...pending } : actor, sceneId);
     },
-    [findPlayerControlledMini, role, toolMode]
+    [findPlayerControlledMini, role, toolMode, userName]
   );
 
   const [pickupBanner, setPickupBanner] = useState<string | null>(null);
@@ -4697,7 +5277,7 @@ export default function App() {
       const runSheathAndRest = () => {
         const latest = roomStateRef.current.miniatures?.[actor.id];
         if (!latest || latest.pose === 'sitting' || latest.pose === 'lying') return;
-        const hasGear = hasEquippedModularGear(latest.remoteUrl || latest.assetId, latest.modularEquipment);
+        const hasGear = latest.weaponsDrawn && hasEquippedModularGear(latest.remoteUrl || latest.assetId, latest.modularEquipment);
         if (!hasGear) {
           const patch = buildPlacement(latest);
           if (patch) handleUpdateMini(latest.id, { ...patch, weaponsDrawn: false });
@@ -4717,7 +5297,7 @@ export default function App() {
           if (Math.hypot(afterSheath.x - startX, afterSheath.z - startZ) > 0.65) return;
           const patch = buildPlacement(afterSheath);
           if (patch) handleUpdateMini(afterSheath.id, { ...patch, weaponsDrawn: false });
-        }, 460);
+        }, EQUIPMENT_MS);
       };
 
       if (waypoints.length === 0) {
@@ -4737,6 +5317,7 @@ export default function App() {
         if (!latest || latest.pose === 'sitting' || latest.pose === 'lying') return;
         viewportMoveRef.current?.(latest.id, wp.x, wp.z, wp.rotationY, 2.35);
         handleMoveMiniRef.current(latest.id, wp.x, wp.z, wp.rotationY);
+        flushPendingMiniMoves();
         stepIdx += 1;
         pendingRestTimerRef.current = window.setTimeout(() => {
           pendingRestTimerRef.current = null;
@@ -4745,23 +5326,36 @@ export default function App() {
       };
       runWaypoint();
     },
-    [cancelPendingRest, handleUpdateMini]
+    [cancelPendingRest, flushPendingMiniMoves, handleUpdateMini]
   );
 
-  const runInteractTarget = useCallback(() => {
-    const target = resolveInteractTarget(
-      roomStateRef.current,
-      viewSceneIdRef.current,
-      selectedMiniIdRef.current
-    );
-    if (!target) return;
+  const gathering = adventureActivity?.kind === 'fishing' || adventureActivity?.kind === 'mining';
+  const handleRest = useCallback((target: Extract<InteractTarget, { kind: 'stand' | 'bed' | 'chair' }>) => {
+    if (gathering || target.actor.dead || roomStateRef.current.combat?.active) return;
+    gameOrderRef.current = null;
+    const scene = sceneFilteredRef.current;
     if (target.kind === 'stand') {
       const actor = target.actor;
       cancelPendingRest();
-      const standPlan = computeStandUpPlan(roomStateRef.current, actor);
-      // 1) Levanta no próprio lugar tocando Sit_Exit / LayToIdle inteiro (sem teleporte)
-      handleUpdateMini(actor.id, standPlan.standInPlacePatch);
-      // 2) Ao terminar de levantar, caminha suavemente para o espaço livre ao lado da cama/cadeira
+      const standPlan = computeStandUpPlan(scene, actor);
+      if (standPlan.standInPlacePatch.pose === 'lying') {
+        showPickupBanner('Libere uma lateral da cama para levantar.');
+        return;
+      }
+      const wakingFromBed = actor.pose === 'lying';
+      handleUpdateMini(actor.id, {
+        ...standPlan.standInPlacePatch,
+        ...(wakingFromBed ? {
+          survival: {
+            hunger: Math.max(0, (actor.survival?.hunger ?? 100) - 5),
+            energy: 100,
+            hydration: actor.survival?.hydration ?? 100,
+            lastUpdated: Date.now(),
+          },
+        } : {}),
+      });
+      if (wakingFromBed) showPickupBanner('Você descansou na cama. Energia restaurada, fome -5.');
+      // A cadeira ainda usa a saída do clipe original.
       if (standPlan.walkOutTarget) {
         const exit = standPlan.walkOutTarget;
         const startX = actor.x;
@@ -4775,6 +5369,225 @@ export default function App() {
           handleMoveMiniRef.current(latest.id, exit.x, exit.z, exit.rotationY);
         }, standPlan.waitMs);
       }
+      return;
+    }
+
+    const { actor, slot, capacity } = target;
+    const support = target.kind === 'bed' ? target.bed : target.chair;
+    const plan = target.kind === 'bed'
+      ? computeBedApproachPlan(scene, actor, support, slot, capacity)
+      : computeSeatApproachPlan(scene, actor, support, slot, capacity);
+    if (!plan) {
+      showPickupBanner('Libere uma lateral da cama para deitar.');
+      return;
+    }
+    scheduleRestAfterSheath(actor, latest => {
+      const current = sceneFilteredRef.current;
+      const furniture = current.miniatures[support.id];
+      if (!furniture || latest.dead || current.combat?.active ||
+          Math.hypot(furniture.x - support.x, furniture.z - support.z) > 0.1) return null;
+      const occupied = Object.values(current.miniatures).some(other =>
+        other.id !== actor.id && other.restingOnId === support.id && (other.restingSlot ?? 0) === slot);
+      if (occupied) {
+        showPickupBanner('Este lugar já está ocupado.');
+        return null;
+      }
+      return plan.placement;
+    }, plan.waypoints);
+  }, [cancelPendingRest, gathering, handleUpdateMini, scheduleRestAfterSheath, showPickupBanner]);
+  const handleVendorSpeak = useCallback((vendor: MiniatureData, line: string) => {
+    const clean = String(line || '').trim();
+    if (!clean) return;
+    const sceneId = vendor.sceneId || viewSceneIdRef.current;
+    const speech: NpcSpeechEvent = {
+      id: `vendor-say-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      miniId: vendor.id,
+      text: clean,
+      sceneId,
+      shout: false,
+      voice: 'human',
+      talk: true,
+    };
+    if (showBalloonsRef.current) {
+      setNpcSpeeches((prev) => [...prev.slice(-11), speech]);
+    }
+    if (npcTts.isEnabled) {
+      npcTts.stop();
+      npcTts.speak({
+        miniId: vendor.id,
+        name: vendor.name,
+        raceOrType: vendor.sheet?.raceOrType,
+        classOrRole: vendor.sheet?.classOrRole,
+        assetId: vendor.assetId,
+        assetName: vendor.assetName,
+        description: vendor.aiDescription,
+        hint: [vendor.name, vendor.sheet?.raceOrType, vendor.sheet?.classOrRole]
+          .filter(Boolean)
+          .join(' '),
+        text: clean,
+        kind: 'human',
+        shout: false,
+        talk: true,
+      });
+    } else {
+      audioSynth.playNpcVoice('human', { x: vendor.x, z: vendor.z });
+    }
+  }, []);
+
+  const openVendorStation = useCallback(
+    (station: MiniatureData, actor: MiniatureData, kind: 'merchant' | 'blacksmith') => {
+      const currentSceneId = viewSceneIdRef.current;
+      const { vendor: existingVendor, hasDeadVendor } = findStationVendor(
+        roomStateRef.current.miniatures || {},
+        station,
+        kind,
+        currentSceneId
+      );
+
+      if (!existingVendor && hasDeadVendor) {
+        showPickupBanner(
+          kind === 'blacksmith'
+            ? 'O ferreiro desta forja não está mais vivo para negociar.'
+            : 'O mercador desta loja não está mais vivo para negociar.'
+        );
+        return;
+      }
+
+      let vendor = existingVendor;
+      if (!vendor) {
+        const spot = findFreeVendorSpotNearProp(sceneFilteredRef.current, station);
+        const vendorYaw = Math.atan2(actor.x - spot.x, actor.z - spot.z);
+        const spawned = buildVendorNpcTemplate(kind, spot.x, spot.z, vendorYaw, currentSceneId);
+        handleCreateMini(spawned);
+        vendor = spawned;
+        showPickupBanner(
+          kind === 'blacksmith'
+            ? 'Mestre Ferreiro assumiu a bigorna para atender você!'
+            : 'Mercador Misterioso abriu o manto atrás do balcão!'
+        );
+      } else if (Math.hypot(actor.x - vendor.x, actor.z - vendor.z) > 0.1) {
+        const vendorYaw = Math.atan2(actor.x - vendor.x, actor.z - vendor.z);
+        handleUpdateMini(vendor.id, { rotationY: vendorYaw });
+      }
+
+      if (Math.hypot(vendor.x - actor.x, vendor.z - actor.z) > 0.1) {
+        const actorYaw = Math.atan2(vendor.x - actor.x, vendor.z - actor.z);
+        handleMoveMiniRef.current(actor.id, actor.x, actor.z, actorYaw);
+      }
+
+      setNpcTalk(null);
+      setAdventureActivity({
+        stationId: station.id,
+        vendorId: vendor.id,
+        actorId: actor.id,
+        kind,
+      });
+    },
+    [handleCreateMini, handleUpdateMini, showPickupBanner]
+  );
+  openVendorStationRef.current = openVendorStation;
+
+  const runInteractTarget = useCallback(() => {
+    if (gathering) {
+      window.dispatchEvent(new Event('rpg-adventure-activity-enter'));
+      return;
+    }
+    const target = resolveInteractTarget(
+      roomStateRef.current,
+      viewSceneIdRef.current,
+      selectedMiniIdRef.current
+    );
+    if (!target) return;
+    if (target.kind === 'activity') {
+      const { station, activity: kind } = target;
+      const actor = target.actor;
+      const scene = sceneFilteredRef.current;
+      if (kind === 'merchant' || kind === 'blacksmith') {
+        openVendorStation(station, actor, kind);
+        return;
+      }
+      if (kind !== 'fishing' && kind !== 'mining') {
+        setAdventureActivity({ stationId: station.id, actorId: actor.id, kind });
+        return;
+      }
+
+      const point = kind === 'fishing' ? findFishingSpot(scene, actor) : station;
+      if (!point) {
+        showPickupBanner('Aproxime-se da água para lançar a linha.');
+        return;
+      }
+      if (kind === 'mining' && rockStage(station.adventureStation, Date.now()) === GATHER.hits) {
+        showPickupBanner('O veio está se recompondo. Tente outra rocha.');
+        return;
+      }
+      const approach = kind === 'mining' ? miningApproach(scene, actor, station) : { ...actor, travel: 0 };
+      if (!approach) {
+        showPickupBanner('Aproxime-se da rocha por um lado livre.');
+        return;
+      }
+      gameOrderRef.current = null;
+      cancelPendingRest();
+      if (selectedMiniIdRef.current !== actor.id) {
+        setSelectedMiniId(actor.id);
+        setSelectedMiniIds([actor.id]);
+      }
+      const yaw = Math.atan2(point.x - approach.x, point.z - approach.z);
+      handleMoveMiniRef.current(actor.id, approach.x, approach.z, yaw);
+      flushPendingMiniMoves();
+      setAdventureActivity({
+        stationId: station.id, actorId: actor.id, kind,
+        target: { stationId: station.id, x: point.x, z: point.z, originX: approach.x, originZ: approach.z },
+        approachMs: approach.travel > 0.05 ? Math.ceil(approach.travel * 500) + 180 : 0,
+      });
+      return;
+    }
+    if (target.kind === 'stand' || target.kind === 'chair' || target.kind === 'bed') {
+      handleRest(target);
+      return;
+    }
+    if (target.kind === 'skin') {
+      const { actor, creature } = target;
+      if (creature.carcassHarvested) return;
+      const inventory: InventoryItem[] = Array.isArray(actor.inventory) ? [...actor.inventory] : [];
+      const addLoot = (name: string, quantity: number, foodValue?: number) => {
+        const existingIndex = inventory.findIndex((item) => item.name === name && item.kind === 'misc');
+        if (existingIndex >= 0) {
+          const existing = inventory[existingIndex];
+          inventory[existingIndex] = {
+            ...existing,
+            quantity: (existing.quantity || 1) + quantity,
+            ...(foodValue ? { foodValue } : {}),
+          };
+        } else {
+          inventory.push({
+            id: `hunt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            name,
+            kind: 'misc',
+            quantity,
+            ...(foodValue ? { foodValue } : {}),
+            description: foodValue ? 'Carne crua recolhida de uma criatura caçada. Asse na fogueira para recuperar mais fome.' : 'Pele recolhida de uma criatura derrotada. Leve à forja para curtir.',
+          });
+        }
+      };
+      const previous = actor.adventureProgress || {};
+      const huntingLevel = 1 + Math.floor((previous.huntingXp || 0) / 100);
+      const hideAmount = 1 + (Math.random() < Math.min(0.7, 0.25 + (huntingLevel - 1) * 0.07) ? 1 : 0);
+      const meatAmount = 1 + (Math.random() < Math.min(0.8, 0.4 + (huntingLevel - 1) * 0.06) ? 1 : 0);
+      addLoot('Couro Cru', hideAmount);
+      addLoot('Carne Crua', meatAmount, 12);
+      handleUpdateMini(creature.id, { carcassHarvested: true });
+      handleUpdateMini(actor.id, {
+        inventory,
+        adventureProgress: { ...previous, huntingXp: (previous.huntingXp || 0) + 25 },
+        survival: {
+          hunger: Math.max(0, (actor.survival?.hunger ?? 100) - 2),
+          energy: Math.max(0, (actor.survival?.energy ?? 100) - 3),
+          hydration: Math.max(0, (actor.survival?.hydration ?? 100) - 1),
+          lastUpdated: Date.now(),
+        },
+        actionAnim: { kind: 'skin', seq: Date.now() },
+      });
+      showPickupBanner(`Caça coletada: +${hideAmount} Couro Cru, +${meatAmount} Carne Crua · Caça +25 XP`);
       return;
     }
     if (target.kind === 'train') {
@@ -4827,6 +5640,8 @@ export default function App() {
           weaponId: pickup.weaponId,
           armorPatch: pickup.armorPatch,
           healHp: pickup.healHp,
+          foodValue: pickup.foodValue,
+          waterValue: pickup.waterValue,
           coins: pickup.coins,
           modelUrl: pickup.modelUrl || item.remoteUrl,
           description: pickup.description,
@@ -4877,16 +5692,6 @@ export default function App() {
       showPickupBanner(notice);
       return;
     }
-    if (target.kind === 'chair') {
-      const { actor, chair, slot, capacity } = target;
-      const plan = computeSeatApproachPlan(roomStateRef.current, actor, chair, slot, capacity);
-      scheduleRestAfterSheath(
-        actor,
-        () => (roomStateRef.current.miniatures?.[chair.id] ? plan.placement : null),
-        plan.waypoints
-      );
-      return;
-    }
     if (target.kind === 'drink') {
       const { actor, drinkKind } = target;
       const isWine = drinkKind === 'wine';
@@ -4932,25 +5737,26 @@ export default function App() {
       );
       return;
     }
-    if (target.kind === 'bed') {
-      const { actor, bed, slot, capacity } = target;
-      const plan = computeBedApproachPlan(roomStateRef.current, actor, bed, slot, capacity);
-      scheduleRestAfterSheath(
-        actor,
-        () => {
-          const latestBed = roomStateRef.current.miniatures?.[bed.id];
-          return latestBed ? computeBedPlacement(latestBed, slot, capacity) : null;
-        },
-        plan.waypoints
-      );
-      return;
-    }
     setNpcTalk({ npcId: target.npc.id, playerMiniId: target.actor.id });
     sendWs({ type: 'npc:interact', payload: { npcId: target.npc.id, playerMiniId: target.actor.id } });
-  }, [cancelPendingRest, handleUpdateMini, resolveInteractTarget, scheduleRestAfterSheath, sendWs, showPickupBanner]);
+  }, [cancelPendingRest, flushPendingMiniMoves, gathering, handleRest, handleUpdateMini, openVendorStation, resolveInteractTarget, sendWs, showPickupBanner]);
 
   const canInteractWithEnter =
     !inLobby && ((role === 'player' && toolMode === 'interact') || toolMode === 'game');
+  useEffect(() => {
+    if (!gathering || !adventureActivity?.target) return;
+    const { actorId, stationId, target, kind } = adventureActivity;
+    const actor = sceneFilteredRoomState.miniatures[actorId];
+    const station = sceneFilteredRoomState.miniatures[stationId];
+    if (!canInteractWithEnter || !actor || !station || actor.dead || actor.hp <= 0 || sceneFilteredRoomState.combat?.active ||
+        (selectedMiniId && selectedMiniId !== actorId && !sceneFilteredRoomState.miniatures[selectedMiniId]?.isPropOnly) ||
+        Math.hypot(actor.x - target.originX, actor.z - target.originZ) > 0.4 ||
+        (kind === 'fishing' && sceneFilteredRoomState.tiles[tileKey(target.x, target.z)]?.terrain !== 'water') ||
+        (kind === 'mining' && Math.hypot(station.x - target.x, station.z - target.z) > 0.15)) {
+      setAdventureActivity(null);
+    }
+  }, [adventureActivity, gathering, canInteractWithEnter, sceneFilteredRoomState, selectedMiniId]);
+
   // Prompt estilo Skyrim: recalcula quando alguém se move.
   const interactTarget = useMemo(
     () =>
@@ -4963,7 +5769,8 @@ export default function App() {
   const handleSipHeldDrink = useCallback(
     (actor: MiniatureData) => {
       const drink = actor.heldDrink;
-      if (!drink) return;
+      if (!drink || actor.dead || actor.pose === 'lying' || actor.activityPose) return;
+      if (actor.actionAnim?.kind === 'consume' && Date.now() - actor.actionAnim.seq < SIP_MS) return;
       const sips = Math.max(1, drink.sipsLeft ?? 3);
       const healPerSip = Math.max(4, Math.round((drink.healHp || 12) / 3));
       const nextHp = Math.min(actor.maxHp || 30, (actor.hp || 0) + healPerSip);
@@ -4971,8 +5778,16 @@ export default function App() {
       const patch: Partial<MiniatureData> = {
         hp: nextHp,
         weaponsDrawn: false,
-        actionAnim: { kind: 'consume', seq: Date.now() },
+        actionAnim: { kind: 'consume', seq: Date.now(), drinkUrl: drink.modelUrl },
       };
+      if (drink.kind === 'beer' || drink.kind === 'wine') {
+        const survival = actor.survival || { hunger: 100, energy: 100, hydration: 100, lastUpdated: Date.now() };
+        patch.survival = {
+          ...survival,
+          hydration: Math.min(100, (survival.hydration ?? 100) + 8),
+          lastUpdated: Date.now(),
+        };
+      }
       if (remaining <= 0) {
         patch.heldDrink = null;
         if (Array.isArray(actor.inventory)) {
@@ -5017,6 +5832,7 @@ export default function App() {
         return;
       }
 
+      if (gathering && e.key !== 'Enter') return;
       if ((e.key === 'g' || e.key === 'G') && !e.ctrlKey && !e.metaKey && !e.altKey && !roomStateRef.current.combat?.active) {
         const rs = roomStateRef.current;
         const sid = viewSceneIdRef.current;
@@ -5122,7 +5938,7 @@ export default function App() {
         }
       }
 
-      if (e.key !== 'Enter' || activePortalPrompt) return;
+      if (e.key !== 'Enter' || activePortalPrompt || roomStateRef.current.combat?.active) return;
 
       // No modo Interagir / Game, Enter fica reservado para interações próximas.
       e.preventDefault();
@@ -5137,7 +5953,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onTalkKeyDown, true);
     return () => window.removeEventListener('keydown', onTalkKeyDown, true);
-  }, [activePortalPrompt, canInteractWithEnter, npcTalk, runInteractTarget, handleSipHeldDrink, handleUpdateMini, userName]);
+  }, [activePortalPrompt, canInteractWithEnter, gathering, npcTalk, runInteractTarget, handleSipHeldDrink, handleUpdateMini, userName]);
 
   const handleRollDiceRef = useRef<
     ((die: number, modifier?: number, count?: number, label?: string) => void) | null
@@ -5145,6 +5961,7 @@ export default function App() {
 
   // Ref estável para o loop do controle nunca reiniciar `prevButtons` quando o personagem se move
   const gpPollCtxRef = useRef({
+    gathering,
     inLobby,
     activePortalPrompt,
     npcTalk,
@@ -5161,6 +5978,7 @@ export default function App() {
     showPickupBanner,
   });
   gpPollCtxRef.current = {
+    gathering,
     inLobby,
     activePortalPrompt,
     npcTalk,
@@ -5296,6 +6114,9 @@ export default function App() {
             clearGamepadFocus();
             dispatchKey('Escape');
           }
+        } else if (ctx.gathering && !combatActive) {
+          if (justPressed(1)) dispatchKey('Escape');
+          else if (justPressed(2) || rtJust) ctx.runInteractTarget();
         } else if (combatActive) {
           // === MODO COMBATE POR TURNOS (controles diretos estilo Expedition 33 / Fortnite) ===
           clearGamepadFocus();
@@ -5377,7 +6198,8 @@ export default function App() {
           // Y / △: Sacar / Guardar espada e escudo
           if (justPressed(3)) {
             const actor = resolveActiveActor();
-            if (actor && isQuaterniusModularUrl(actor.remoteUrl || actor.assetId)) {
+            if (actor && !actor.dead && actor.pose !== 'lying' && actor.pose !== 'sitting' &&
+                !actor.activityPose && isQuaterniusModularUrl(actor.remoteUrl || actor.assetId)) {
               const nextDrawn = !actor.weaponsDrawn;
               ctx.handleUpdateMini(actor.id, {
                 weaponsDrawn: nextDrawn,
@@ -5994,14 +6816,28 @@ export default function App() {
         attackEffect={attackEffect}
         npcSpeeches={npcSpeeches}
         onNpcInteract={(npcId, playerMiniId) => {
+          const npc = roomStateRef.current.miniatures?.[npcId];
+          const playerMini = roomStateRef.current.miniatures?.[playerMiniId];
+          const vendorKind = npc ? inferAdventureStationKind(npc) : undefined;
+          if (
+            npc &&
+            playerMini &&
+            (vendorKind === 'merchant' || vendorKind === 'blacksmith') &&
+            !npc.dead &&
+            (typeof npc.hp !== 'number' || npc.hp > 0)
+          ) {
+            openVendorStation(npc, playerMini, vendorKind);
+            return;
+          }
           setNpcTalk({ npcId, playerMiniId });
           sendWs({ type: 'npc:interact', payload: { npcId, playerMiniId } });
         }}
         onTriggerAttack={handleTriggerAttack}
-        onGameClick={handleGameClick}
+        onGameClick={gathering ? runInteractTarget : handleGameClick}
         onGameManualMove={() => {
           gameOrderRef.current = null;
           cancelPendingRest();
+          if (gathering) setAdventureActivity(null);
         }}
         cameraCommand={cameraCommand}
         onSelectMini={(id) => {
@@ -6058,17 +6894,58 @@ export default function App() {
         );
       })()}
 
+      {adventureActivity && (() => {
+        const station = roomState.miniatures[adventureActivity.stationId];
+        const actor = roomState.miniatures[adventureActivity.actorId];
+        if (!station || !actor) return null;
+        const vendor =
+          adventureActivity.kind === 'merchant' || adventureActivity.kind === 'blacksmith'
+            ? (adventureActivity.vendorId ? roomState.miniatures[adventureActivity.vendorId] : null) ||
+              findStationVendor(
+                roomState.miniatures,
+                station,
+                adventureActivity.kind,
+                viewSceneId
+              ).vendor
+            : null;
+        return (
+          <AdventureActivityHUD
+            key={`${station.id}:${vendor?.id || 'none'}:${actor.id}`}
+            actor={actor}
+            station={station}
+            vendor={vendor}
+            kind={adventureActivity.kind}
+            target={adventureActivity.target}
+            approachMs={adventureActivity.approachMs}
+            onUpdateMini={handleUpdateMini}
+            onVendorSpeak={handleVendorSpeak}
+            onOpenFreeTalk={(v) => {
+              setNpcTalk({ npcId: v.id, playerMiniId: actor.id });
+              sendWs({ type: 'npc:interact', payload: { npcId: v.id, playerMiniId: actor.id } });
+            }}
+            onClose={() => setAdventureActivity(null)}
+            onNotice={showPickupBanner}
+          />
+        );
+      })()}
+
+      {!inLobby && toolMode === 'game' && selectedMiniId && roomState.miniatures[selectedMiniId] && !roomState.miniatures[selectedMiniId].isPropOnly && (
+        <SurvivalHud mini={roomState.miniatures[selectedMiniId]} />
+      )}
+
       {pickupBanner && (
         <div className="pointer-events-none fixed left-1/2 top-20 z-[70] -translate-x-1/2 rounded-full border border-emerald-400/70 bg-[#0d1614]/95 px-4 py-1.5 text-xs font-semibold text-emerald-200 shadow-xl">
           🎒 {pickupBanner}
         </div>
       )}
 
-      {interactTarget && !activePortalPrompt && !doorTransition && !roomState.combat?.active && (
+      {interactTarget && !gathering && !activePortalPrompt && !doorTransition && !roomState.combat?.active && (
         <InteractPrompt
           target={
             interactTarget.kind === 'pickup'
               ? shortName(interactTarget.item.name.replace(/\s*\(Item\)\s*$/i, ''))
+              : interactTarget.kind === 'skin'
+                ? shortName(interactTarget.creature.name)
               : interactTarget.kind === 'train'
                 ? shortName(interactTarget.dummy.name) || 'Boneco de Treino'
                 : interactTarget.kind === 'chair'
@@ -6077,6 +6954,29 @@ export default function App() {
                     ? interactTarget.drinkKind === 'wine'
                       ? 'Prateleira de Vinhos'
                       : 'Barril de Cerveja'
+                    : interactTarget.kind === 'activity'
+                      ? interactTarget.activity === 'merchant' || interactTarget.activity === 'blacksmith'
+                        ? (() => {
+                            const { vendor, hasDeadVendor } = findStationVendor(
+                              roomState.miniatures,
+                              interactTarget.station,
+                              interactTarget.activity,
+                              viewSceneId
+                            );
+                            const placeLabel = interactTarget.activity === 'merchant' ? 'Loja' : 'Forja';
+                            if (vendor) return `${shortName(vendor.name)} · ${placeLabel}`;
+                            if (hasDeadVendor) return `${placeLabel} (sem atendente)`;
+                            return interactTarget.activity === 'merchant'
+                              ? 'Loja · Chamar Mercador'
+                              : 'Forja · Chamar Ferreiro';
+                          })()
+                        : interactTarget.activity === 'fishing'
+                          ? 'Píer de Pesca'
+                          : interactTarget.activity === 'mining'
+                            ? 'Veio de Minério'
+                          : interactTarget.activity === 'fruit'
+                            ? 'Pomar Silvestre'
+                            : 'Fogueira'
                     : interactTarget.kind === 'npc'
                       ? shortName(interactTarget.npc.name)
                       : interactTarget.kind === 'bed'
@@ -6086,6 +6986,8 @@ export default function App() {
           action={
             interactTarget.kind === 'pickup'
               ? 'Pegar'
+              : interactTarget.kind === 'skin'
+                ? 'Retirar couro e carne'
               : interactTarget.kind === 'train'
                 ? 'Treinar'
                 : interactTarget.kind === 'chair'
@@ -6094,6 +6996,18 @@ export default function App() {
                     ? interactTarget.drinkKind === 'wine'
                       ? 'Pegar Vinho'
                       : 'Pegar Cerveja'
+                    : interactTarget.kind === 'activity'
+                      ? interactTarget.activity === 'merchant' || interactTarget.activity === 'blacksmith'
+                        ? 'Negociar'
+                        : interactTarget.activity === 'fishing'
+                          ? 'Pescar'
+                          : interactTarget.activity === 'mining'
+                            ? 'Minerar'
+                            : interactTarget.activity === 'fruit'
+                              ? 'Colher'
+                              : interactTarget.activity === 'campfire'
+                                ? 'Cozinhar'
+                              : 'Abrir'
                     : interactTarget.kind === 'npc'
                       ? 'Falar'
                       : interactTarget.kind === 'bed'
@@ -6132,7 +7046,7 @@ export default function App() {
       {!inLobby && gamepadStatus.connected && (
         <div className="fixed left-4 bottom-16 z-[52] flex flex-col items-start gap-2">
           {showGamepadHelp && (
-            <div className="w-80 rounded-xl border border-[#c4a363]/55 bg-[#10141c]/96 p-3 text-[11px] text-[#e8ddc2] shadow-2xl">
+            <div className="w-[min(20rem,calc(100vw-2rem))] max-h-[65dvh] overflow-y-auto rounded-xl border border-[#c4a363]/55 bg-[#10141c]/96 p-3 text-[11px] text-[#e8ddc2] shadow-2xl">
               <div className="mb-2 flex items-center justify-between border-b border-stone-700/70 pb-1.5">
                 <span className="font-semibold text-[#f0d58c]">
                   🎮 Controle ({toolMode === 'game' ? 'Modo Game' : 'Tabuleiro / Mapa'})
@@ -6444,6 +7358,7 @@ export default function App() {
         />
       ) : (
         <TabletopHUD
+          onRest={handleRest}
           roomState={sceneFilteredRoomState}
           allMiniatures={roomState.miniatures}
           aiRoomState={sceneFilteredRoomState}
@@ -6624,3 +7539,28 @@ export default function App() {
     </main>
   );
 }
+
+const SurvivalHud: FC<{ mini: MiniatureData }> = ({ mini }) => {
+  const hunger = Math.max(0, Math.min(100, mini.survival?.hunger ?? 100));
+  const energy = Math.max(0, Math.min(100, mini.survival?.energy ?? 100));
+  const health = Math.max(0, Math.min(100, Math.round(((mini.hp || 0) / Math.max(1, mini.maxHp || 1)) * 100)));
+  const meter = (label: string, value: number, color: string, icon: string) => (
+    <div className="mb-2 last:mb-0">
+      <div className="mb-1 flex items-center justify-between gap-3 text-[10px]"><span>{icon} {label}</span><b>{Math.round(value)}%</b></div>
+      <div className="h-1.5 overflow-hidden rounded-full bg-black/55"><div className={`h-full ${color} transition-[width] duration-500`} style={{ width: `${value}%` }} /></div>
+    </div>
+  );
+  return (
+    <div className="pointer-events-none fixed left-4 bottom-20 z-[46] w-44 rounded-xl border border-amber-700/40 bg-[#0d1318]/90 px-3 py-2 text-stone-200 shadow-xl backdrop-blur-sm">
+      <div className="mb-2 flex items-center justify-between border-b border-stone-700/70 pb-1.5">
+        <span className="text-[10px] font-bold uppercase tracking-[.16em] text-amber-200">Sobrevivência</span>
+        <span className="max-w-20 truncate text-[9px] text-stone-500">{mini.name}</span>
+      </div>
+      {meter('Vida', health, 'bg-rose-400', '♥')}
+      {meter('Fome', hunger, hunger <= 20 ? 'bg-rose-500' : 'bg-amber-400', '🍎')}
+      {meter('Hidratação', mini.survival?.hydration ?? 100, (mini.survival?.hydration ?? 100) <= 20 ? 'bg-rose-500' : 'bg-cyan-400', '💧')}
+      {meter('Energia', energy, energy <= 20 ? 'bg-rose-500' : 'bg-sky-400', '🌙')}
+      {(hunger <= 20 || energy <= 20 || (mini.survival?.hydration ?? 100) <= 20) && <div className="mt-1 text-[9px] leading-tight text-rose-200">{hunger <= 20 ? 'Abra a mochila e coma. ' : ''}{(mini.survival?.hydration ?? 100) <= 20 ? 'Beba algo. ' : ''}{energy <= 20 ? 'Descanse em uma cama.' : ''}</div>}
+    </div>
+  );
+};

@@ -1,13 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { InteractPrompt } from './InteractPrompt';
 import {
-  computeBedApproachPlan,
-  computeSeatApproachPlan,
   computeStandUpPlacement,
-  computeStandUpPlan,
   findNearestBed,
   findNearestSeat,
-  type SeatApproachWaypoint,
+  type InteractTarget,
 } from '../utils/interactTargets';
 import { createPortal } from 'react-dom';
 import type * as THREE from 'three';
@@ -81,6 +78,7 @@ import {
 import {
   BlockedMovementLogEntry,
   AnnotationKind,
+  AdventureStationKind,
   BaseStyle,
   DiceRollEvent,
   FootprintSize,
@@ -116,13 +114,13 @@ import {
   clearUnusedModelCache,
 } from '../engine/modelNormalizer';
 import { uploadImageFileAsTazoAsset } from '../engine/tazoTokenBuilder';
+import { buildVendorNpcTemplate } from '../utils/vendorDialogues';
 import { RigMapperModal } from './RigMapperModal';
 import { ModularCustomizerModal } from './ModularCustomizerModal';
 import { InventoryModal } from './InventoryModal';
 import {
   getDefaultModularConfig,
   getRaceUrl,
-  hasEquippedModularGear,
   isQuaterniusModularUrl,
 } from '../engine/modularCharacter';
 import {
@@ -210,6 +208,7 @@ interface TabletopHUDProps {
   onSelectAnnotation: (id: string | null) => void;
   onCreateMini: (mini: MiniatureData) => void;
   onUpdateMini: (id: string, patch: Partial<MiniatureData>) => void;
+  onRest: (target: Extract<InteractTarget, { kind: 'stand' | 'chair' | 'bed' }>) => void;
   onMoveMini: (id: string, x: number, z: number, rotationY?: number) => void;
   onDeleteMini: (id: string) => void;
   onUpdateAnnotation: (id: string, patch: Partial<MapAnnotation>) => void;
@@ -460,6 +459,21 @@ const EXTERNAL_REPOS = [
 const formatShortId = (id: string): string =>
   `#${id.replace(/[^a-zA-Z0-9]/g, '').slice(-4).toUpperCase()}`;
 
+const QUICK_ACTIVITY_STATIONS: Array<{
+  assetId: string;
+  kind: AdventureStationKind;
+  name: string;
+  label: string;
+  emoji: string;
+}> = [
+  { assetId: 'q-tavern-stall', kind: 'merchant', name: 'Mercado + Mercador', label: 'Loja', emoji: '🛒' },
+  { assetId: 'q-home-anvil', kind: 'blacksmith', name: 'Forja + Ferreiro', label: 'Forja', emoji: '⚒️' },
+  { assetId: 'quaternius-elf-ranger', kind: 'fishing', name: 'Pescador de Arne', label: 'Pesca', emoji: '🎣' },
+  { assetId: 'q-nature-rock-2', kind: 'mining', name: 'Veio de Minério', label: 'Mineração', emoji: '⛏️' },
+  { assetId: 'q-nature-bush', kind: 'fruit', name: 'Pomar Silvestre', label: 'Frutas', emoji: '🍎' },
+  { assetId: 'proc-brazier', kind: 'campfire', name: 'Fogueira', label: 'Fogueira', emoji: '🔥' },
+];
+
 export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   roomState,
   allMiniatures,
@@ -512,6 +526,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   onSelectAnnotation,
   onCreateMini,
   onUpdateMini,
+  onRest,
   onMoveMini,
   onDeleteMini,
   onUpdateAnnotation,
@@ -589,6 +604,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [showEnvironmentModal, setShowEnvironmentModal] = useState(false);
   const [showTerrainModal, setShowTerrainModal] = useState(false);
   const [showCatalogModal, setShowCatalogModal] = useState(false);
+  const [quickActivityOpen, setQuickActivityOpen] = useState(false);
   const [showSceneObjectsModal, setShowSceneObjectsModal] = useState(false);
   const [showMusicLibraryModal, setShowMusicLibraryModal] = useState(false);
   const [showAdjustSizeModal, setShowAdjustSizeModal] = useState(false);
@@ -781,126 +797,52 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       ? findNearestBed(roomState.miniatures, selectedMini, selectedSceneId, 2.3)
       : null;
 
-  const pendingHudRestTimerRef = useRef<number | null>(null);
-  useEffect(() => {
-    return () => {
-      if (pendingHudRestTimerRef.current !== null) {
-        window.clearTimeout(pendingHudRestTimerRef.current);
-      }
+  const playSelectedEmote = (kind: 'roll' | 'dance') => {
+    if (!selectedMini || !roomState) return;
+    const exit = computeStandUpPlacement(roomState, selectedMini);
+    if (exit.pose === 'lying') return showToast('Libere uma lateral da cama para levantar.');
+    onUpdateMini(selectedMini.id, { ...exit, actionAnim: { kind, seq: Date.now() } });
+  };
+
+  const drinkWithSelectedMini = () => {
+    if (!selectedMini) return;
+    const drink = selectedMini.heldDrink || {
+      kind: 'beer' as const,
+      name: 'Caneca de Cerveja',
+      modelUrl: '/models/quaternius/props/mug.glb',
+      healHp: 12,
+      sipsLeft: 3,
     };
-  }, []);
+    onUpdateMini(selectedMini.id, {
+      weaponsDrawn: false,
+      heldDrink: drink,
+      actionAnim: { kind: 'consume', seq: Date.now(), drinkUrl: drink.modelUrl },
+    });
+  };
 
   const handleToggleSelectedPose = (pose: 'sitting' | 'crouching' | 'lying') => {
     if (!selectedMini || !roomState) return;
-    if (pendingHudRestTimerRef.current !== null) {
-      window.clearTimeout(pendingHudRestTimerRef.current);
-      pendingHudRestTimerRef.current = null;
+    if (selectedMini.pose === 'lying' || selectedMini.pose === 'sitting') {
+      onRest({ kind: 'stand', actor: selectedMini });
+      return;
     }
     if (pose === 'crouching') {
-      const isCrouching = selectedMini.pose === 'crouching';
-      const basePatch =
-        selectedMini.pose === 'sitting' || selectedMini.pose === 'lying'
-          ? computeStandUpPlacement(roomState, selectedMini)
-          : { restingOnId: null, restingSlot: null };
       onUpdateMini(selectedMini.id, {
-        ...basePatch,
-        pose: isCrouching ? 'standing' : 'crouching',
+        pose: selectedMini.pose === 'crouching' ? 'standing' : 'crouching',
+        restingOnId: null, restingSlot: null,
       });
-      return;
+    } else if (pose === 'sitting') {
+      if (!nearestSeatForSelected) return showToast('Aproxime-se de uma cadeira, banco ou banqueta para sentar.');
+      onRest({ kind: 'chair', actor: selectedMini, ...nearestSeatForSelected });
+    } else {
+      if (!nearestBedForSelected) return showToast('Aproxime-se de uma cama para deitar.');
+      onRest({ kind: 'bed', actor: selectedMini, ...nearestBedForSelected });
     }
-    const applyWithSheath = (
-      placement: Partial<MiniatureData>,
-      waypoints: SeatApproachWaypoint[] = []
-    ) => {
-      const targetId = selectedMini.id;
-      const hasGear = hasEquippedModularGear(
-        selectedMini.remoteUrl || selectedMini.assetId,
-        selectedMini.modularEquipment
-      );
-      const runSheathAndPlace = () => {
-        if (!hasGear) {
-          onUpdateMini(targetId, { ...placement, weaponsDrawn: false });
-          return;
-        }
-        onUpdateMini(targetId, {
-          weaponsDrawn: false,
-          actionAnim: { kind: 'sheath', seq: Date.now() },
-        });
-        pendingHudRestTimerRef.current = window.setTimeout(() => {
-          pendingHudRestTimerRef.current = null;
-          onUpdateMini(targetId, { ...placement, weaponsDrawn: false });
-        }, 460);
-      };
-      if (waypoints.length === 0) {
-        runSheathAndPlace();
-        return;
-      }
-      let idx = 0;
-      const stepWp = () => {
-        const wp = waypoints[idx];
-        if (!wp) {
-          runSheathAndPlace();
-          return;
-        }
-        onUpdateMini(targetId, { x: wp.x, z: wp.z, rotationY: wp.rotationY });
-        idx += 1;
-        pendingHudRestTimerRef.current = window.setTimeout(() => {
-          pendingHudRestTimerRef.current = null;
-          stepWp();
-        }, wp.durationMs);
-      };
-      stepWp();
-    };
-    const standUpAnimated = () => {
-      const plan = computeStandUpPlan(roomState, selectedMini);
-      const targetId = selectedMini.id;
-      onUpdateMini(targetId, plan.standInPlacePatch);
-      if (plan.walkOutTarget) {
-        const exit = plan.walkOutTarget;
-        pendingHudRestTimerRef.current = window.setTimeout(() => {
-          pendingHudRestTimerRef.current = null;
-          onUpdateMini(targetId, { x: exit.x, z: exit.z, rotationY: exit.rotationY });
-        }, plan.waitMs);
-      }
-    };
-    if (pose === 'sitting') {
-      if (selectedMini.pose === 'sitting') {
-        standUpAnimated();
-        return;
-      }
-      if (!nearestSeatForSelected) {
-        showToast('Aproxime-se de uma cadeira, banco ou banqueta para sentar.');
-        return;
-      }
-      const plan = computeSeatApproachPlan(
-        roomState,
-        selectedMini,
-        nearestSeatForSelected.chair,
-        nearestSeatForSelected.slot,
-        nearestSeatForSelected.capacity
-      );
-      applyWithSheath(plan.placement, plan.waypoints);
-      return;
-    }
-    if (selectedMini.pose === 'lying') {
-      standUpAnimated();
-      return;
-    }
-    if (!nearestBedForSelected) {
-      showToast('Aproxime-se de uma cama para deitar.');
-      return;
-    }
-    const bedPlan = computeBedApproachPlan(
-      roomState,
-      selectedMini,
-      nearestBedForSelected.bed,
-      nearestBedForSelected.slot,
-      nearestBedForSelected.capacity
-    );
-    applyWithSheath(bedPlan.placement, bedPlan.waypoints);
   };
   const selectedAnnotation = selectedAnnotationId
-    ? roomState?.annotations?.[selectedAnnotationId] || null
+    ? roomState?.annotations?.[selectedAnnotationId] ||
+      Object.values(roomState?.annotations || {}).find((a) => a.id === selectedAnnotationId) ||
+      null
     : null;
 
   useEffect(() => {
@@ -993,7 +935,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               )?.id
             : null);
         const target = activeId ? roomState?.miniatures[activeId] : null;
-        if (target && !target.isPropOnly && isQuaterniusModularUrl(target.remoteUrl || target.assetId)) {
+        if (target && !target.isPropOnly && !target.dead && !target.activityPose &&
+            target.pose !== 'lying' && target.pose !== 'sitting' && isQuaterniusModularUrl(target.remoteUrl || target.assetId)) {
           e.preventDefault();
           const nextDrawn = !target.weaponsDrawn;
           onUpdateMini(target.id, {
@@ -1610,7 +1553,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     }
   };
 
-  const spawnCatalogAsset = (item: CuratedAssetItem, overrideFinish?: MiniFinish) => {
+  const spawnCatalogAsset = (
+    item: CuratedAssetItem,
+    overrideFinish?: MiniFinish,
+    station?: { kind: AdventureStationKind; name: string }
+  ) => {
     setImportError(null);
     const offset = item.footprint % 2 === 0 ? 0.5 : 0;
     const isMonster = !item.isPropOnly && item.category === 'monster';
@@ -1626,7 +1573,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
     const newMini: MiniatureData = {
       id: `mini-${crypto.randomUUID().slice(0, 8)}`,
-      name: item.name,
+      name: station?.name || item.name,
       format: item.format,
       assetId: `cat:${item.id}`,
       assetName: item.name,
@@ -1646,8 +1593,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       finish: overrideFinish || item.finish,
       hp: startHp,
       maxHp: startHp,
-      ownerName: item.isPropOnly || isMonster ? '__GM__' : '',
+      ownerName: station || item.isPropOnly || isMonster ? '__GM__' : '',
       isPropOnly: item.isPropOnly,
+      aiControlled: station && !item.isPropOnly ? true : undefined,
       aiDescription: item.description,
       collision: item.collision,
       collisionWidth: item.collisionWidth,
@@ -1656,6 +1604,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       rigConfig: item.rigConfig ?? undefined,
       modularEquipment: item.modularEquipment ? { ...item.modularEquipment } : undefined,
       pickupItem: item.pickupItem ? { ...item.pickupItem } : undefined,
+      adventureStation: station ? { kind: station.kind } : undefined,
       sheet: defaultSheet,
     };
     onCreateMini(newMini);
@@ -1663,6 +1612,42 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     onSetToolMode('interact');
     onCameraPreset('top');
     clearUnusedModelCache({ ...roomState?.miniatures, [newMini.id]: newMini });
+  };
+
+  const spawnQuickActivity = (assetId: string, kind: AdventureStationKind, name: string) => {
+    const item = getEffectiveCatalogItem(assetId);
+    if (!item) {
+      showToast(`Modelo indisponível: ${name}`);
+      return;
+    }
+    if (kind === 'merchant' || kind === 'blacksmith') {
+      // Loja e Forja SEMPRE criam o cenário (barraca/bigorna) + o personagem NPC atendente junto!
+      const isEven = item.footprint % 2 === 0;
+      const baseX = hoverInfo ? (isEven ? Math.floor(hoverInfo.x) + 0.5 : Math.round(hoverInfo.x)) : (isEven ? 7.5 : 7);
+      const baseZ = hoverInfo ? (isEven ? Math.floor(hoverInfo.z) + 0.5 : Math.round(hoverInfo.z)) : (isEven ? 7.5 : 8);
+      const sceneId = activeSceneId || roomState?.activeSceneId || 'scene-default';
+
+      spawnCatalogAsset(item, undefined, {
+        kind,
+        name: kind === 'merchant' ? 'Barraca do Mercador' : 'Bigorna da Forja',
+      });
+
+      const vendorX = Math.max(0.5, baseX + (kind === 'merchant' ? 0 : 1));
+      const vendorZ = Math.max(0.5, baseZ + (kind === 'merchant' ? -1.1 : 0));
+      const vendorNpc = buildVendorNpcTemplate(kind, vendorX, vendorZ, 0, sceneId);
+      onCreateMini(vendorNpc);
+      onSelectMini(vendorNpc.id);
+      setQuickActivityOpen(false);
+      showToast(
+        kind === 'merchant'
+          ? 'Barraca + Mercador Misterioso colocados na mesa! Arraste para ajustar.'
+          : 'Bigorna + Mestre Ferreiro colocados na mesa! Arraste para ajustar.'
+      );
+      return;
+    }
+    spawnCatalogAsset(item, undefined, { kind, name });
+    setQuickActivityOpen(false);
+    showToast(`${name} colocado perto do cursor. Arraste para ajustar a posição.`);
   };
 
   const applyCatalogAssetToSelected = (item: CuratedAssetItem, overrideFinish?: MiniFinish) => {
@@ -3072,6 +3057,33 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       <Swords className="w-3.5 h-3.5" />
                       <span>Atacar</span>
                     </button>
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setQuickActivityOpen((open) => !open)}
+                        title="Colocar rapidamente uma loja, forja, pesca, mineração, pomar ou fogueira"
+                        className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${quickActivityOpen ? 'bg-emerald-500 text-stone-950' : 'text-emerald-300 hover:bg-[#1d2432] hover:text-white'}`}
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                        <span>Locais</span>
+                      </button>
+                      {quickActivityOpen && (
+                        <div className="absolute bottom-full left-0 z-[120] mb-2 grid w-56 grid-cols-2 gap-1 rounded-xl border border-emerald-700/50 bg-[#101620]/98 p-2 shadow-2xl">
+                          <div className="col-span-2 px-1 pb-1 text-[10px] text-stone-400">Criar um ponto funcional perto do cursor</div>
+                          {QUICK_ACTIVITY_STATIONS.map((station) => (
+                            <button
+                              key={station.kind}
+                              type="button"
+                              onClick={() => spawnQuickActivity(station.assetId, station.kind, station.name)}
+                              className="flex items-center gap-2 rounded-lg border border-stone-700/70 bg-[#171e28] px-2 py-2 text-left text-xs text-stone-200 hover:border-emerald-500/50 hover:bg-emerald-950/50"
+                            >
+                              <span>{station.emoji}</span>
+                              <span>{station.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
 
                     <span className="h-4 w-px bg-stone-800 mx-0.5" aria-hidden="true" />
 
@@ -3466,13 +3478,13 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         type="button"
                         onClick={() => {
                           onChangePreset('demo_world');
-                          showToast('Mundo Completo carregado: 3 cenários interligados (Vila, Interior da Casa e Área Costeira)!');
+                          showToast('Grande Vale Completo (32×32) carregado com todos os interiores reais (Taverna, Cabana de Caça, Chalé), Costa e Vila!');
                         }}
-                        title="Carregar os 3 cenários narrativos interligados (Vila de Arne, Casa & Taverna Interior e Área Costeira)!"
+                        title="Carregar o Grande Vale Completo 32×32 (Pesca, Mineração, Caça, Loja/Ferreiro RE4, 7 NPCs, Ruínas & Dragão) com interiores reais para todas as casas!"
                         className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold rounded-lg shadow cursor-pointer transition-colors"
                       >
                         <Globe className="w-3.5 h-3.5" />
-                        <span>Mundo Completo (3 Cenários)</span>
+                        <span>Mundo Completo (Tudo em 1)</span>
                       </button>
 
                       <select
@@ -3984,56 +3996,25 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               <button
                                 type="button"
                                 title="Dar cambalhota / esquiva (Ctrl ou 1 / B)"
-                                onClick={() => {
-                                  const standPatch =
-                                    roomState &&
-                                    (selectedMini.pose === 'sitting' || selectedMini.pose === 'lying')
-                                      ? computeStandUpPlacement(roomState, selectedMini)
-                                      : { pose: 'standing' as const, restingOnId: null, restingSlot: null };
-                                  onUpdateMini(selectedMini.id, {
-                                    ...standPatch,
-                                    pose: 'standing',
-                                    actionAnim: { kind: 'roll', seq: Date.now() },
-                                  });
-                                }}
+                                onClick={() => playSelectedEmote('roll')}
+                                disabled={!!selectedMini.activityPose || selectedMini.dead}
                                 className="px-2 py-0.5 text-[11px] rounded-md text-stone-300 hover:bg-stone-800 cursor-pointer"
                               >
                                 Cambalhota
                               </button>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  const standPatch =
-                                    roomState &&
-                                    (selectedMini.pose === 'sitting' || selectedMini.pose === 'lying')
-                                      ? computeStandUpPlacement(roomState, selectedMini)
-                                      : { pose: 'standing' as const, restingOnId: null, restingSlot: null };
-                                  onUpdateMini(selectedMini.id, {
-                                    ...standPatch,
-                                    pose: 'standing',
-                                    actionAnim: { kind: 'dance', seq: Date.now() },
-                                  });
-                                }}
+                                onClick={() => playSelectedEmote('dance')}
+                                disabled={!!selectedMini.activityPose || selectedMini.dead}
                                 className="px-2 py-0.5 text-[11px] rounded-md text-stone-300 hover:bg-stone-800 cursor-pointer"
                               >
                                 Dançar
                               </button>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  onUpdateMini(selectedMini.id, {
-                                    weaponsDrawn: false,
-                                    heldDrink: selectedMini.heldDrink || {
-                                      kind: 'beer',
-                                      name: 'Caneca de Cerveja',
-                                      modelUrl: '/models/quaternius/props/mug.glb',
-                                      healHp: 12,
-                                      sipsLeft: 3,
-                                    },
-                                    actionAnim: { kind: 'consume', seq: Date.now() },
-                                  })
-                                }
-                                title="Segurar caneca pessoal na mão e beber (funciona em pé ou sentado!)"
+                                onClick={drinkWithSelectedMini}
+                                disabled={!!selectedMini.activityPose || selectedMini.dead || selectedMini.pose === 'lying'}
+                                title="Beber em pé ou sentado"
                                 className="px-2 py-0.5 text-[11px] rounded-md text-amber-200 hover:bg-stone-800 cursor-pointer"
                               >
                                 🍺 Beber
@@ -4046,10 +4027,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               type="button"
                               onClick={() => {
                                 const nextDrawn = !selectedMini.weaponsDrawn;
-                                onUpdateMini(selectedMini.id, { weaponsDrawn: nextDrawn });
+                                onUpdateMini(selectedMini.id, { weaponsDrawn: nextDrawn, actionAnim: { kind: 'sheath', seq: Date.now() } });
                                 showToast(nextDrawn ? '⚔️ Armas sacadas!' : '🎒 Armas guardadas nas costas!');
                               }}
                               title="Sacar ou guardar espada/escudo nas costas (Tecla R)"
+                              disabled={!!selectedMini.activityPose || selectedMini.pose === 'lying' || selectedMini.pose === 'sitting' || selectedMini.dead}
                               className={`flex items-center gap-1 px-2 py-1 text-xs rounded-lg border font-medium transition-colors cursor-pointer ${
                                 selectedMini.weaponsDrawn || roomState?.combat?.active
                                   ? 'bg-amber-600/25 border-amber-500 text-amber-200'
@@ -4475,7 +4457,28 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       </div>
 
                       {/* 🚪 Configurações de Área de Transferência / Portal */}
-                      {activeTarget.kind === 'portal' && (
+                      {activeTarget.kind === 'portal' && (() => {
+                        const targetSceneMatch =
+                          activeTarget.targetMap && scenes?.[activeTarget.targetMap]
+                            ? scenes[activeTarget.targetMap]
+                            : null;
+                        const isSameSceneTarget = Boolean(
+                          targetSceneMatch && activeSceneId && targetSceneMatch.id === activeSceneId
+                        );
+                        const effTargetX =
+                          typeof activeTarget.targetX === 'number' && Number.isFinite(activeTarget.targetX)
+                            ? activeTarget.targetX
+                            : 8;
+                        const effTargetZ =
+                          typeof activeTarget.targetZ === 'number' && Number.isFinite(activeTarget.targetZ)
+                            ? activeTarget.targetZ
+                            : 8;
+                        const pointsToSameSpot = Boolean(
+                          isSameSceneTarget &&
+                            selectedAnnotation &&
+                            Math.hypot(effTargetX - selectedAnnotation.x, effTargetZ - selectedAnnotation.z) <= 0.5
+                        );
+                        return (
                         <div className="flex flex-wrap items-center gap-3 p-2 bg-[#0d141e] border border-cyan-500/50 rounded-xl text-xs text-stone-200">
                           <div className="flex items-center gap-1.5 font-semibold text-cyan-300">
                             <DoorOpen className="w-4 h-4 text-cyan-400" />
@@ -4486,8 +4489,31 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             value={activeTarget.targetMap || 'blank'}
                             onChange={(e) => {
                               const val = e.target.value;
-                              const targetName = e.target.selectedOptions[0]?.text || val;
-                              patchActive({ targetMap: val, targetMapName: targetName });
+                              const sceneDest = scenes?.[val];
+                              const savedDest = savedScenarios.find((sc) => sc.id === val);
+                              const targetName =
+                                val === '__RETURN__'
+                                  ? 'Voltar para a porta de origem'
+                                  : sceneDest
+                                    ? sceneDest.name
+                                    : savedDest
+                                      ? savedDest.name
+                                      : val === 'blank'
+                                        ? 'Mapa vazio'
+                                        : (e.target.selectedOptions[0]?.text || val);
+                              const nextPatch: Partial<AnnotationBrush> = {
+                                targetMap: val,
+                                targetMapName: targetName,
+                              };
+                              if (
+                                sceneDest &&
+                                (typeof activeTarget.targetX !== 'number' ||
+                                  typeof activeTarget.targetZ !== 'number')
+                              ) {
+                                nextPatch.targetX = Math.floor((sceneDest.cols || 16) / 2);
+                                nextPatch.targetZ = Math.floor((sceneDest.rows || 16) / 2);
+                              }
+                              patchActive(nextPatch);
                             }}
                             className="px-2.5 py-1 bg-[#16202e] border border-cyan-500/50 rounded-lg text-cyan-200 focus:outline-none"
                           >
@@ -4498,7 +4524,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               <optgroup label="── Mapas Ativos na Mesa ──">
                                 {Object.values(scenes).map((sc) => (
                                   <option key={sc.id} value={sc.id}>
-                                    📍 {sc.name}
+                                    📍 {sc.name}{sc.id === activeSceneId ? ' (mesmo mapa)' : ''}
                                   </option>
                                 ))}
                               </optgroup>
@@ -4523,8 +4549,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             </span>
                           ) : (
                             <>
-                              {activeTarget.targetMap && scenes?.[activeTarget.targetMap] && (() => {
-                                const targetScene = scenes[activeTarget.targetMap!];
+                              {targetSceneMatch && (() => {
+                                const targetScene = targetSceneMatch;
                                 const targetAnns = Object.values(targetScene.annotations || {});
                                 return (
                                   <>
@@ -4532,7 +4558,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                                       <select
                                         value=""
                                         onChange={(e) => {
-                                          const ann = targetScene.annotations?.[e.target.value];
+                                          const ann =
+                                            targetScene.annotations?.[e.target.value] ||
+                                            targetAnns.find((a) => a.id === e.target.value);
                                           if (ann) {
                                             patchActive({ targetX: ann.x, targetZ: ann.z });
                                           }
@@ -4572,26 +4600,41 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                                 <span className="text-stone-400">Chegada X:</span>
                                 <input
                                   type="number"
-                                  value={activeTarget.targetX ?? 0}
-                                  onChange={(e) => patchActive({ targetX: parseInt(e.target.value) || 0 })}
-                                  className="w-12 bg-transparent text-cyan-300 text-center focus:outline-none"
+                                  step="0.5"
+                                  value={effTargetX}
+                                  onChange={(e) => {
+                                    const n = Number(e.target.value);
+                                    patchActive({ targetX: Number.isFinite(n) ? n : 0 });
+                                  }}
+                                  className="w-14 bg-transparent text-cyan-300 text-center focus:outline-none"
                                 />
                                 <span className="text-stone-400">Z:</span>
                                 <input
                                   type="number"
-                                  value={activeTarget.targetZ ?? 0}
-                                  onChange={(e) => patchActive({ targetZ: parseInt(e.target.value) || 0 })}
-                                  className="w-12 bg-transparent text-cyan-300 text-center focus:outline-none"
+                                  step="0.5"
+                                  value={effTargetZ}
+                                  onChange={(e) => {
+                                    const n = Number(e.target.value);
+                                    patchActive({ targetZ: Number.isFinite(n) ? n : 0 });
+                                  }}
+                                  className="w-14 bg-transparent text-cyan-300 text-center focus:outline-none"
                                 />
                               </div>
                             </>
                           )}
 
-                          <span className="text-[11px] text-cyan-300/80">
-                            Sempre pede confirmação ao jogador antes de trocar de mapa.
-                          </span>
+                          {pointsToSameSpot ? (
+                            <span className="text-[11px] text-amber-300 font-medium">
+                              ⚠️ Este portal aponta para a mesma casa onde ele está. Escolha outro mapa ou marque outra casa de chegada.
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-cyan-300/80">
+                              Sempre pede confirmação ao jogador antes de trocar de mapa.
+                            </span>
+                          )}
                         </div>
-                      )}
+                        );
+                      })()}
                     </div>
                   );
                 })()}
@@ -5002,56 +5045,25 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             <button
                               type="button"
                               title="Dar cambalhota / esquiva (Ctrl ou 1 / B)"
-                              onClick={() => {
-                                const standPatch =
-                                  roomState &&
-                                  (selectedMini.pose === 'sitting' || selectedMini.pose === 'lying')
-                                    ? computeStandUpPlacement(roomState, selectedMini)
-                                    : { pose: 'standing' as const, restingOnId: null, restingSlot: null };
-                                onUpdateMini(selectedMini.id, {
-                                  ...standPatch,
-                                  pose: 'standing',
-                                  actionAnim: { kind: 'roll', seq: Date.now() },
-                                });
-                              }}
+                              onClick={() => playSelectedEmote('roll')}
+                              disabled={!!selectedMini.activityPose || selectedMini.dead}
                               className="px-2 py-0.5 text-[11px] rounded-md text-stone-300 hover:bg-stone-800 cursor-pointer"
                             >
                               Cambalhota
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                const standPatch =
-                                  roomState &&
-                                  (selectedMini.pose === 'sitting' || selectedMini.pose === 'lying')
-                                    ? computeStandUpPlacement(roomState, selectedMini)
-                                    : { pose: 'standing' as const, restingOnId: null, restingSlot: null };
-                                onUpdateMini(selectedMini.id, {
-                                  ...standPatch,
-                                  pose: 'standing',
-                                  actionAnim: { kind: 'dance', seq: Date.now() },
-                                });
-                              }}
+                              onClick={() => playSelectedEmote('dance')}
+                              disabled={!!selectedMini.activityPose || selectedMini.dead}
                               className="px-2 py-0.5 text-[11px] rounded-md text-stone-300 hover:bg-stone-800 cursor-pointer"
                             >
                               Dançar
                             </button>
                             <button
                               type="button"
-                              onClick={() =>
-                                onUpdateMini(selectedMini.id, {
-                                  weaponsDrawn: false,
-                                  heldDrink: selectedMini.heldDrink || {
-                                    kind: 'beer',
-                                    name: 'Caneca de Cerveja',
-                                    modelUrl: '/models/quaternius/props/mug.glb',
-                                    healHp: 12,
-                                    sipsLeft: 3,
-                                  },
-                                  actionAnim: { kind: 'consume', seq: Date.now() },
-                                })
-                              }
-                              title="Segurar caneca pessoal na mão e beber (funciona em pé ou sentado!)"
+                              onClick={drinkWithSelectedMini}
+                              disabled={!!selectedMini.activityPose || selectedMini.dead || selectedMini.pose === 'lying'}
+                              title="Beber em pé ou sentado"
                               className="px-2 py-0.5 text-[11px] rounded-md text-amber-200 hover:bg-stone-800 cursor-pointer"
                             >
                               🍺 Beber
@@ -5468,22 +5480,22 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {/* 💾 Modal Salvar Cenário Atual */}
       {showSaveScenarioModal && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md p-6 bg-[#10141d] border border-emerald-500/50 rounded-2xl shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-stone-800 pb-3">
-              <div className="flex items-center gap-2 text-emerald-400 font-bold text-base">
-                <Save className="w-5 h-5" />
-                <span>Salvar Cenário Atual</span>
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4">
+          <div className="w-full max-w-md max-h-[90dvh] flex flex-col overflow-hidden p-4 sm:p-6 bg-[#10141d] border border-emerald-500/50 rounded-2xl shadow-2xl gap-4">
+            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 pb-3">
+              <div className="flex items-center gap-2 text-emerald-400 font-bold text-base min-w-0">
+                <Save className="w-5 h-5 shrink-0" />
+                <span className="truncate">Salvar Cenário Atual</span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowSaveScenarioModal(false)}
-                className="p-1 text-stone-400 hover:text-stone-200 cursor-pointer"
+                className="p-1 text-stone-400 hover:text-stone-200 cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="space-y-3 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-3 text-xs pr-0.5">
               {savedScenarios.length > 0 && (
                 <div>
                   <label className="block text-stone-300 mb-1 font-medium">
@@ -5543,7 +5555,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 Serão salvos: relevo de elevação, tipos de piso, props 3D, música ambiente e marcadores táticos. Os heróis dos jogadores permanecerão protegidos na transição!
               </p>
             </div>
-            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-stone-800">
+            <div className="shrink-0 flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-stone-800">
               <button
                 type="button"
                 onClick={() => {
@@ -5603,14 +5615,14 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {/* 📁 Modal Gerenciador de Cenários */}
       {showScenarioManagerModal && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-          <div className="w-full max-w-2xl p-6 bg-[#10141d] border border-stone-700/80 rounded-2xl shadow-2xl space-y-4 max-h-[85vh] flex flex-col">
-            <div className="flex items-center justify-between border-b border-stone-800 pb-3 shrink-0">
-              <div className="flex items-center gap-2 text-amber-400 font-bold text-base">
-                <FolderPlus className="w-5 h-5" />
-                <span>Gerenciador de Cenários & Mapas ({savedScenarios.length})</span>
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4">
+          <div className="w-full max-w-2xl p-4 sm:p-6 bg-[#10141d] border border-stone-700/80 rounded-2xl shadow-2xl space-y-4 max-h-[90dvh] flex flex-col overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 pb-3 shrink-0">
+              <div className="flex items-center gap-2 text-amber-400 font-bold text-sm sm:text-base min-w-0">
+                <FolderPlus className="w-5 h-5 shrink-0" />
+                <span className="truncate">Gerenciador de Cenários & Mapas ({savedScenarios.length})</span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 ml-auto shrink-0">
                 <input
                   ref={scenarioImportInputRef}
                   type="file"
@@ -5693,12 +5705,12 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 return filteredScenarios.map((sc) => (
                   <div
                     key={sc.id}
-                    className="p-3.5 bg-[#141923] border border-stone-800 hover:border-amber-500/40 rounded-xl flex items-center justify-between gap-4 transition-colors"
+                    className="p-3 sm:p-3.5 bg-[#141923] border border-stone-800 hover:border-amber-500/40 rounded-xl flex flex-wrap items-center justify-between gap-3 transition-colors"
                   >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-stone-100 text-sm">{sc.name}</span>
-                        <span className="text-[10px] px-2 py-0.5 bg-stone-800 rounded text-stone-400">
+                    <div className="space-y-1 min-w-0 flex-1 basis-[220px]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-stone-100 text-sm truncate">{sc.name}</span>
+                        <span className="text-[10px] px-2 py-0.5 bg-stone-800 rounded text-stone-400 whitespace-nowrap">
                           {Object.keys(sc.tiles || {}).length} blocos · {Object.keys(sc.miniatures || {}).length} props 3D
                         </span>
                       </div>
@@ -5710,7 +5722,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 ml-auto">
                       <button
                         type="button"
                         onClick={() => {
@@ -5776,27 +5788,27 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         const curActiveId = activeSceneId || 'scene-default';
         return (
           <div
-            className="pointer-events-auto fixed inset-0 z-[115] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+            className="pointer-events-auto fixed inset-0 z-[115] flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4"
             onClick={() => setShowMapSelectorModal(false)}
           >
             <div
-              className="w-[95vw] max-w-2xl max-h-[86vh] overflow-hidden rounded-2xl border border-amber-500/50 bg-[#10141d] text-stone-100 shadow-2xl flex flex-col"
+              className="w-full max-w-2xl max-h-[90dvh] overflow-hidden rounded-2xl border border-amber-500/50 bg-[#10141d] text-stone-100 shadow-2xl flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Header */}
-              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-5 py-3.5">
-                <div className="flex items-center gap-2">
-                  <Map className="w-5 h-5 text-amber-400" />
-                  <div>
-                    <h3 className="text-sm font-bold text-amber-200">
+              <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <Map className="w-5 h-5 text-amber-400 shrink-0" />
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-amber-200 truncate">
                       Mapas & Cenários ({sceneList.length})
                     </h3>
-                    <p className="text-[11px] text-stone-400">
+                    <p className="text-[11px] text-stone-400 truncate">
                       Selecione um cenário para abrir, reunir os jogadores ou gerenciar.
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 shrink-0 ml-auto">
                   {role === 'gm' && (
                     <button
                       type="button"
@@ -5867,7 +5879,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       </div>
 
                       <div
-                        className="flex items-center gap-1.5 shrink-0"
+                        className="flex flex-wrap items-center gap-1.5 shrink-0 ml-auto"
                         onClick={(e) => e.stopPropagation()}
                       >
                         {!isActive && (
@@ -5942,17 +5954,17 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {/* 🗺️ Modal para Criar Novo Mapa na Mesa */}
       {showAddMapModal && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md p-6 bg-[#10141d] border border-amber-500/60 rounded-2xl shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
-            <div className="flex items-center justify-between pb-2 border-b border-stone-800">
-              <div className="flex items-center gap-2">
-                <Map className="w-5 h-5 text-amber-400" />
-                <h3 className="text-base font-bold text-amber-200">Adicionar Novo Mapa à Mesa</h3>
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto p-4 sm:p-6 bg-[#10141d] border border-amber-500/60 rounded-2xl shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-stone-800">
+              <div className="flex items-center gap-2 min-w-0">
+                <Map className="w-5 h-5 text-amber-400 shrink-0" />
+                <h3 className="text-sm sm:text-base font-bold text-amber-200 truncate">Adicionar Novo Mapa à Mesa</h3>
               </div>
               <button
                 type="button"
                 onClick={() => setShowAddMapModal(false)}
-                className="text-stone-400 hover:text-stone-200 p-1 rounded-lg cursor-pointer"
+                className="text-stone-400 hover:text-stone-200 p-1 rounded-lg cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -6079,24 +6091,24 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       )}
       {showQuickHelpModal && (
         <div
-          className="fixed inset-0 z-[130] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-[130] flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setShowQuickHelpModal(false);
           }}
         >
-          <div className="w-full max-w-lg rounded-2xl border border-stone-700 bg-[#11151d] p-5 text-stone-100 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-stone-800 pb-2.5">
-              <h2 className="text-sm font-bold text-amber-300">Guia Rápido & Atalhos — RPG Ação</h2>
+          <div className="w-full max-w-lg max-h-[90dvh] flex flex-col overflow-hidden rounded-2xl border border-stone-700 bg-[#11151d] p-4 sm:p-5 text-stone-100 shadow-2xl gap-4">
+            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 pb-2.5">
+              <h2 className="text-sm font-bold text-amber-300 truncate">Guia Rápido & Atalhos — RPG Ação</h2>
               <button
                 type="button"
                 onClick={() => setShowQuickHelpModal(false)}
-                className="rounded-lg p-1 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                className="rounded-lg p-1 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer shrink-0"
                 aria-label="Fechar guia rápido"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div className="rounded-xl border border-stone-800 bg-[#0b0e14] p-3 space-y-1">
                 <p className="font-semibold text-amber-200">🎥 Câmera</p>
                 <p className="text-stone-300">• <strong>Botão direito + arrastar:</strong> girar câmera</p>
@@ -6138,17 +6150,17 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {showTerrainModal && (
         <div
-          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-2 sm:p-4 backdrop-blur-sm"
           onClick={() => setShowTerrainModal(false)}
         >
           <div
-            className="w-[95vw] max-w-4xl max-h-[88vh] overflow-hidden rounded-2xl border border-emerald-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+            className="w-full max-w-4xl max-h-[90dvh] overflow-hidden rounded-2xl border border-emerald-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
-            <div className="shrink-0 flex items-center justify-between border-b border-stone-800 px-5 py-3.5">
-              <div>
-                <h2 className="text-sm font-bold text-emerald-200">
+            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-emerald-200 truncate">
                   Terrenos & Preenchimento do Chão
                 </h2>
                 <p className="text-[11px] text-stone-400 mt-0.5">
@@ -6158,7 +6170,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               <button
                 type="button"
                 onClick={() => setShowTerrainModal(false)}
-                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer shrink-0"
                 aria-label="Fechar modal de terrenos"
               >
                 <X className="h-4 w-4" />
@@ -6166,7 +6178,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
             </div>
 
             {/* Body */}
-            <div className="flex-1 min-h-0 overflow-y-auto p-5">
+            <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 {TERRAINS.map((t) => {
                   const isSelected = !sculptBrush.erase && sculptBrush.terrain === t.id;
@@ -6247,16 +6259,16 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {showAdjustSizeModal && selectedMini && (
         <div
-          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-2 sm:p-4 backdrop-blur-sm"
           onClick={() => setShowAdjustSizeModal(false)}
         >
           <div
-            className="w-[95vw] max-w-2xl max-h-[88vh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+            className="w-full max-w-2xl max-h-[90dvh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="shrink-0 flex items-center justify-between border-b border-stone-800 px-5 py-3.5">
-              <div>
-                <h2 className="text-sm font-bold text-amber-200">
+            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-amber-200 truncate">
                   Tamanho, Orientação & Colisão — {selectedMini.name}
                 </h2>
                 <p className="text-[11px] text-stone-400 mt-0.5">
@@ -6266,16 +6278,16 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               <button
                 type="button"
                 onClick={() => setShowAdjustSizeModal(false)}
-                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer shrink-0"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5">
+            <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 space-y-5">
               <div>
                 <div className="text-xs font-semibold text-stone-300 mb-2">Tamanho no Grid (Footprint)</div>
-                <div className="grid grid-cols-5 gap-2">
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                   {FOOTPRINTS.map((fp) => (
                     <button
                       key={fp.value}
@@ -6382,9 +6394,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               )}
 
               <div className="rounded-xl border border-stone-700/80 bg-[#151a24] p-3.5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-stone-200">Colisão 3D no Tabuleiro</span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => onUpdateMini(selectedMini.id, { collision: true })}
@@ -6478,16 +6490,16 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {showAdjustAppearanceModal && selectedMini && (
         <div
-          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-2 sm:p-4 backdrop-blur-sm"
           onClick={() => setShowAdjustAppearanceModal(false)}
         >
           <div
-            className="w-[95vw] max-w-xl max-h-[88vh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+            className="w-full max-w-xl max-h-[90dvh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="shrink-0 flex items-center justify-between border-b border-stone-800 px-5 py-3.5">
-              <div>
-                <h2 className="text-sm font-bold text-amber-200">
+            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-amber-200 truncate">
                   Aparência — {selectedMini.name}
                 </h2>
                 <p className="text-[11px] text-stone-400 mt-0.5">
@@ -6497,13 +6509,13 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               <button
                 type="button"
                 onClick={() => setShowAdjustAppearanceModal(false)}
-                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer shrink-0"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5">
+            <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 space-y-5">
               <div>
                 <div className="text-xs font-semibold text-stone-300 mb-2">Cor da Peça / Anel</div>
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -6611,16 +6623,16 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         };
         return (
           <div
-            className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+            className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-2 sm:p-4 backdrop-blur-sm"
             onClick={() => setShowAnnotationPickerModal(false)}
           >
             <div
-              className="w-[95vw] max-w-2xl max-h-[88vh] overflow-hidden rounded-2xl border border-purple-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+              className="w-full max-w-2xl max-h-[90dvh] overflow-hidden rounded-2xl border border-purple-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="shrink-0 flex items-center justify-between border-b border-stone-800 px-5 py-3.5">
-                <div>
-                  <h2 className="text-sm font-bold text-purple-200">
+              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-purple-200 truncate">
                     Tipo, Etiquetas Rápidas & Cor do Marcador
                   </h2>
                   <p className="text-[11px] text-stone-400 mt-0.5">
@@ -6630,21 +6642,37 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowAnnotationPickerModal(false)}
-                  className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                  className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer shrink-0"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5">
+              <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 space-y-5">
                 <div>
                   <div className="text-xs font-semibold text-stone-300 mb-2">Tipo de Marcador</div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
                     {ANNOTATION_KINDS.map((k) => (
                       <button
                         key={k.id}
                         type="button"
-                        onClick={() => patchActive({ kind: k.id })}
+                        onClick={() => {
+                          if (k.id === 'portal' && !activeTarget.targetMap) {
+                            const otherScene = scenes
+                              ? Object.values(scenes).find((s) => s.id !== activeSceneId)
+                              : undefined;
+                            patchActive({
+                              kind: 'portal',
+                              targetMap: otherScene ? otherScene.id : 'blank',
+                              targetMapName: otherScene ? otherScene.name : 'Mapa vazio',
+                              targetX: otherScene ? Math.floor((otherScene.cols || 16) / 2) : 8,
+                              targetZ: otherScene ? Math.floor((otherScene.rows || 16) / 2) : 8,
+                              ...(!selectedAnnotation ? { gmOnly: false, color: '#38bdf8' } : {}),
+                            });
+                          } else {
+                            patchActive({ kind: k.id });
+                          }
+                        }}
                         className={`px-3 py-2.5 text-xs rounded-xl border text-left transition-colors cursor-pointer ${
                           activeTarget.kind === k.id
                             ? 'border-purple-400 bg-purple-950/70 text-purple-100 font-semibold'
@@ -6721,16 +6749,16 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         const annotationsList = Object.values(roomState?.annotations || {});
         return (
           <div
-            className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+            className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-2 sm:p-4 backdrop-blur-sm"
             onClick={() => setShowAnnotationListModal(false)}
           >
             <div
-              className="w-[95vw] max-w-2xl max-h-[85vh] overflow-hidden rounded-2xl border border-purple-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+              className="w-full max-w-2xl max-h-[90dvh] overflow-hidden rounded-2xl border border-purple-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="shrink-0 flex items-center justify-between border-b border-stone-800 px-5 py-3.5">
-                <div>
-                  <h2 className="text-sm font-bold text-purple-200">
+              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-purple-200 truncate">
                     Marcadores & Portais no Cenário ({annotationsList.length})
                   </h2>
                   <p className="text-[11px] text-stone-400 mt-0.5">
@@ -6740,13 +6768,13 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowAnnotationListModal(false)}
-                  className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                  className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer shrink-0"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              <div className="flex-1 min-h-0 overflow-y-auto p-5">
+              <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5">
                 {annotationsList.length === 0 ? (
                   <p className="text-xs text-stone-400 text-center py-8">
                     Nenhum marcador neste cenário ainda.
@@ -6814,16 +6842,16 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {showEnvironmentModal && (
         <div
-          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-2 sm:p-4 backdrop-blur-sm"
           onClick={() => setShowEnvironmentModal(false)}
         >
           <div
-            className="w-[95vw] max-w-3xl max-h-[90vh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+            className="w-full max-w-3xl max-h-[90dvh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="shrink-0 flex items-center justify-between border-b border-stone-800 px-5 py-3.5">
-              <div>
-                <h2 className="text-sm font-bold text-amber-200">
+            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-amber-200 truncate">
                   Céu, Clima & Ambientes Internos
                 </h2>
                 <p className="text-[11px] text-stone-400 mt-0.5">
@@ -6833,14 +6861,14 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               <button
                 type="button"
                 onClick={() => setShowEnvironmentModal(false)}
-                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer shrink-0"
                 aria-label="Fechar seletor de ambiente"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5">
+            <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 space-y-5">
               {/* Outdoor Skies */}
               <div className="space-y-2.5">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-sky-300">
@@ -6999,17 +7027,17 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {showSceneObjectsModal && typeof document !== 'undefined' && createPortal(
         <div
-          className="pointer-events-auto fixed inset-0 z-[300] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          className="pointer-events-auto fixed inset-0 z-[300] flex items-center justify-center bg-black/80 p-2 sm:p-4 backdrop-blur-sm"
           onClick={() => setShowSceneObjectsModal(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Objetos neste cenário"
         >
           <div
-            className="flex max-h-[82vh] w-[94vw] max-w-3xl flex-col overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl"
+            className="flex max-h-[88dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl"
             onClick={(event) => event.stopPropagation()}
           >
-            <div className="flex shrink-0 items-center justify-between border-b border-stone-800 px-5 py-3">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
               <div>
                 <h2 className="text-sm font-bold text-amber-200">Objetos neste cenário</h2>
                 <p className="text-[11px] text-stone-400">
@@ -7072,17 +7100,17 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         const activeMusic = roomState?.music || null;
         return (
           <div
-            className="pointer-events-auto fixed inset-0 z-[300] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+            className="pointer-events-auto fixed inset-0 z-[300] flex items-center justify-center bg-black/80 p-2 sm:p-4 backdrop-blur-sm"
             onClick={() => setShowMusicLibraryModal(false)}
             role="dialog"
             aria-modal="true"
             aria-label="Biblioteca de trilhas"
           >
             <div
-              className="flex max-h-[82vh] w-[94vw] max-w-4xl flex-col overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl"
+              className="flex max-h-[88dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl"
               onClick={(event) => event.stopPropagation()}
             >
-              <div className="flex shrink-0 items-center justify-between border-b border-stone-800 px-5 py-3">
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
                 <div>
                   <h2 className="text-sm font-bold text-amber-200">Biblioteca de trilhas</h2>
                   <p className="text-[11px] text-stone-400">
@@ -7180,20 +7208,20 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
         return (
           <div
-            className="pointer-events-auto fixed inset-0 z-[300] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+            className="pointer-events-auto fixed inset-0 z-[300] flex items-center justify-center bg-black/80 p-2 sm:p-4 backdrop-blur-sm"
             onClick={() => setShowCatalogModal(false)}
             role="dialog"
             aria-modal="true"
             aria-label="Catálogo 3D"
           >
             <div
-              className="w-[95vw] max-w-5xl h-[86vh] max-h-[86vh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+              className="w-full max-w-5xl h-[min(90dvh,780px)] max-h-[90dvh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Header */}
-              <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 px-5 py-3">
-                <div>
-                  <h2 className="text-sm font-bold text-amber-200">
+              <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-sm font-bold text-amber-200 truncate">
                     {catalogMode === 'player-character'
                       ? 'Escolher miniatura do seu personagem'
                       : 'Catálogo 3D — Cenários, Heróis & Monstros'}
@@ -7205,7 +7233,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       : ' e colocar na mesa.'}
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
                   {catalogMode !== 'player-character' && (
                     <button
                       type="button"
@@ -7243,10 +7271,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               </div>
 
               {/* Body */}
-              <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[1fr_300px] overflow-hidden">
+              <div className="flex-1 min-h-0 flex flex-col overflow-y-auto md:grid md:grid-cols-[minmax(0,1fr)_280px] lg:grid-cols-[minmax(0,1fr)_310px] md:overflow-hidden">
                 {/* Left: Categories + Search + Grid */}
-                <div className="flex flex-col min-h-0 overflow-hidden p-4 gap-3">
-                  <div className="shrink-0 flex flex-wrap items-center gap-1 p-1 bg-[#0b0e14] border border-stone-800 rounded-xl">
+                <div className="flex flex-col min-h-[240px] max-h-[44dvh] md:max-h-none md:min-h-0 md:overflow-hidden p-3 sm:p-4 gap-2.5 sm:gap-3">
+                  <div className="shrink-0 flex flex-nowrap sm:flex-wrap items-center gap-1 p-1 bg-[#0b0e14] border border-stone-800 rounded-xl overflow-x-auto">
                     {(catalogMode === 'player-character'
                       ? [{ id: 'character', label: `🧙 Heróis (${effectiveCatalog.length})` }]
                       : [
@@ -7277,7 +7305,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             setPreviewFinish(firstInCat.finish);
                           }
                         }}
-                        className={`px-2.5 py-1 text-xs rounded-lg cursor-pointer transition-colors ${
+                        className={`px-2.5 py-1 text-xs rounded-lg cursor-pointer transition-colors shrink-0 whitespace-nowrap ${
                           catalogFilter === f.id
                             ? 'bg-amber-500/20 text-amber-200 font-semibold border border-amber-500/40'
                             : 'text-stone-400 hover:text-stone-200 border border-transparent'
@@ -7357,7 +7385,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 </div>
 
                 {/* Right: 3D Preview & Actions */}
-                <div className="shrink-0 border-t md:border-t-0 md:border-l border-stone-800 bg-[#0c0f15] p-4 flex flex-col items-center justify-between gap-3 overflow-y-auto">
+                <div className="shrink-0 border-t md:border-t-0 md:border-l border-stone-800 bg-[#0c0f15] p-3.5 sm:p-4 flex flex-col items-center justify-between gap-3 md:min-h-0 md:overflow-y-auto">
                   {previewItem && (
                     <>
                       <div className="w-full flex flex-col items-center gap-2.5">
@@ -7661,17 +7689,17 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {importDraft && (
         <div
-          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-2 sm:p-4 backdrop-blur-sm"
           onClick={clearImportDraft}
         >
           <div
-            className="w-[95vw] max-w-5xl max-h-[92vh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+            className="w-full max-w-5xl max-h-[92dvh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
-            <div className="shrink-0 flex items-center justify-between border-b border-stone-800 px-5 py-3">
-              <div>
-                <h2 className="text-sm font-bold text-amber-200 flex items-center gap-2">
+            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-amber-200 flex flex-wrap items-center gap-2">
                   <span>Importar e Alinhar Modelo 3D</span>
                   <span className="rounded bg-sky-950/80 border border-sky-500/40 px-1.5 py-0.5 text-[10px] font-mono-tabular text-sky-300">
                     {importDraft.format === 'image'
@@ -7694,7 +7722,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
             </div>
 
             {/* Body: 3D Preview Left + Form Right */}
-            <div className="flex-1 min-h-0 overflow-y-auto grid grid-cols-1 md:grid-cols-[340px_1fr] gap-5 p-5">
+            <div className="flex-1 min-h-0 overflow-y-auto grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-4 sm:gap-5 p-3.5 sm:p-5">
               {/* Left Column: 3D Preview + Orientation Quick Controls */}
               <div className="flex flex-col items-center gap-3">
                 <ModelPreview3D
@@ -7834,7 +7862,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 {/* Type Selector */}
                 <div className="space-y-1.5">
                   <span className="text-xs font-semibold text-stone-300">Tipo na Mesa</span>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                     <button
                       type="button"
                       onClick={() =>
@@ -7951,7 +7979,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
                 {/* Collision Configuration */}
                 <div className="rounded-xl border border-stone-800 bg-[#0b0e14] p-3 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <p className="text-xs font-semibold text-rose-300">Colisão (Bloqueio de Movimento)</p>
                       <p className="text-[10px] text-stone-400">
@@ -7979,7 +8007,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   </div>
 
                   {importDraft.collision && (
-                    <div className="grid grid-cols-2 gap-3 pt-1 border-t border-stone-800/80">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-stone-800/80">
                       <label className="space-y-1 text-[11px] text-stone-300">
                         <div className="flex justify-between">
                           <span>Largura (X)</span>
@@ -8150,7 +8178,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
             </div>
 
             {/* Footer Actions */}
-            <div className="shrink-0 flex flex-wrap items-center justify-end gap-2.5 border-t border-stone-800 px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+            <div className="shrink-0 flex flex-wrap items-center justify-end gap-2 sm:gap-2.5 border-t border-stone-800 px-3.5 sm:px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
               <button
                 type="button"
                 onClick={clearImportDraft}

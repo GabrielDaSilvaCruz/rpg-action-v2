@@ -1,4 +1,4 @@
-import type { MiniatureData, RoomState } from '../types/vtt';
+import { tileKey, type AdventureStationKind, type MiniatureData, type RoomState } from '../types/vtt';
 import { getContinuousCollisionPenetration } from './collision';
 
 /*
@@ -14,6 +14,8 @@ export type InteractTarget =
   | { kind: 'chair'; actor: MiniatureData; chair: MiniatureData; slot: number; capacity: number }
   | { kind: 'bed'; actor: MiniatureData; bed: MiniatureData; slot: number; capacity: number }
   | { kind: 'drink'; actor: MiniatureData; source: MiniatureData; drinkKind: 'beer' | 'wine' }
+  | { kind: 'activity'; actor: MiniatureData; station: MiniatureData; activity: AdventureStationKind }
+  | { kind: 'skin'; actor: MiniatureData; creature: MiniatureData }
   | { kind: 'npc'; actor: MiniatureData; npc: MiniatureData };
 
 // Raios curtos e precisos para evitar que NPCs ou móveis distantes interfiram nas ações próximas.
@@ -23,6 +25,7 @@ const DUMMY_RANGE = 1.9;
 const CHAIR_RANGE = 1.55;
 const BED_RANGE = 1.75;
 const DRINK_RANGE = 1.65;
+const ACTIVITY_RANGE = 2.8;
 
 const _identityCache = new WeakMap<MiniatureData, string>();
 const identityOf = (mini: MiniatureData) => {
@@ -58,6 +61,123 @@ export const isTrainingDummy = (mini: MiniatureData) =>
   mini.assetId === 'cat:q-home-dummy' ||
   String(mini.remoteUrl || '').includes('training_dummy') ||
   /boneco de treino|training.?dummy/.test(identityOf(mini));
+
+export function inferAdventureStationKind(mini: MiniatureData): AdventureStationKind | undefined {
+  if (mini.adventureStation?.kind) return mini.adventureStation.kind;
+  const identity = identityOf(mini);
+  if (/mercador|mercadora|comerciante|vendedora|vendedor|merchant|q-tavern-stall|barraca de mercado|market_stall/.test(identity)) return 'merchant';
+  if (/ferreiro|forja|blacksmith|q-home-anvil|bigorna|anvil/.test(identity)) return 'blacksmith';
+  if (/pescador|pescaria|pesca|fisher|fishing/.test(identity)) return 'fishing';
+  if (/lareira|braseiro|fogueira|campfire|brazier|fireplace/.test(identity)) return 'campfire';
+  if (/veio de ferro|minera[cç][aã]o|mining|q-nature-rock(?:-[12])?(?:\s|$)|rocha grande/.test(identity)) return 'mining';
+  if (/pomar|amora silvestre|fruta|fruit|q-nature-bush(?!-flowers)/.test(identity)) return 'fruit';
+  return undefined;
+}
+
+const isLivingNpc = (mini: MiniatureData) =>
+  !mini.isPropOnly && !mini.dead && (typeof mini.hp !== 'number' || mini.hp > 0);
+
+/**
+ * Resolve o personagem (NPC vivo) responsável por atender uma loja ou forja.
+ * Toda negociação de compra, venda e forja passa por um personagem real no mapa.
+ */
+export function findStationVendor(
+  miniatures: Record<string, MiniatureData>,
+  station: MiniatureData,
+  kind: 'merchant' | 'blacksmith',
+  sceneId: string
+): { vendor: MiniatureData | null; hasDeadVendor: boolean } {
+  if (!station.isPropOnly) {
+    if (isLivingNpc(station)) return { vendor: station, hasDeadVendor: false };
+    return { vendor: null, hasDeadVendor: true };
+  }
+  const inScene = (m: MiniatureData) => (m.sceneId || 'scene-default') === sceneId;
+  const all = Object.values(miniatures || {}).filter((m) => !m.isPropOnly && inScene(m));
+
+  let bestMatching: MiniatureData | null = null;
+  let bestMatchingDist = Infinity;
+  let hasDeadVendor = false;
+
+  for (const m of all) {
+    if (m.sheet?.isMonster) continue;
+    const inferred = inferAdventureStationKind(m);
+    if (inferred !== kind) continue;
+    const d = Math.hypot(m.x - station.x, m.z - station.z);
+    if (d > 9) continue;
+    if (!isLivingNpc(m)) {
+      if (d <= 8) hasDeadVendor = true;
+      continue;
+    }
+    if (d < bestMatchingDist) {
+      bestMatchingDist = d;
+      bestMatching = m;
+    }
+  }
+  if (bestMatching) return { vendor: bestMatching, hasDeadVendor };
+
+  // Se o Mestre colocou qualquer NPC vivo logo atrás/ao lado do balcão/bigorna, ele atende!
+  let bestNearbyNpc: MiniatureData | null = null;
+  let bestNearbyDist = Infinity;
+  for (const m of all) {
+    if (!isLivingNpc(m) || m.sheet?.isMonster) continue;
+    if (!(m.aiControlled || m.ownerName === '__GM__')) continue;
+    const d = Math.hypot(m.x - station.x, m.z - station.z);
+    if (d <= 2.6 && d < bestNearbyDist) {
+      bestNearbyDist = d;
+      bestNearbyNpc = m;
+    }
+  }
+  return { vendor: bestNearbyNpc, hasDeadVendor };
+}
+
+/** Encontra uma casa livre ao lado da barraca/bigorna para posicionar o NPC atendente. */
+export function findFreeVendorSpotNearProp(
+  state: RoomState,
+  prop: MiniatureData
+): { x: number; z: number; rotationY: number } {
+  const cols = state.cols || 20;
+  const rows = state.rows || 20;
+  const rot = Number.isFinite(prop.rotationY) ? prop.rotationY : 0;
+  const fwdX = Math.sin(rot);
+  const fwdZ = Math.cos(rot);
+  const rightX = Math.cos(rot);
+  const rightZ = -Math.sin(rot);
+  const offset = Math.max(1.15, ((prop.collisionDepth || prop.footprint || 1) * 0.5) + 0.65);
+
+  const candidates: Array<{ x: number; z: number; rotationY: number }> = [
+    { x: prop.x - fwdX * offset, z: prop.z - fwdZ * offset, rotationY: rot },
+    { x: prop.x + rightX * offset, z: prop.z + rightZ * offset, rotationY: rot },
+    { x: prop.x - rightX * offset, z: prop.z - rightZ * offset, rotationY: rot },
+    { x: prop.x + fwdX * offset, z: prop.z + fwdZ * offset, rotationY: rot },
+  ];
+
+  const probe: MiniatureData = {
+    ...prop,
+    id: '__vendor-probe__',
+    isPropOnly: false,
+    footprint: 1,
+    collision: true,
+    collisionWidth: 1,
+    collisionDepth: 1,
+    pose: 'standing',
+  };
+
+  for (const c of candidates) {
+    const cx = Math.max(0.5, Math.min(cols - 1.5, Math.round(c.x * 2) / 2));
+    const cz = Math.max(0.5, Math.min(rows - 1.5, Math.round(c.z * 2) / 2));
+    const terrain = state.tiles?.[tileKey(Math.round(cx), Math.round(cz))]?.terrain;
+    if (terrain === 'void' || terrain === 'lava' || terrain === 'water') continue;
+    if (getContinuousCollisionPenetration(state, probe, cx, cz) <= 1e-4) {
+      return { x: cx, z: cz, rotationY: c.rotationY };
+    }
+  }
+
+  return {
+    x: Math.max(0.5, Math.min(cols - 1.5, Math.round(prop.x) + 1)),
+    z: Math.max(0.5, Math.min(rows - 1.5, Math.round(prop.z))),
+    rotationY: rot,
+  };
+}
 
 /** Nome curto para mostrar: "Elfa Negra — Spellblade..." → "Elfa Negra". */
 export const shortName = (name: string | undefined) => String(name || '').split(/\s+[—–-]\s+/)[0].trim();
@@ -356,95 +476,49 @@ export function computeSeatApproachPlan(
   return { waypoints, placement };
 }
 
-/**
- * Gera o trajeto natural antes de deitar na cama:
- * o personagem caminha até a lateral livre da cama, vira-se para ela e só depois
- * guarda as armas e se deita (sem teleporte).
- */
+/** A entrada e a saída usam o mesmo lado livre, em coordenadas locais da cama. */
+function bedsideSpot(state: RoomState, actor: MiniatureData, bed: MiniatureData, slot: number) {
+  const yaw = bed.rotationY || 0;
+  const probe = { ...actor, pose: 'standing' as const, restingOnId: null };
+  const side = Math.cos(yaw) * (actor.x - bed.x) - Math.sin(yaw) * (actor.z - bed.z);
+  const preferred = actor.pose === 'lying' ? actor.restingSide ?? (slot ? 1 : -1)
+    : getBedCapacity(bed) > 1 ? (slot ? 1 : -1) : side > 0 ? 1 : -1;
+  const radius = Math.max(0.8, (bed.collisionWidth ?? bed.footprint * 0.5) / 2 + actor.footprint * 0.28 + 0.06);
+  for (const sign of [preferred, -preferred]) {
+    for (const offset of [0, 0.2, 0.45, 0.72]) {
+      for (const along of [0, 0.25, -0.25]) {
+        const x = bed.x + Math.cos(yaw) * sign * (radius + offset) + Math.sin(yaw) * along;
+        const z = bed.z - Math.sin(yaw) * sign * (radius + offset) + Math.cos(yaw) * along;
+        const terrain = state.tiles?.[tileKey(Math.round(x), Math.round(z))]?.terrain;
+        if (terrain === 'void' || terrain === 'lava' || terrain === 'water') continue;
+        if (getContinuousCollisionPenetration(state, probe, x, z) > 0.0001) continue;
+        return { x, z, rotationY: yaw + sign * Math.PI / 2, side: sign };
+      }
+    }
+  }
+  return null;
+}
+
 export function computeBedApproachPlan(
-  state: RoomState,
-  actor: MiniatureData,
-  bed: MiniatureData,
-  slot = 0,
-  capacity = 1
-): { waypoints: SeatApproachWaypoint[]; placement: Partial<MiniatureData> } {
-  const placement = computeBedPlacement(bed, slot, capacity);
-  const bedRot = Number.isFinite(bed.rotationY) ? bed.rotationY : 0;
-  const fwdX = Math.sin(bedRot);
-  const fwdZ = Math.cos(bedRot);
-  const rightX = Math.cos(bedRot);
-  const rightZ = -Math.sin(bedRot);
-
-  const cols = state.cols || 20;
-  const rows = state.rows || 20;
-  const clampSpot = (x: number, z: number) => ({
-    x: Number(Math.max(0.35, Math.min(cols - 0.85, x)).toFixed(3)),
-    z: Number(Math.max(0.35, Math.min(rows - 0.85, z)).toFixed(3)),
-  });
-
-  const standingProbe: MiniatureData = {
-    ...actor,
-    pose: 'standing',
-    restingOnId: null,
-    restingSlot: null,
-  };
-  const primarySide = slot === 1 ? 1 : -1;
-  const candidates = [
-    clampSpot(bed.x + rightX * 1.02 * primarySide, bed.z + rightZ * 1.02 * primarySide),
-    clampSpot(bed.x - rightX * 1.02 * primarySide, bed.z - rightZ * 1.02 * primarySide),
-    clampSpot(bed.x + fwdX * 1.25, bed.z + fwdZ * 1.25),
-    clampSpot(bed.x - fwdX * 1.25, bed.z - fwdZ * 1.25),
-  ];
-
-  // Escolhe a lateral livre mais próxima do personagem (sem atravessar paredes)
-  let bedside = candidates[0];
-  let bestScore = Infinity;
-  for (const spot of candidates) {
-    const pen = getContinuousCollisionPenetration(state, standingProbe, spot.x, spot.z);
-    const dist = Math.hypot(spot.x - actor.x, spot.z - actor.z);
-    const score = (pen > 1e-4 ? 100 + pen * 50 : 0) + dist;
-    if (score < bestScore) {
-      bestScore = score;
-      bedside = spot;
-    }
-  }
-
+  state: RoomState, actor: MiniatureData, bed: MiniatureData, slot = 0, capacity = 1
+) {
+  const spot = bedsideSpot(state, actor, bed, slot);
+  if (!spot) return null;
+  const { x, z, rotationY, side } = spot;
+  const distance = Math.hypot(x - actor.x, z - actor.z);
   const waypoints: SeatApproachWaypoint[] = [];
-  const distToBedside = Math.hypot(bedside.x - actor.x, bedside.z - actor.z);
-  const faceBedYaw = Math.atan2(bed.x - bedside.x, bed.z - bedside.z);
-  if (distToBedside > 0.22) {
-    const walkYaw = Math.atan2(bedside.x - actor.x, bedside.z - actor.z);
+  if (distance > 0.08) {
     waypoints.push({
-      x: bedside.x,
-      z: bedside.z,
-      rotationY: walkYaw,
-      durationMs: Math.round(Math.max(240, Math.min(720, (distToBedside / 2.15) * 1000 + 80))),
+      x, z, rotationY: Math.atan2(x - actor.x, z - actor.z),
+      durationMs: Math.ceil(1000 * distance / 2.15) + 120,
     });
-    waypoints.push({
-      x: bedside.x,
-      z: bedside.z,
-      rotationY: faceBedYaw,
-      durationMs: 180,
-    });
-  } else {
-    let rotDiff = faceBedYaw - (actor.rotationY || 0);
-    while (rotDiff > Math.PI) rotDiff -= Math.PI * 2;
-    while (rotDiff < -Math.PI) rotDiff += Math.PI * 2;
-    if (Math.abs(rotDiff) > 0.35) {
-      waypoints.push({
-        x: bedside.x,
-        z: bedside.z,
-        rotationY: faceBedYaw,
-        durationMs: 200,
-      });
-    }
   }
-
-  return { waypoints, placement };
+  waypoints.push({ x, z, rotationY, durationMs: 320 });
+  return { waypoints, placement: { ...computeBedPlacement(bed, slot, capacity), restingSide: side } };
 }
 
 export interface StandUpPlan {
-  /** Primeiro levanta no próprio lugar para tocar Sit_Exit / LayToIdle inteiro sem teleporte. */
+  /** Estado de saída. Na cama já inclui a posição final dos pés. */
   standInPlacePatch: Partial<MiniatureData>;
   /** Tempo da animação de levantar antes de dar o passo para o chão livre. */
   waitMs: number;
@@ -452,10 +526,7 @@ export interface StandUpPlan {
   walkOutTarget: { x: number; z: number; rotationY: number } | null;
 }
 
-/**
- * Planeja o levantar animado: primeiro toca Sit_Exit ou LayToIdle no lugar,
- * e depois caminha suavemente para o espaço livre ao lado da cama ou cadeira.
- */
+/** A cadeira tem uma etapa de caminhada após a animação de levantar. */
 export function computeStandUpPlan(state: RoomState, actor: MiniatureData): StandUpPlan {
   const standInPlacePatch: Partial<MiniatureData> = {
     pose: 'standing',
@@ -463,7 +534,11 @@ export function computeStandUpPlan(state: RoomState, actor: MiniatureData): Stan
     restingSlot: null,
   };
   const exitPatch = computeStandUpPlacement(state, actor);
-  const waitMs = actor.pose === 'lying' ? 1380 : 820;
+  if (actor.pose === 'lying') {
+    // A saída do colchão já faz parte da animação, sem um segundo passo temporizado.
+    return { standInPlacePatch: exitPatch, waitMs: 0, walkOutTarget: null };
+  }
+  const waitMs = 880;
 
   if (typeof exitPatch.x === 'number' && typeof exitPatch.z === 'number') {
     const dx = exitPatch.x - actor.x;
@@ -528,20 +603,12 @@ export function computeStandUpPlacement(
 
   const standingProbe: MiniatureData = { ...actor, pose: 'standing', restingOnId: null, restingSlot: null };
   const rot = Number.isFinite(support.rotationY) ? support.rotationY : actor.rotationY || 0;
-  const fwdX = Math.sin(rot);
-  const fwdZ = Math.cos(rot);
-  const rightX = Math.cos(rot);
-  const rightZ = -Math.sin(rot);
 
   const candidates: Array<{ x: number; z: number }> = [];
   if (actor.pose === 'lying') {
-    const primarySide = actor.restingSlot === 1 ? 1 : -1;
-    candidates.push(
-      clampCoord(support.x + rightX * 1.15 * primarySide, support.z + rightZ * 1.15 * primarySide),
-      clampCoord(support.x - rightX * 1.15 * primarySide, support.z - rightZ * 1.15 * primarySide),
-      clampCoord(support.x + fwdX * 1.35, support.z + fwdZ * 1.35),
-      clampCoord(support.x - fwdX * 1.35, support.z - fwdZ * 1.35)
-    );
+    const spot = bedsideSpot(state, actor, support, actor.restingSlot ?? 0);
+    if (!spot) return { pose: 'lying' };
+    return { ...patch, x: spot.x, z: spot.z, rotationY: spot.rotationY, restingSide: null };
   } else if (actor.pose === 'sitting') {
     const actorRot = Number.isFinite(actor.rotationY) ? actor.rotationY : rot;
     const aFwdX = Math.sin(actorRot);
@@ -603,6 +670,40 @@ export function findInteractTarget(
     const distance = Math.hypot(dummy.x - actor.x, dummy.z - actor.z);
     if (distance > DUMMY_RANGE || distance >= bestDist) continue;
     best = { kind: 'train', actor, dummy };
+    bestDist = distance;
+  }
+
+  for (const station of all) {
+    const activity = inferAdventureStationKind(station);
+    if (!activity || station.id === actor.id || !inScene(station)) continue;
+    if (activity === 'mining' && (station.adventureStation?.respawnsAt ?? 0) > Date.now()) continue;
+    if ((activity === 'merchant' || activity === 'blacksmith') && !station.isPropOnly && !isLivingNpc(station)) continue;
+    const rawDist = Math.hypot(station.x - actor.x, station.z - actor.z);
+    if (rawDist > ACTIVITY_RANGE) continue;
+    // Prioriza levemente o personagem atendente vivo sobre o objeto da barraca/bigorna
+    const effDist =
+      (activity === 'merchant' || activity === 'blacksmith') && !station.isPropOnly
+        ? Math.max(0, rawDist - 0.55)
+        : rawDist;
+    if (effDist >= bestDist) continue;
+    best = { kind: 'activity', actor, station, activity };
+    bestDist = effDist;
+  }
+
+  // Monstros abatidos ficam no cenário por alguns segundos para permitir a coleta.
+  // Personagens jogadores nunca entram nesse fluxo.
+  for (const creature of all) {
+    if (
+      creature.id === actor.id ||
+      creature.isPropOnly ||
+      creature.carcassHarvested ||
+      !inScene(creature) ||
+      !(creature.sheet?.isMonster || /monster|slime|puglin|imp|dragon/i.test(`${creature.assetId || ''} ${creature.assetName || ''}`)) ||
+      !(creature.dead || (typeof creature.hp === 'number' && creature.hp <= 0))
+    ) continue;
+    const distance = Math.hypot(creature.x - actor.x, creature.z - actor.z);
+    if (distance > PICKUP_RANGE || distance >= bestDist) continue;
+    best = { kind: 'skin', actor, creature };
     bestDist = distance;
   }
 
