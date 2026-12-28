@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { ModularEquipmentConfig } from '../types/vtt';
-import { lineageOf } from './heroLineages';
+import { closedHelm, lineageOf } from './heroLineages';
 import { physiqueStrength } from './heroPhysique';
 
 type Point = [number, number, number];
@@ -9,7 +9,7 @@ const gold = 0xf6b958, bronze = 0x985324, jade = 0x29d5ca;
 
 // Small ornaments share one mesh per attachment, including the individual
 // facets and bands. Coordinates below are in the unposed model's axes.
-class Ornament {
+export class Ornament {
   private pieces: THREE.BufferGeometry[] = [];
 
   add(geometry: THREE.BufferGeometry, color: number, at: Point = [0, 0, 0], rot: Point = [0, 0, 0]) {
@@ -50,6 +50,30 @@ class Ornament {
     mesh.castShadow = mesh.receiveShadow = true;
     return mesh;
   }
+}
+
+function makeBraid(color: string) {
+  const hair = new Ornament();
+  const base = new THREE.Color(color);
+  // Three interlaced locks taper into a brass clasp over the left shoulder.
+  for (let strand=0; strand<3; strand++) {
+    const points: THREE.Vector3[] = [];
+    for(let i=0;i<=48;i++) {
+      const t=i/48;
+      const wave= t*Math.PI*5 + strand*2*Math.PI/3;
+      points.push(new THREE.Vector3(
+        0.093+0.054*Math.sin(t*Math.PI*0.79)+0.019*Math.cos(wave),
+        0.064-t*0.333,
+        -0.042+0.276*Math.sin(t*1.58)+0.012*Math.sin(wave*2)
+      ));
+    }
+    const curve = new THREE.CatmullRomCurve3(points);
+    const lock = new THREE.TubeGeometry(curve,48,0.019,7,false);
+    hair.add(lock,base.clone().multiplyScalar([0.75,1.25,1.7][strand]).getHex());
+  }
+  hair.add(new THREE.CylinderGeometry(0.037,0.027,0.036,12),gold,[0.131,-0.267,0.237]);
+  hair.branch([[0.131,-0.28,0.237],[0.139,-0.333,0.231],[0.162,-0.369,0.216]],0.032,base.getHex());
+  return hair.finish('Trança',true);
 }
 
 function makeHeadpiece(config: ModularEquipmentConfig) {
@@ -191,8 +215,12 @@ export function attachOrnaments(root: THREE.Object3D, bones: Map<string, THREE.B
   }
   const lineage = lineageOf(config.race);
   const style = config.hood ? 'none' : config.adornment || 'none';
+  if (config.hair === 'hair_braid' && !config.hood && !closedHelm(style)) {
+    const dye=config.hairTint || lineage.hair || '#613423';
+    mount('braid/'+dye,()=>makeBraid(dye),'Head','Head');
+  }
   const braid = lineage.id === 'dwarf' && config.beard;
-  if (style !== 'none' || braid || ['tiefling','drow','aasimar','goblin'].includes(lineage.id)) {
+  if (!closedHelm(style) && (style !== 'none' || braid || ['tiefling','drow','aasimar','goblin'].includes(lineage.id))) {
     root.updateMatrixWorld(true);
     mount([lineage.id, style, !!config.hideHorns || !!config.hood, braid ? config.hairTint || 'copper' : ''].join('/'),
       () => makeHeadpiece({...config, adornment: style, hideHorns: config.hideHorns || config.hood}), 'Head','Head');

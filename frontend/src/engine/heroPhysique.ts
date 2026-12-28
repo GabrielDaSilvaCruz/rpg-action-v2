@@ -100,6 +100,7 @@ export function physiqueStrength(
   gender: 'male' | 'female' = 'male'
 ) {
   if (physique === 'original') return 0;
+  if (physique === 'athletic') return gender === 'female' ? 0.87 : 0.76;
   // Women get a more defined hourglass by default (Curvilínea) and an even
   // fuller stylised figure on Voluptuosa.
   if (gender === 'female') return physique === 'bold' ? 1.8 : 1.3;

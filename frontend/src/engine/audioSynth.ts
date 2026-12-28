@@ -682,6 +682,28 @@ class AudioSynth {
     this.noiseBurst(ctx, chain, now, { type: 'bandpass', freq: 3400, q: 1.3, gain: 0.1, attack: 0.003, duration: 0.12 });
   }
 
+  public playSpell(position: SoundPosition, spell: import('../types/vtt').Spell, impact: boolean) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const chain = this.createVoiceChain(ctx, position, { reverb: 0.34 });
+    if (!chain) return;
+    const now = ctx.currentTime;
+    const freq = { fire: 720, water: 1450, wind: 3300, poison: 1950 }[spell];
+    this.noiseBurst(ctx, chain, now, {
+      type: 'bandpass', freq: impact ? freq * .55 : freq, q: spell === 'wind' ? 3 : .85,
+      gain: impact ? .24 : .16, attack: impact ? .004 : .045, duration: impact ? .32 : .22,
+    });
+    const osc = ctx.createOscillator(), gain = ctx.createGain();
+    osc.frequency.setValueAtTime(impact ? 180 : freq * .15, now);
+    osc.frequency.exponentialRampToValueAtTime(impact ? 46 : freq * .52, now + .19);
+    gain.gain.setValueAtTime(.001, now);
+    gain.gain.exponentialRampToValueAtTime(.085, now + .019);
+    gain.gain.exponentialRampToValueAtTime(.001, now + .25);
+    osc.connect(gain).connect(chain);
+    osc.start(now);
+    osc.stop(now + .26);
+  }
+
   public playMiniDrop(position?: SoundPosition) {
     const ctx = this.ensureContext();
     if (!ctx) return;

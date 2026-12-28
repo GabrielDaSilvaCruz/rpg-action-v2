@@ -425,7 +425,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
         const height = normalizedRoot.userData.normalizedHeight;
         if (hero && height && !showFrontIndicator && (portrait || !autoRotate)) {
           // Keep the face in frame regardless of weapon length and stature.
-          const tall = modularEquipment?.adornment === 'antlers' || modularEquipment?.race?.startsWith('tiefling');
+          const tall = ['antlers','astral','crimson','bone','eclipse','sun','skull','frost'].includes(modularEquipment?.adornment || '') || modularEquipment?.race?.startsWith('tiefling');
           const y = (showBase ? 0.085 : 0) + height * (portrait ? (tall ? 0.94 : 0.89) : 0.535);
           camera.position.set(0, y + height * (portrait ? 0.04 : 0.17), height * (portrait ? 0.76 : 2.07));
           camera.lookAt(0, y, 0);

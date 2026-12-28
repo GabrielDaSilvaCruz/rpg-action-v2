@@ -7,7 +7,9 @@ import type {
   PickupItemData,
   RigConfig,
 } from '../types/vtt';
-import { getRaceUrl, QUATERNIUS_BASE_PATH, QUATERNIUS_PRESETS } from '../engine/modularCharacter';
+import { RELIC_ARMOR } from '../engine/heroLineages';
+import { ARROW } from './archery';
+import { getRaceUrl, QUATERNIUS_BASE_PATH, QUATERNIUS_PRESETS, RELIC_WEAPONS } from '../engine/modularCharacter';
 
 export type CatalogCategory =
   | 'home'
@@ -532,6 +534,30 @@ const LOOT_ITEMS: CuratedAssetItem[] = [
   makePickupItem('q-item-potion-hp-big', 'Poção de Vida Maior (+30 PV)', 'props/potion_red.glb', { kind: 'potion_hp', healHp: 30, description: 'Poção potente que restaura 30 PV.' }, { color: '#dc2626', scaleMultiplier: 0.78 }),
   makePickupItem('q-item-potion-mp', 'Poção de Mana', 'props/potion_blue.glb', { kind: 'potion_mp', healHp: 5, description: 'Elixir mágico restaurador.' }, { color: '#3b82f6', scaleMultiplier: 0.6 }),
   makePickupItem('q-item-coins-50', 'Tesouro: 50 Moedas de Ouro', 'props/coin_pile.glb', { kind: 'coins', coins: 50, description: 'Adiciona 50 PO ao personagem.' }, { color: '#eab308', scaleMultiplier: 0.7 }),
+  {
+    ...makePickupItem('q-item-arrow-skull', ARROW.name, 'weapons/arrow_skull.glb', {
+      kind: ARROW.kind,
+      description: 'Munição para qualquer arco. O Arco da Cripta adiciona uma caveira à ponta.',
+    }, { scaleMultiplier: 0.75, modelRotX: 90 }),
+    title: 'Flecha de Caça · Cripta',
+    sourceLabel: 'Forja de relíquias',
+  },
+  makePickupItem('q-item-staff-astral', 'Cajado do Astrolábio', 'weapons/staff_astral.glb', {
+    kind: 'weapon', weaponId: 'staff_astral', description: 'Conjura fogo, água, vento e veneno.',
+  }),
+  makePickupItem('q-item-staff-ruby', 'Cajado de Rubi', 'weapons/staff_ruby.glb', {
+    kind: 'weapon', weaponId: 'staff_ruby', description: 'Conjura fogo, água, vento e veneno.',
+  }),
+  ...RELIC_WEAPONS.map(weapon => ({
+    ...makePickupItem('q-item-' + weapon.id, weapon.label, 'weapons/' + weapon.id + '.glb', {
+      kind: weapon.kind === 'shield' ? 'shield' : 'weapon',
+      weaponId: weapon.id,
+      description: weapon.kind === 'bow'
+        ? 'Dispara flechas de caça com pontas de caveira.'
+        : weapon.label + ' — equipamento modular.',
+    }),
+    sourceLabel: 'Forja de relíquias',
+  })),
   // Armas pegáveis no chão
   makePickupItem('q-item-sword-iron', 'Espada Longa (Item)', 'weapons/sword_iron.glb', { kind: 'weapon', weaponId: 'sword_iron', description: 'Espada longa de aço — equipa na mão ao pegar.' }, { color: '#94a3b8', scaleMultiplier: 1.05 }),
   makePickupItem('q-item-sword-broad', 'Espada Larga (Item)', 'weapons/sword_broad.glb', { kind: 'weapon', weaponId: 'sword_broad', description: 'Espada larga de combate.' }, { color: '#cbd5e1', scaleMultiplier: 1.05 }),
@@ -558,6 +584,14 @@ const LOOT_ITEMS: CuratedAssetItem[] = [
   makePickupItem('q-item-shield-celtic', 'Escudo Celta Dourado (Item)', 'weapons/shield_celtic.glb', { kind: 'shield', weaponId: 'shield_celtic', description: 'Escudo dourado ornamentado.' }, { color: '#eab308', scaleMultiplier: 0.9 }),
   makePickupItem('q-item-shield-wooden', 'Escudo de Madeira (Item)', 'weapons/shield_wooden.glb', { kind: 'shield', weaponId: 'shield_wooden', description: 'Escudo rústico de madeira.' }, { color: '#92400e', scaleMultiplier: 0.9 }),
   // Pacotes de Armadura pegáveis no chão
+  ...Object.values(RELIC_ARMOR).map(({ id, name, patch }) => ({
+    ...makePickupItem('q-item-armor-' + id, 'Kit: ' + name, 'dungeon/chest_gold.glb', {
+      kind: 'armor',
+      description: name + ' com elmo, ombreiras, manto e botas. Mantém as armas equipadas.',
+      armorPatch: patch,
+    }, { color: patch.tunicTint, scaleMultiplier: 0.95 }),
+    sourceLabel: 'Forja de relíquias',
+  })),
   makePickupItem('q-item-armor-royal', 'Kit: Armadura de Placas Real', 'dungeon/chest_gold.glb', {
     kind: 'armor',
     description: 'Veste armadura metálica prateada completa no personagem!',

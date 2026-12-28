@@ -1,6 +1,8 @@
+import { advanceRoll, ROLL_SECONDS, startRoll } from '../utils/rollMotion';
 import React, { useEffect, useRef, useState } from 'react';
 import { isFeminineCharacter } from '../utils/npcTts';
-import { arrowCount, BowInput, canAim, equippedBow } from '../utils/archery';
+import { arrowCount, BowInput, canAim, equippedBow, ELEMENTS, SPELLS, usesMagic } from '../utils/archery';
+import { createSpellVisual } from '../engine/spellVisual';
 import { createArcheryVisual } from '../engine/archeryVisual';
 import * as THREE from 'three';
 import { buildGroveTree, buildHorizon, type TreeSite } from '../engine/landscape';
@@ -217,6 +219,7 @@ interface TabletopViewportProps {
   onSelectMinis?: (ids: string[]) => void;
   onSelectAnnotation: (id: string | null) => void;
   onMoveMini: (id: string, x: number, z: number, rotationY?: number, immediate?: boolean) => void;
+  localRollRef?: React.MutableRefObject<{ id: string; seq: number } | null>;
   imperativeMoveRef?: React.MutableRefObject<
     ((id: string, x: number, z: number, rotationY: number, drivenSpeed?: number) => void) | null
   >;
@@ -626,6 +629,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   onSelectMinis,
   onSelectAnnotation,
   onMoveMini,
+  localRollRef,
   imperativeMoveRef,
   onDeleteMini,
   onPaintTile,
@@ -641,6 +645,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const aimHud = useRef<HTMLDivElement | null>(null);
+  const spellBar = useRef<HTMLDivElement | null>(null);
   const aimReadout = useRef<HTMLSpanElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const [renderKey, setRenderKey] = useState(0);
@@ -3237,6 +3242,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const annotationsRoot = new THREE.Group();
     const attackEffectsRoot = new THREE.Group();
     const archery = createArcheryVisual(attackEffectsRoot);
+    const magic = createSpellVisual(attackEffectsRoot);
     const bow = new BowInput();
     const bowDirection = new THREE.Vector3();
     const attackAimGeo = new THREE.BufferGeometry().setFromPoints([
@@ -6232,6 +6238,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
 
     let lastSyncedSceneId: string | undefined = propsRef.current.roomState?.activeSceneId;
+    let rolling: ReturnType<typeof startRoll> | null = null;
+    let pendingRollId: string | null = null;
     let gameMoveDirty = false;
     let gameMoveDirtyId: string | null = null;
 
@@ -6417,6 +6425,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const stepDistFromExisting = Math.hypot(targetX - existing.targetX, targetZ - existing.targetZ);
           const teleported = sceneChanged || (isCharacter && stepDistFromExisting > 3.2);
           if (poseOrSupportChanged || teleported) {
+            if (rolling?.id === id) rolling = null;
+            if (pendingRollId === id) pendingRollId = null;
             // Entrar/sair de cadeira/cama ou atravessar portal sempre vence movimento imperativo recente
             existing.imperativeUntil = 0;
             existing.drivenUntil = 0;
@@ -6496,6 +6506,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             existing.lastActionSeq = mini.actionAnim.seq;
             existing.lastEmoteAt = performance.now();
             const kind = mini.actionAnim.kind;
+            // Só o cliente que iniciou a ação move a miniatura. Os demais recebem onMoveMini.
+            const request = localRollRef?.current;
+            if (localRollRef && request?.id === id && request.seq === mini.actionAnim.seq) {
+              localRollRef.current = null;
+              if (kind === 'roll' && curToolMode === 'game') pendingRollId = id;
+            }
             if (kind === 'sheath') existing.alertUntil = 0;
             else if (kind === 'pickup') existing.animControl?.playPickup?.();
             else if (kind === 'consume') {
@@ -7058,8 +7074,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
 
     const triggerAttackVisual = (effect: AttackEffectEvent) => {
+      if (effect.arrow && effect.spell) {
+        magic.fire(effect, performance.now());
+        audioSynth.playSpell({ x: effect.fromX, y: effect.arrow.fromY, z: effect.fromZ }, effect.spell, false);
+        return;
+      }
       if (effect.arrow) {
-        archery.fire(effect, performance.now());
+        const shooter = effect.attackerId ? propsRef.current.roomState?.miniatures[effect.attackerId] : undefined;
+        archery.fire(effect, performance.now(), equippedBow(shooter));
         audioSynth.playBowRelease({ x: effect.fromX, y: effect.arrow.fromY, z: effect.fromZ }, effect.arrow.charge);
         return;
       }
@@ -7501,6 +7523,30 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     let wasLT = false, wasRT = false;
     let suppressBowClick = false;
+    let casting = false, previousPadDirection = 0;
+    let elementIndex = 0;
+    const chosenElements = new Map<string, number>();
+    const selectElement = (index: number) => {
+      if (!casting || !bow.active) return;
+      elementIndex = (index + ELEMENTS.length) % ELEMENTS.length;
+      chosenElements.set(bow.active.id, elementIndex);
+      const bar = spellBar.current;
+      if (!bar) return;
+      bar.querySelectorAll('[data-element]').forEach((node, i) => node.setAttribute('aria-current', String(i === elementIndex)));
+    };
+    const spellNumber = (e: KeyboardEvent) => {
+      if (!casting || !bow.active || !/^[1-4]$/.test(e.key) || e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      selectElement(Number(e.key) - 1);
+    };
+    const spellWheel = (e: WheelEvent) => {
+      if (!casting || !bow.active || !e.deltaY || e.ctrlKey) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      selectElement(elementIndex + Math.sign(e.deltaY));
+    };
+    const shotsAvailable = (actor?: MiniatureData) => actor && usesMagic(actor) ? 1 : arrowCount(actor?.inventory);
     const bowActor = () => {
       const p = propsRef.current;
       if (!gameCameraFollowId || p.toolMode !== 'game' || p.isLobby || p.playerPhotoMode ||
@@ -7512,7 +7558,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const combat = p.roomState?.combat;
       if (combat?.active && (combat.turn?.miniId !== actor.id || combat.turn.attacks ||
           (combat.action && combat.action.stage !== 'done'))) return;
-      if (bow.active && (bow.active.id !== actor.id || bow.active.scene !== (actor.sceneId || p.roomState?.activeSceneId || 'scene-default'))) return;
+      if (bow.active && (casting !== usesMagic(actor) || bow.active.id !== actor.id || bow.active.scene !== (actor.sceneId || p.roomState?.activeSceneId || 'scene-default'))) return;
       return actor;
     };
     const startAim = (pad: boolean) => {
@@ -7523,6 +7569,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       gameFreeLookYaw = 0;
       gameQuickTurnLeft = 0;
       bow.begin(actor.id, actor.sceneId || propsRef.current.roomState?.activeSceneId || 'scene-default', pad, performance.now());
+      casting = usesMagic(actor);
+      if (spellBar.current) spellBar.current.hidden = !casting;
+      if (casting) selectElement(chosenElements.get(actor.id) ?? (actor.modularEquipment?.regalia === 'bone' ? 3 : 0));
     };
     const stopAim = () => {
       if (bow.active && !bow.active.pad) {
@@ -7530,16 +7579,20 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         renderer.domElement.style.cursor = '';
       }
       bow.cancel();
+      casting = false;
+      if (spellBar.current) spellBar.current.hidden = true;
+      magic.restore(true);
       archery.restore(true);
       if (aimHud.current) aimHud.current.hidden = true;
     };
     const releaseArrow = () => {
       const actor = bowActor();
       if (!actor || !bow.active) return stopAim();
-      const charge = bow.release(performance.now(), arrowCount(actor.inventory));
+      const charge = bow.release(performance.now(), shotsAvailable(actor));
       if (charge === null) return;
       propsRef.current.onBowShot?.({
         attackerId: actor.id, sceneId: bow.active.scene, charge,
+        spell: casting ? ELEMENTS[elementIndex] : undefined,
         camera: camera.position.toArray(), direction: camera.getWorldDirection(bowDirection).toArray(),
       });
     };
@@ -7547,7 +7600,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const bowMouseDown = (e: MouseEvent) => {
       if (e.button !== 0 || !bow.active || bow.active.pad) return;
       suppressBowClick = true;
-      bow.pull(performance.now(), arrowCount(bowActor()?.inventory));
+      bow.pull(performance.now(), shotsAvailable(bowActor()));
     };
     const bowMouseUp = (e: MouseEvent) => {
       if (bow.active && !bow.active.pad) {
@@ -8790,6 +8843,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     renderer.domElement.addEventListener('pointermove', handlePointerMove);
     renderer.domElement.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', spellNumber, true);
+    renderer.domElement.addEventListener('wheel', spellWheel, { capture: true, passive: false });
     renderer.domElement.addEventListener('mousedown', bowMouseDown);
     window.addEventListener('mouseup', bowMouseUp);
     renderer.domElement.addEventListener('contextmenu', handleContextMenu);
@@ -9347,10 +9402,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const rt = gp.connected && (gp.rt > 0.45 || !!gp.buttons[7]);
       if (lt && !wasLT) startAim(true);
       if (bow.active && (!bowActor() || (bow.active.pad && !lt))) stopAim();
+      const padDirection = gp.buttons[14] ? -1 : gp.buttons[15] ? 1 : 0;
       if (bow.active?.pad) {
-        if (rt && !wasRT) bow.pull(performance.now(), arrowCount(bowActor()?.inventory));
+        if (casting && padDirection && padDirection !== previousPadDirection) selectElement(elementIndex + padDirection);
+        if (rt && !wasRT) bow.pull(performance.now(), shotsAvailable(bowActor()));
         if (!rt && wasRT) releaseArrow();
       }
+      previousPadDirection = padDirection;
       wasLT = lt;
       wasRT = rt;
 
@@ -9500,7 +9558,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         gpBoardStepCooldown = 0;
       }
 
-      if (isGameMode && !bow.active && (hasKeyboardGameMove || hasGamepadGameMove)) {
+      if (!isGameMode || bow.active || propsRef.current.roomState?.combat?.active) {
+        rolling = null;
+        pendingRollId = null;
+      }
+      if (isGameMode && !bow.active && (hasKeyboardGameMove || hasGamepadGameMove || pendingRollId || rolling)) {
         const state = propsRef.current.roomState;
         const selectedId = propsRef.current.selectedMiniId;
         const selected = selectedId ? state?.miniatures?.[selectedId] : undefined;
@@ -9578,6 +9640,18 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const drivenEntry = actor ? miniEntries.get(actor.id) : undefined;
         const isRestingPose = Boolean(actor && (actor.pose === 'lying' || actor.pose === 'sitting'));
         const isStandingUpNow = Boolean(drivenEntry?.bedMotion || drivenEntry?.animControl?.isStandingUp?.());
+        if (!actor || !drivenEntry || actor.dead || isRestingPose) {
+          rolling = null;
+          pendingRollId = null;
+        } else {
+          if (rolling && rolling.id !== actor.id) rolling = null;
+          if (pendingRollId && pendingRollId !== actor.id) pendingRollId = null;
+          if (pendingRollId && !isStandingUpNow && !drivenEntry.afterRest) {
+            rolling = startRoll(actor.id, gameCameraYaw, moveForward, analogMoveDirX, analogMoveDirZ);
+            pendingRollId = null;
+            propsRef.current.onGameManualMove?.();
+          }
+        }
         if (actor && drivenEntry && !isRestingPose) {
           // O corpo gira junto com a tecla/analógico a cada quadro; o pacote para a sala
           // só sai a cada ~70-100 ms (girar por ele dava giro em degraus).
@@ -9618,10 +9692,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                   ? 1.35
                   : 0;
 
-          if (moveForward !== 0 && speed > 0) {
-            const distance = speed * dt * (analogSpeedRatio > 0 ? 1 : Math.sign(moveForward));
-            const dirX = analogSpeedRatio > 0 ? analogMoveDirX : Math.sin(rotationY);
-            const dirZ = analogSpeedRatio > 0 ? analogMoveDirZ : Math.cos(rotationY);
+          if (rolling || (moveForward !== 0 && speed > 0)) {
+            const distance = rolling
+              ? advanceRoll(rolling, dt)
+              : speed * dt * (analogSpeedRatio > 0 ? 1 : Math.sign(moveForward));
+            const dirX = rolling?.x ?? (analogSpeedRatio > 0 ? analogMoveDirX : Math.sin(rotationY));
+            const dirZ = rolling?.z ?? (analogSpeedRatio > 0 ? analogMoveDirZ : Math.cos(rotationY));
             const colsLim = state.cols || boardCols;
             const rowsLim = state.rows || boardRows;
             const minBoundX = -0.32;
@@ -9696,8 +9772,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             drivenEntry.targetY = groundY;
             drivenEntry.targetRotY = rotationY;
             drivenEntry.imperativeUntil = nowT + 650;
-            drivenEntry.moveSpeed = speed;
-            drivenEntry.drivenSpeed = speed;
+            drivenEntry.moveSpeed = rolling ? stepDist / dt : speed;
+            drivenEntry.drivenSpeed = drivenEntry.moveSpeed;
             drivenEntry.drivenUntil = nowT + 300;
             drivenEntry.manualFacingOverride = false;
             drivenEntry.walkHoldTimer = Math.max(drivenEntry.walkHoldTimer, 0.14);
@@ -9707,6 +9783,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             gameMoveDirtyId = actor.id;
           }
 
+          if (rolling && rolling.elapsed >= ROLL_SECONDS) rolling = null;
           let rotDiff = rotationY - drivenEntry.targetRotY;
           while (rotDiff > Math.PI) rotDiff -= Math.PI * 2;
           while (rotDiff < -Math.PI) rotDiff += Math.PI * 2;
@@ -10164,7 +10241,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const followMini = followId ? rs?.miniatures?.[followId] : undefined;
           const working = followMini?.activityTarget;
           // Abre o ângulo do ombro direito para o corpo não cobrir a ferramenta.
-          const armSide = bow.active ? 0.55 : working ? (followMini.activityPose === 'mining' ? 1.42 : 1.16) : isGameCamera ? 0.8 : 0.65;
+          // The staff sits over the right shoulder. Cast over the free hand instead.
+          const armSide = bow.active ? (casting ? -0.78 : 0.55) : working ? (followMini.activityPose === 'mining' ? 1.42 : 1.16) : isGameCamera ? 0.8 : 0.65;
           const aimHeight = (followMini?.pose === 'crouching' ? 1.1 : 1.45) + eyeOffset;
           const armUp = bow.active ? aimHeight + pitchRad * 1.4 :
             (working ? 2.4 : isGameCamera ? 2.0 : 2.35) + eyeOffset + pitchRad * 2.1 + 0.48 * bedBlend;
@@ -10714,14 +10792,19 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       const animLoopStart = performance.now();
       archery.restore();
-      archery.step(animLoopStart, effect => {
-        audioSynth.playMiniDrop({ x: effect.toX, y: effect.arrow!.toY, z: effect.toZ });
+      magic.restore();
+      const impact = (effect: AttackEffectEvent) => {
+        const position = { x: effect.toX, y: effect.arrow!.toY, z: effect.toZ };
+        if (effect.spell) audioSynth.playSpell(position, effect.spell, true);
+        else audioSynth.playMiniDrop(position);
         const victim = effect.targetId && roomMinisMap?.[effect.targetId];
         if (victim && Math.hypot(victim.x - effect.toX, victim.z - effect.toZ) <=
             0.4 * (victim.footprint || 1) * (victim.scaleMultiplier || 1)) {
           miniEntries.get(victim.id)?.animControl?.playHit();
         }
-      });
+      };
+      archery.step(animLoopStart, impact);
+      magic.step(animLoopStart, impact);
       const propMoveFactor = 1 - Math.exp(-12 * dt);
       const charMoveFactor = 1 - Math.exp(-9.5 * dt);
       let anyMiniMoved = false;
@@ -11062,7 +11145,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 !miniNow?.activityTarget &&
                 (inCombat || nowMs < (entry.alertUntil ?? 0) || Boolean(miniNow?.weaponsDrawn));
               const aiming = bow.active?.id === miniId;
-              const shouldStowWeapons = Boolean(aiming || (!dead && (isSitting || isLying || miniNow?.activityTarget)));
+              const shouldStowWeapons = Boolean((aiming && !casting) || (!dead && (isSitting || isLying || miniNow?.activityTarget)));
               if (entry.animVisual) restoreRestPose(entry.animVisual);
               entry.weaponHolster?.restorePose();
               const alert = !aiming && !dead && weaponsDrawn;
@@ -11091,7 +11174,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               }
               ctl.applyProceduralLayer?.(dt);
               entry.weaponHolster?.step(
-                dt, entry.group.rotation.y, weaponsDrawn, shouldStowWeapons,
+                dt, entry.group.rotation.y, weaponsDrawn || (aiming && casting), shouldStowWeapons,
                 !aiming && !dead && !isLying && !isDancingNow && !isStandingUpNow && !inCombat && !miniNow?.activityTarget,
                 aiming ? null : activeDrinkUrl
               );
@@ -11233,25 +11316,33 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const actor = roomMinisMap?.[bow.active.id];
         const entry = miniEntries.get(bow.active.id);
         const weapon = equippedBow(actor);
-        if (!entry || !actor || !weapon || gameCameraFollowId !== actor.id) {
+        if (!entry?.animVisual || !actor || (!weapon && !casting) || gameCameraFollowId !== actor.id) {
           stopAim();
         } else {
-          const count = arrowCount(actor.inventory);
+          const count = shotsAvailable(actor);
+          const spell = casting ? ELEMENTS[elementIndex] : undefined;
           const charge = bow.charge(animLoopStart);
           const lift = THREE.MathUtils.smoothstep(animLoopStart - bow.active.started, 0, 240);
           const releaseAge = (animLoopStart - bow.lastShot) / 1000;
           camera.getWorldDirection(bowDirection);
-          archery.pose(entry.animVisual, entry.group.position, bowDirection, weapon,
-            actor.pose === 'crouching', (actor.footprint || 1) * (actor.scaleMultiplier || 1),
-            lift, charge, releaseAge, count > 0);
+          const scale = (actor.footprint || 1) * (actor.scaleMultiplier || 1);
+          if (spell) {
+            magic.pose(actor.id, entry.animVisual, entry.group.position, bowDirection, spell,
+              actor.pose === 'crouching', scale, lift, charge, releaseAge, animLoopStart);
+          } else if (weapon) {
+            archery.pose(entry.animVisual, entry.group.position, bowDirection, weapon,
+              actor.pose === 'crouching', scale, lift, charge, releaseAge, count > 0);
+          }
           anyMiniMoved = true;
           if (aimHud.current && aimReadout.current) {
             const hud = aimHud.current;
             hud.hidden = false;
-            hud.style.color = !count ? '#ff947b' : charge === 1 ? '#ffd16a' : 'white';
+            hud.style.color = spell ? SPELLS[spell].color : !count ? '#ff947b' : charge === 1 ? '#ffd16a' : 'white';
             hud.style.setProperty('--draw', String(charge));
             const hint = bow.active.pad ? 'RT / R2' : 'Botão esquerdo';
-            const label = !count ? 'Sem flechas · Abra a mochila para fabricar' :
+            const status = releaseAge < 0.7 ? 'Recarregando…' : bow.drawStart === null
+              ? hint + ' para carregar' : 'Solte para lançar · ' + Math.round(charge * 100) + '%';
+            const label = spell ? SPELLS[spell].name + ' · ' + SPELLS[spell].hint + ' · ' + status : !count ? 'Sem flechas · Abra a mochila para fabricar' :
               releaseAge < 0.7 ? 'Recarregando…' :
               `${count} ${count === 1 ? 'flecha' : 'flechas'}  ·  ${bow.drawStart === null ? hint + ' para puxar' : 'Solte para atirar · ' + Math.round(charge * 100) + '%'}`;
             if (aimReadout.current.textContent !== label) aimReadout.current.textContent = label;
@@ -12278,9 +12369,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       window.removeEventListener('blur', handleWindowBlur);
       renderer.domElement.removeEventListener('pointermove', handlePointerMove);
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', spellNumber, true);
+      renderer.domElement.removeEventListener('wheel', spellWheel, true);
       renderer.domElement.removeEventListener('mousedown', bowMouseDown);
       window.removeEventListener('mouseup', bowMouseUp);
       stopAim();
+      magic.dispose();
       archery.dispose();
       renderer.domElement.removeEventListener('contextmenu', handleContextMenu);
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
@@ -12599,6 +12693,18 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             <circle r="26" pathLength="1" strokeDasharray="1" strokeLinecap="round"
               transform="rotate(-90)" style={{ strokeDashoffset: 'calc(1 - var(--draw))' }} />
           </svg>
+          <div hidden data-spell-bar ref={spellBar} className="absolute left-1/2 -translate-x-1/2 top-full mt-6 whitespace-nowrap rounded-xl bg-[#090d19]/90 p-1 shadow-lg">
+            {ELEMENTS.map((spell, i) => (
+              <span key={spell} data-element={spell} style={{ color: SPELLS[spell].color }}
+                className="inline-flex flex-col items-center w-16 gap-1 py-1.5 rounded-lg opacity-60 border border-transparent aria-[current=true]:opacity-100 aria-[current=true]:border-current aria-[current=true]:bg-white/10">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                  <path d={SPELLS[spell].icon} />
+                </svg>
+                <span className="text-[11px] font-semibold">{i + 1} {SPELLS[spell].name}</span>
+              </span>
+            ))}
+            <div className="text-center text-[11px] text-stone-300 mt-1 mb-0.5">1–4 · Roda do mouse · ← → no controle</div>
+          </div>
           <span ref={aimReadout} className="absolute left-1/2 -translate-x-1/2 bottom-full mb-4 whitespace-nowrap rounded-full bg-black/65 px-3 py-1 text-xs font-semibold tabular-nums" />
         </div>
       </div>

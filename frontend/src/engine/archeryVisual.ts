@@ -1,3 +1,4 @@
+import { skullRelief } from './skull';
 import * as THREE from 'three';
 import type { AttackEffectEvent } from '../types/vtt';
 import { createGatheringRig } from './gatheringRig';
@@ -42,7 +43,19 @@ export function createArcheryVisual(parent: THREE.Group) {
     vane.position.set(-Math.sin(vane.rotation.z) * 0.014, Math.cos(vane.rotation.z) * 0.014, 0.086);
     arrow.add(vane);
   }
-  bow.add(arrow);
+  const skull = skullRelief();
+  const rune = new THREE.MeshBasicMaterial({ color: 0x63ffcc });
+  const skullArrow = arrow.clone();
+  skullArrow.name = 'Flecha da Cripta';
+  for (const vane of skullArrow.children.slice(2)) (vane as THREE.Mesh).material = rune;
+  for (const side of [-1, 1]) {
+    const face = skull.clone();
+    face.scale.setScalar(0.05);
+    face.rotation.y = side * Math.PI / 2;
+    face.position.set(side * 0.007, 0, 0.612);
+    skullArrow.add(face);
+  }
+  bow.add(arrow, skullArrow);
   const handle = new THREE.Mesh(rod, wrap);
   span(handle, v().set(0, -0.105, 0), v().set(0, 0.105, 0), 0.026);
   bow.add(handle);
@@ -57,12 +70,31 @@ export function createArcheryVisual(parent: THREE.Group) {
     const joints = profile.map(() => v());
     const parts = profile.slice(1).map((_, i) => new THREE.Mesh(rod, i === 0 || i === 6 ? gold : wood));
     const cord = new THREE.Mesh(rod, string);
-    bow.add(...parts, cord);
-    return (tension: number, nock: THREE.Vector3) => {
+    const crest = new THREE.Group();
+    for (const side of [-1, 1]) {
+      const face = skull.clone();
+      face.scale.setScalar(0.118);
+      face.rotation.y = side * Math.PI / 2;
+      face.position.x = side * 0.022;
+      crest.add(face);
+    }
+    const spikes = [0, 1, 2].map(() => new THREE.Mesh(broadhead, gold));
+    crest.add(...spikes);
+    bow.add(...parts, cord, crest);
+    return (tension: number, nock: THREE.Vector3, ornate: boolean) => {
+      crest.visible = ornate;
       profile.forEach(([y, z, bend], i) => {
         joints[i].set(0, sign * (y - bend * tension * 0.59), z - bend * tension);
         if (i) span(parts[i - 1], joints[i - 1], joints[i], profile[i - 1][3]);
       });
+      if (crest.visible) {
+        crest.position.copy(joints[2]);
+        spikes.forEach((spike,i)=>{
+          spike.position.subVectors(joints[i+3],joints[2]);
+          spike.position.z += 0.031;
+          spike.rotation.x = sign > 0 ? 0.65 : Math.PI - 0.65;
+        });
+      }
       span(cord, joints[7], nock, 0.0026);
     };
   });
@@ -89,7 +121,9 @@ export function createArcheryVisual(parent: THREE.Group) {
       const tension = draw + 0.085 * recoil;
       bow.visible = true;
       bow.scale.setScalar(scale);
-      wood.color.setHex(weapon === 'bow_golden' ? 0xd5912a : weapon === 'bow_dark' ? 0x483760 :
+      const ornate = weapon === 'bow_skull';
+      gold.color.setHex(ornate ? 0xdbc599 : 0xffbe57);
+      wood.color.setHex(ornate ? 0x221f36 : weapon === 'bow_golden' ? 0xd5912a : weapon === 'bow_dark' ? 0x483760 :
         weapon === 'bow_recurve' ? 0x873e21 : 0xb56b37);
       bow.quaternion.setFromEuler(angles.set(-pitch + (1 - lift) * 0.65 - recoil * 0.05, yaw, 0.13));
       const lean = crouched ? -0.91 : 0.012;
@@ -117,14 +151,16 @@ export function createArcheryVisual(parent: THREE.Group) {
       bow.updateMatrixWorld();
       bow.worldToLocal(nock.copy(pull));
       if (releaseAge < 0.38 || !loaded) nock.set(-0.022, 0.055, -0.12 - recoil * 0.06);
-      limbs.forEach(bend => bend(tension, nock));
-      arrow.visible = loaded && releaseAge >= 0.38;
-      arrow.position.copy(nock);
-      arrow.quaternion.setFromUnitVectors(forward, axis.set(-0.022, 0.055, 0.04).sub(nock).normalize());
+      limbs.forEach(bend => bend(tension, nock, ornate));
+      const nocked = ornate ? skullArrow : arrow;
+      arrow.visible = skullArrow.visible = false;
+      nocked.visible = loaded && releaseAge >= 0.38;
+      nocked.position.copy(nock);
+      nocked.quaternion.setFromUnitVectors(forward, axis.set(-0.022, 0.055, 0.04).sub(nock).normalize());
     },
-    fire(effect: AttackEffectEvent, now: number) {
+    fire(effect: AttackEffectEvent, now: number, weapon?: string) {
       if (!effect.arrow) return;
-      const mesh = arrow.clone();
+      const mesh = (weapon === 'bow_skull' ? skullArrow : arrow).clone();
       mesh.visible = true;
       parent.add(mesh);
       shots.push({ mesh, effect, born: now, landed: false });
@@ -155,7 +191,9 @@ export function createArcheryVisual(parent: THREE.Group) {
       rig?.restore();
       for (const shot of shots) parent.remove(shot.mesh);
       parent.remove(bow);
-      for (const resource of [rod, broadhead, fin, wood, wrap, gold, string, steel, shaft, feather]) resource.dispose();
+      skull.geometry.dispose();
+      skull.material.dispose();
+      for (const resource of [rune, rod, broadhead, fin, wood, wrap, gold, string, steel, shaft, feather]) resource.dispose();
     },
   };
 }

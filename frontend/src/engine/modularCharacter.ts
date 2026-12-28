@@ -1,8 +1,11 @@
+import { finishRelicPart } from './relicArmor';
 import * as THREE from 'three';
 import { clone as cloneSkinnedObject } from 'three/addons/utils/SkeletonUtils.js';
 import type { ModularEquipmentConfig, QuaterniusRaceId } from '../types/vtt';
 import { makeBedClip } from './bedPose';
-import { FANTASY_HEROES, LINEAGES, lineageOf } from './heroLineages';
+import { FANTASY_HEROES, LINEAGES, isRelic, lineageOf } from './heroLineages';
+import { fitShortPieces, softenPortrait, smoothBodice, tuckCalves } from './heroFinish';
+import { attachRegalia } from './regalia';
 import { attachOrnaments } from './heroOrnaments';
 import { fitPhysique } from './heroPhysique';
 import { applySlotState, createEquipmentMotion, type WeaponAttachmentSlot } from './equipmentMotion';
@@ -42,13 +45,14 @@ export interface QuaterniusHairOption {
 export const QUATERNIUS_HAIRS: QuaterniusHairOption[] = [
   { id: 'none', label: 'Padrão / Sem extra' },
   { id: 'hair_parted', label: 'Curto Lateral', url: `${QUATERNIUS_BASE_PATH}/hair/hair_parted.glb` },
+  { id: 'hair_braid', label: 'Trança lateral', url: `${QUATERNIUS_BASE_PATH}/hair/hair_long.glb` },
   { id: 'hair_long', label: 'Longo', url: `${QUATERNIUS_BASE_PATH}/hair/hair_long.glb` },
   { id: 'hair_buns', label: 'Coques', url: `${QUATERNIUS_BASE_PATH}/hair/hair_buns.glb` },
   { id: 'hair_buzzed', label: 'Raspado (Masc.)', url: `${QUATERNIUS_BASE_PATH}/hair/hair_buzzed.glb` },
   { id: 'hair_buzzed_female', label: 'Raspado (Fem.)', url: `${QUATERNIUS_BASE_PATH}/hair/hair_buzzed_female.glb` },
 ];
 
-export type WeaponKind = 'sword' | 'axe' | 'dagger' | 'hammer' | 'spear' | 'bow' | 'shield' | 'torch';
+export type WeaponKind = 'sword' | 'axe' | 'dagger' | 'hammer' | 'spear' | 'staff' | 'bow' | 'shield' | 'torch';
 
 export interface QuaterniusWeaponOption {
   id: string;
@@ -56,6 +60,7 @@ export interface QuaterniusWeaponOption {
   category: string;
   kind: WeaponKind;
   url: string;
+  icon?: string;
   /** Permite equipar na mao esquerda (escudos, adagas, espadas curtas, tocha, arcos) */
   allowLeft?: boolean;
   /** Permite equipar na mao direita */
@@ -64,7 +69,31 @@ export interface QuaterniusWeaponOption {
   scale?: number;
 }
 
+function relicWeapon(id: string, label: string, kind: 'sword' | 'shield' | 'bow'): QuaterniusWeaponOption {
+  return {
+    id, label, kind,
+    category: { sword: 'Espadas', shield: 'Escudos', bow: 'Arcos' }[kind],
+    url: `${QUATERNIUS_BASE_PATH}/weapons/${id}.glb`,
+    icon: `/ui/relics/${id}.webp`,
+    allowLeft: true,
+    allowRight: kind !== 'shield',
+  };
+}
+
+export const RELIC_WEAPONS: QuaterniusWeaponOption[] = [
+  relicWeapon('sword_sun', 'Fio do Sol', 'sword'),
+  relicWeapon('sword_skull', 'Presa da Cripta', 'sword'),
+  relicWeapon('sword_frost', 'Lâmina Boreal', 'sword'),
+  relicWeapon('shield_sun', 'Escudo Solar', 'shield'),
+  relicWeapon('shield_skull', 'Escudo da Cripta', 'shield'),
+  relicWeapon('shield_frost', 'Escudo Boreal', 'shield'),
+  relicWeapon('bow_skull', 'Arco da Cripta', 'bow'),
+];
+
 export const QUATERNIUS_WEAPONS: QuaterniusWeaponOption[] = [
+  ...RELIC_WEAPONS,
+  { id: 'staff_astral', label: 'Cajado do Astrolábio', category: 'Cajados', kind: 'staff', url: `${QUATERNIUS_BASE_PATH}/weapons/staff_astral.glb`, allowRight: true },
+  { id: 'staff_ruby', label: 'Cajado de Rubi', category: 'Cajados', kind: 'staff', url: `${QUATERNIUS_BASE_PATH}/weapons/staff_ruby.glb`, allowRight: true },
   // Espadas
   { id: 'sword_iron', label: 'Espada Longa', category: 'Espadas', kind: 'sword', url: `${QUATERNIUS_BASE_PATH}/weapons/sword_iron.glb`, allowRight: true, allowLeft: true },
   { id: 'sword_broad', label: 'Espada Larga', category: 'Espadas', kind: 'sword', url: `${QUATERNIUS_BASE_PATH}/weapons/sword_broad.glb`, allowRight: true, allowLeft: true },
@@ -460,14 +489,14 @@ function enhanceDragonwildsTexture(srcTex: THREE.Texture): THREE.Texture {
   const image = srcTex.image as HTMLImageElement | HTMLCanvasElement | undefined;
   if (!image || !image.width || !image.height) return srcTex;
   try {
-    const w = Math.min(1024, image.width);
-    const h = Math.min(1024, image.height);
+    const w = Math.min(2048, image.width);
+    const h = Math.min(2048, image.height);
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
     if (!ctx) return srcTex;
-    ctx.filter = 'contrast(1.13) saturate(1.16) brightness(1.03)';
+    ctx.filter = 'contrast(1.06) saturate(1.09) brightness(1.035)';
     ctx.drawImage(image, 0, 0, w, h);
     ctx.filter = 'none';
     const out = new THREE.CanvasTexture(canvas);
@@ -752,7 +781,7 @@ function applyDye(mat: THREE.MeshStandardMaterial, hex: string | undefined, laye
        ${layer === 'skin'
          ? 'diffuseColor.rgb = mix(diffuseColor.rgb, heroDye * (0.09 + value * 2.18), 0.95);'
          : layer === 'hair'
-           ? 'diffuseColor.rgb = heroDye * (0.15 + sqrt(value) * 1.68);'
+           ? 'diffuseColor.rgb = heroDye * (0.075 + sqrt(value) * 1.48) / (1.0 + 0.58 * heroDye);'
            : 'diffuseColor.rgb = mix(diffuseColor.rgb, heroDye * (0.12 + sqrt(value) * 1.53), 0.9);'}`
     );
   };
@@ -800,8 +829,8 @@ function applyMaterialVariant(
         c.color = tintColor.clone();
       }
       if (metallicArmor && 'metalness' in c) {
-        c.metalness = 0.66;
-        c.roughness = 0.38;
+        c.metalness = 0.49;
+        c.roughness = 0.44;
         c.envMapIntensity = 0.86;
         if ('roughnessMap' in c) c.roughnessMap = null;
         if ('metalnessMap' in c) c.metalnessMap = null;
@@ -839,7 +868,8 @@ function createWeaponSlot(
   option: QuaterniusWeaponOption,
   hand: 'right' | 'left',
   handBone: THREE.Bone,
-  backBone: THREE.Bone | null
+  backBone: THREE.Bone | null,
+  config: ModularEquipmentConfig
 ): WeaponAttachmentSlot {
   const pivot = new THREE.Group();
   pivot.name = hand === 'right' ? '__modular_weapon_r' : '__modular_weapon_l';
@@ -902,7 +932,7 @@ function createWeaponSlot(
   // hand_l: +Y = dedos, +Z = frente/polegar, -X = dorso da mao (fora do corpo)
   // spine_03: +X = esquerda do corpo, +Y = cima, +Z = frente (peito), -Z = costas!
   if (option.kind === 'shield') {
-    model.scale.multiplyScalar(0.74);
+    model.scale.multiplyScalar(RELIC_WEAPONS.includes(option) ? 0.63 : 0.74);
     if (hand === 'left') {
       // Acoplado no antebraco esquerdo (lowerarm_l): face frontal (+Z) para fora/frente (-X do osso),
       // topo do escudo (+Y) apontando para cima (+Z do osso em Idle_Shield_Loop), alcas coladas ao braco!
@@ -915,6 +945,11 @@ function createWeaponSlot(
     // Nas costas: plano paralelo 13cm atrás da espada (z = -0.275 vs espada -0.145) -> ZERO clipping da lâmina no escudo!
     backPos = new THREE.Vector3(0.0, 0.04, -0.275);
     backRot = new THREE.Euler(0.0, Math.PI, 0);
+  } else if (option.kind === 'staff') {
+    handPos = new THREE.Vector3(0, 0.085, 0.015);
+    handRot = new THREE.Euler(Math.PI / 2, 0, 0);
+    backPos = new THREE.Vector3(-0.08, -0.21, -0.235);
+    backRot = new THREE.Euler(0, 0, 0.49);
   } else if (option.kind === 'bow') {
     handPos = new THREE.Vector3(0, 0.085, 0.015);
     handRot = hand === 'left' ? new THREE.Euler(Math.PI / 2, 0, Math.PI) : new THREE.Euler(Math.PI / 2, 0, 0);
@@ -937,6 +972,16 @@ function createWeaponSlot(
       backPos = new THREE.Vector3(0.245, 0.235, -0.16);
       backRot = new THREE.Euler(0.0, 0, Math.PI - 0.52);
     }
+  }
+
+  // Leave room between the cape, the sheathed blade and the outer shield.
+  if (isRelic(config.regalia)) {
+    const shield = option.kind === 'shield';
+    backPos.z = shield ? -0.4 : -0.268;
+    backRot.x = shield ? 0.12 : 0.205;
+  } else if ((config.regalia || config.legs === 'short') && option.kind === 'sword') {
+    backPos.z = -0.225;
+    backRot.x = 0.19;
   }
 
   pivot.add(model);
@@ -967,13 +1012,20 @@ export async function assembleQuaterniusCharacter(
   };
 
   const raceMeta = QUATERNIUS_RACES.find((r) => r.id === race) || QUATERNIUS_RACES[0];
+  if (raceMeta.gender==='male') {
+    if (config.torso==='short') config.torso='ranger';
+    if (config.legs==='short') config.legs='ranger';
+  }
   const genderPrefix = raceMeta.gender;
   const lineage = lineageOf(race);
+  // These sleeve meshes include fingers. Showing the base hands doubles the surface.
+  const hasGloves = config.arms === (genderPrefix === 'male' ? 'ranger' : 'peasant');
   const shortSleeves = config.arms === 'peasant' && genderPrefix === 'male';
 
   const charRoot = cloneSkinnedObject(baseRawObj);
   charRoot.userData.__isQuaterniusModular = true;
-  charRoot.userData.heroFrame = { width: lineage.width, height: lineage.height };
+  const athletic = config.physique === 'athletic';
+  charRoot.userData.heroFrame = { width: lineage.width * (athletic ? 0.94 : 1), height: lineage.height * (athletic ? 1.035 : 1) };
   charRoot.userData.__alreadyCloned = true;
 
   // Mapeia os 65 ossos vivos e o container onde ficam os SkinnedMeshes do personagem
@@ -1021,9 +1073,9 @@ export async function assembleQuaterniusCharacter(
   }
 
   // 2. Oculta partes do corpo cobertas pela armadura (zero skin clipping!)
-  const hasTorso = config.torso && config.torso !== 'none';
+  const hasTorso = config.torso && config.torso !== 'none' && config.torso !== 'short';
   const hasArms = config.arms && config.arms !== 'none';
-  const hasLegs = config.legs && config.legs !== 'none';
+  const hasLegs = config.legs && config.legs !== 'none' && config.legs !== 'short';
   const hasBoots = config.boots && config.boots !== 'none';
   const hasCustomHair = Boolean(config.hair && config.hair !== 'none');
 
@@ -1032,7 +1084,7 @@ export async function assembleQuaterniusCharacter(
     const n = ch.name;
     if (n === 'Base_Torso' && hasTorso) ch.visible = false;
     if (n === 'Base_Arms' && hasArms && !shortSleeves) ch.visible = false;
-    if (n === 'Base_Hands' && config.arms === 'peasant' && genderPrefix === 'female') ch.visible = false;
+    if (n === 'Base_Hands' && hasGloves) ch.visible = false;
     if (n === 'Base_Legs' && hasLegs && hasBoots) ch.visible = false;
     if (n === 'Base_Feet' && hasBoots) ch.visible = false;
     // Esconde cabelo embutido do elfo/orc quando usa capuz ou cabelo modular
@@ -1089,6 +1141,7 @@ export async function assembleQuaterniusCharacter(
           if (material instanceof THREE.MeshStandardMaterial) applyDye(material, dye, 'fabric');
         }
       }
+      if (isRelic(config.regalia)) finishRelicPart(partMesh, config.regalia);
       rebindSkinnedMeshToTarget(partMesh, targetBoneByName, meshContainer);
     }
   };
@@ -1152,7 +1205,7 @@ export async function assembleQuaterniusCharacter(
       tasks.push(
         loadAssetFn(wOpt.url)
           .then((wRaw) => {
-            const slot = createWeaponSlot(wRaw, wOpt, 'right', handR, backBone);
+            const slot = createWeaponSlot(wRaw, wOpt, 'right', handR, backBone, config);
             applySlotState(slot, initialDrawn);
             weaponSlots.push(slot);
           })
@@ -1172,7 +1225,7 @@ export async function assembleQuaterniusCharacter(
       tasks.push(
         loadAssetFn(wOpt.url)
           .then((wRaw) => {
-            const slot = createWeaponSlot(wRaw, wOpt, 'left', handL, backBone);
+            const slot = createWeaponSlot(wRaw, wOpt, 'left', handL, backBone, config);
             applySlotState(slot, initialDrawn);
             weaponSlots.push(slot);
           })
@@ -1192,6 +1245,7 @@ export async function assembleQuaterniusCharacter(
   await Promise.all(tasks);
 
   fitPhysique(charRoot, genderPrefix, config.physique, lineage.base);
+  if (config.torso==='short') smoothBodice(charRoot, !!hasLegs);
 
   const drinkPivot = new THREE.Group();
   drinkPivot.name = '__modular_held_drink';
@@ -1256,7 +1310,16 @@ export async function assembleQuaterniusCharacter(
       }
       applyDragonwildsRimShader(c, hair ? 0.32 : 0.21);
       if (hair) applyDye(c, config.hairTint || lineage.hair, 'hair');
-      if (skin) applyDye(c, lineage.skin, 'skin');
+      if (skin) {
+        c.roughnessMap = null;
+        c.metalnessMap = null;
+        c.roughness = 0.73;
+        c.normalScale.setScalar(0.47);
+        applyDye(c, lineage.skin, 'skin');
+        fitShortPieces(c, mesh.name, config);
+      }
+      if (skin || hair || eyes) softenPortrait(c, eyes ? 'eye' : hair ? 'hair' : 'skin');
+      if (mesh.name === 'Base_Legs' && hasBoots && !hasLegs) tuckCalves(mesh);
       if (mesh.name === 'Base_Arms' && shortSleeves) trimCoveredSkin(c, 'arms');
       if (mesh.name === 'Base_Legs' && hasLegs && !hasBoots) trimCoveredSkin(c, 'legs');
       c.needsUpdate = true;
@@ -1266,6 +1329,7 @@ export async function assembleQuaterniusCharacter(
   });
 
   attachOrnaments(charRoot, targetBoneByName, config);
+  attachRegalia(charRoot, targetBoneByName, config);
   return charRoot;
 }
 

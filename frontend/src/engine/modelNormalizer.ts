@@ -1,3 +1,4 @@
+import { ROLL_SECONDS } from '../utils/rollMotion';
 import * as THREE from 'three';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
@@ -1256,6 +1257,7 @@ export function normalizeAndDimensionModel(
         let runScale = 1;
         let sprintScale = 1;
         const speedOf = (a: THREE.AnimationAction | null) =>
+          a && a === rollAction ? a.getClip().duration / ROLL_SECONDS :
           a === walkAction || a === crouchWalkAction
             ? 1.25 * walkScale
             : a === sprintAction

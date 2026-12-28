@@ -25,9 +25,11 @@ import {
   QUATERNIUS_PRESETS,
   QUATERNIUS_RACES,
   QUATERNIUS_WEAPONS,
+  type QuaterniusWeaponOption,
 } from '../engine/modularCharacter';
+import { magicFocus } from '../utils/archery';
 import { ModelPreview3D } from './ModelPreview3D';
-import { FANTASY_HEROES, HERO_DYES, LINEAGES, lineageOf } from '../engine/heroLineages';
+import { FANTASY_HEROES, HERO_DYES, LINEAGES, RELIC_ARMOR, lineageOf } from '../engine/heroLineages';
 
 const heroChoices = [...FANTASY_HEROES, ...QUATERNIUS_PRESETS.filter(hero => !FANTASY_HEROES.includes(hero))];
 
@@ -47,6 +49,16 @@ const OUTFIT_STYLES: Array<{ id: QuaterniusOutfitStyle; label: string }> = [
   { id: 'ranger', label: 'Armadura / Patrulheiro' },
   { id: 'peasant', label: 'Túnica / Leve' },
 ];
+
+function WeaponLabel({ weapon }: { weapon: QuaterniusWeaponOption }) {
+  return (
+    <>
+      {weapon.icon && <img src={weapon.icon} alt="" className="w-full h-16 rounded-md bg-[#151a28] object-contain mb-1" />}
+      <div className="text-xs font-medium">{weapon.label}</div>
+      <div className="text-[10px] text-stone-400">{weapon.category}</div>
+    </>
+  );
+}
 
 export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
   mini,
@@ -89,13 +101,20 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
 
   const updateDraft = (patch: Partial<ModularEquipmentConfig>) => {
     setChosenHero(undefined);
-    setDraft((prev) => ({ ...prev, ...patch }));
+    setDraft((prev) => ({
+      ...prev,
+      ...patch,
+      // Os mantos já incluem a gola e as proteções dos ombros.
+      ...(patch.pauldrons || patch.scarfTint ? { regalia: undefined } : {}),
+    }));
   };
 
   const chooseBody = (id: typeof lineage.id, gender: 'male' | 'female') => {
     const race: QuaterniusRaceId = `${id}_${gender}`;
     updateDraft({
       race,
+      ...(gender === 'male' && draft.torso === 'short' ? { torso: 'ranger' } : {}),
+      ...(gender === 'male' && draft.legs === 'short' ? { legs: 'ranger' } : {}),
       ...(lineage.id !== id ? { hideHorns: id !== 'tiefling' } : {}),
       ...(draft.hair?.startsWith('hair_buzzed')
         ? { hair: gender === 'female' ? 'hair_buzzed_female' : 'hair_buzzed' } : {}),
@@ -356,7 +375,8 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
 
                   <fieldset>
                     <legend className="text-xs font-semibold text-stone-300 mb-2">Porte físico</legend>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      {choice('Atlético', draft.physique === 'athletic', () => updateDraft({ physique: 'athletic' }))}
                       {choice('Original', draft.physique === 'original', () => updateDraft({ physique: 'original' }))}
                       {choice(raceMeta.gender === 'female' ? 'Curvilínea' : 'Forte',
                         (draft.physique ?? 'heroic') === 'heroic', () => updateDraft({ physique: 'heroic' }))}
@@ -417,8 +437,8 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                   <div>
                     <div className="text-xs font-semibold text-stone-300 mb-2">Adorno de cabeça</div>
                     <div className="flex flex-wrap gap-2">
-                      {(['none', 'diadem', 'antlers', 'goggles'] as const).map((style, i) =>
-                        choice(['Nenhum', 'Diadema', 'Galhada', 'Óculos'][i], (draft.adornment || 'none') === style,
+                      {(['none', 'diadem', 'antlers', 'goggles', 'astral', 'crimson', 'bone', 'eclipse', 'sun', 'skull', 'frost'] as const).map((style, i) =>
+                        choice(['Nenhum', 'Diadema', 'Galhada', 'Óculos', 'Chapéu astral', 'Chapéu carmesim', 'Coroa de osso', 'Elmo do eclipse', 'Elmo solar', 'Elmo da cripta', 'Elmo boreal'][i], (draft.adornment || 'none') === style,
                           () => updateDraft({ adornment: style, ...(style !== 'none' ? { hood: false } : {}) })))}
                     </div>
                     {draft.hood && <p className="mt-2 text-xs text-stone-400">Escolher um adorno remove o capuz.</p>}
@@ -435,12 +455,55 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
 
               {tab === 'armor' && (
                 <div className="space-y-4">
+                  <fieldset>
+                    <legend className="text-xs font-semibold text-stone-300 mb-2">Armaduras completas</legend>
+                    <div className="grid grid-cols-3 gap-2">
+                      {Object.values(RELIC_ARMOR).map(({ id, name, patch }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => updateDraft(patch)}
+                          aria-pressed={Object.entries(patch).every(([k, v]) => draft[k as keyof ModularEquipmentConfig] === v)}
+                          className="overflow-hidden rounded-lg text-xs border border-stone-700 bg-[#161c28] hover:border-amber-300 aria-pressed:border-amber-400 cursor-pointer"
+                        >
+                          <img alt="" className="w-full aspect-square object-cover" src={`/ui/heroes/quaternius-${id}.webp`} />
+                          <span className="block py-1.5">{name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </fieldset>
+                  <fieldset>
+                    <legend className="text-xs font-semibold text-stone-300 mb-2">Manto e ombreiras</legend>
+                    <p className="mb-2 text-xs text-stone-400">O manto substitui a gola e as ombreiras avulsas.</p>
+                    <div className="flex flex-wrap gap-2">
+                      {choice('Sem manto', !draft.regalia, () => updateDraft({ regalia: undefined }))}
+                      {(['astral', 'bone', 'crimson', 'obsidian', 'eclipse', 'sun', 'skull', 'frost'] as const).map((style,i) =>
+                        choice(['Astral', 'Osso', 'Carmesim', 'Obsidiana', 'Eclipse', 'Solar', 'Cripta', 'Boreal'][i], draft.regalia === style,
+                          () => updateDraft({ regalia: style, pauldrons: false, scarfTint: '' })))}
+                    </div>
+                  </fieldset>
+                  {raceMeta.gender === 'female' && (
+                    <fieldset>
+                      <legend className="mb-2 text-xs font-semibold text-stone-300">Traje curto</legend>
+                      <div className="flex flex-wrap gap-2">
+                        {choice('Top bordado', draft.torso === 'short',
+                          () => updateDraft({ torso: 'short', arms: 'none', scarfTint: '' }))}
+                        {choice('Short de couro', draft.legs === 'short',
+                          () => updateDraft({ legs: 'short', belts: false }))}
+                        {choice('Conjunto completo', draft.torso === 'short' && draft.legs === 'short',
+                          () => updateDraft({ torso: 'short', legs: 'short', arms: 'none', belts: false, scarfTint: '' }))}
+                      </div>
+                      <p className="mt-2 text-xs text-stone-400">Combine com um manto para acrescentar uma saia curta sobre o short.</p>
+                    </fieldset>
+                  )}
                   {/* Ações rápidas de vestimenta */}
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() =>
                         updateDraft({
+                          regalia: undefined,
+                          adornment: 'none',
                           torso: 'none',
                           arms: 'none',
                           legs: 'none',
@@ -461,6 +524,8 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                       type="button"
                       onClick={() =>
                         updateDraft({
+                          regalia: undefined,
+                          adornment: 'none',
                           torso: 'peasant',
                           arms: 'peasant',
                           legs: 'peasant',
@@ -480,6 +545,8 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                       type="button"
                       onClick={() =>
                         updateDraft({
+                          regalia: undefined,
+                          adornment: 'none',
                           torso: 'ranger',
                           arms: 'ranger',
                           legs: 'ranger',
@@ -604,8 +671,8 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                     </div>
                   </div>
 
-                  {swatches('tunicTint', 'Túnica e mangas')}
-                  {swatches('legTint', 'Calças')}
+                  {swatches('tunicTint', draft.torso === 'short' ? 'Top bordado' : 'Túnica e mangas')}
+                  {swatches('legTint', draft.legs === 'short' ? 'Short e meias' : 'Calças')}
                   {swatches('scarfTint', 'Gola com broche')}
                   {/* Color tint */}
                   <div>
@@ -640,6 +707,17 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
 
               {tab === 'weapons' && (
                 <div className="space-y-4">
+                  {magicFocus(draft) && (
+                    <p className="rounded-lg bg-violet-950/40 border border-violet-300/25 p-3 text-xs text-violet-100">
+                      Fogo, água, vento e veneno · No modo Game, mire com o botão direito, escolha com 1–4 e solte o esquerdo para lançar. Desequipe o arco para conjurar.
+                    </p>
+                  )}
+                  {(draft.leftHandWeapon === 'bow_skull' || draft.rightHandWeapon === 'bow_skull') && (
+                    <div className="flex items-center gap-3 text-xs text-stone-300">
+                      <img src="/ui/relics/arrow_skull.webp" alt="" className="h-12 w-12 rounded-lg" />
+                      <span>O Arco da Cripta usa Flechas de Caça e adiciona uma caveira à ponta de cada flecha.</span>
+                    </div>
+                  )}
                   {/* Right Hand */}
                   <div>
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
@@ -672,8 +750,7 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                                 : 'bg-[#161c28] border-stone-700/80 text-stone-300 hover:border-stone-500'
                             }`}
                           >
-                            <div className="text-xs font-medium truncate">{w.label}</div>
-                            <div className="text-[10px] text-stone-400">{w.category}</div>
+                            <WeaponLabel weapon={w} />
                           </button>
                         );
                       })}
@@ -712,8 +789,7 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                                 : 'bg-[#161c28] border-stone-700/80 text-stone-300 hover:border-stone-500'
                             }`}
                           >
-                            <div className="text-xs font-medium truncate">{w.label}</div>
-                            <div className="text-[10px] text-stone-400">{w.category}</div>
+                            <WeaponLabel weapon={w} />
                           </button>
                         );
                       })}

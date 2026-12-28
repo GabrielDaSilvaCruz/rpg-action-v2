@@ -166,33 +166,36 @@ export interface RigConfig {
 
 export type HeroLineage = 'human' | 'elf' | 'orc' | 'dwarf' | 'halfling' | 'drow' | 'tiefling' | 'aasimar' | 'goblin';
 export type QuaterniusRaceId = `${HeroLineage}_${'male' | 'female'}`;
-export type HeroAdornment = 'none' | 'diadem' | 'antlers' | 'goggles';
+export type RelicStyle = 'sun' | 'skull' | 'frost';
+export type HeroAdornment = RelicStyle | 'none' | 'diadem' | 'antlers' | 'goggles' | 'astral' | 'crimson' | 'bone' | 'eclipse';
+export type Regalia = RelicStyle | 'astral' | 'crimson' | 'bone' | 'eclipse' | 'obsidian';
 
 export type QuaterniusOutfitStyle = 'none' | 'ranger' | 'peasant';
 
 export interface ModularEquipmentConfig {
   /** Corpo base / raca do personagem modular Quaternius */
   race?: QuaterniusRaceId;
-  physique?: 'original' | 'heroic' | 'bold';
+  physique?: 'original' | 'heroic' | 'bold' | 'athletic';
   hairTint?: string;
   tunicTint?: string;
   legTint?: string;
   scarfTint?: string;
   adornment?: HeroAdornment;
+  regalia?: Regalia;
   /** Tom de pele para humanos ('light' | 'dark') */
   skinTone?: 'light' | 'dark';
-  /** Penteado acoplado na cabeca ('none' | 'hair_long' | 'hair_parted' | 'hair_buns' | 'hair_buzzed' | 'hair_buzzed_female') */
+  /** Penteado acoplado na cabeca ('none' | 'hair_long' | 'hair_braid' | 'hair_parted' | 'hair_buns' | 'hair_buzzed' | 'hair_buzzed_female') */
   hair?: string;
   /** Barba acoplada na cabeca */
   beard?: boolean;
   /** Esconder chifres do Elfo */
   hideHorns?: boolean;
   /** Estilo do peitoral / armadura superior */
-  torso?: QuaterniusOutfitStyle;
+  torso?: QuaterniusOutfitStyle | 'short';
   /** Estilo das mangas / bracos */
   arms?: QuaterniusOutfitStyle;
   /** Estilo das calcas */
-  legs?: QuaterniusOutfitStyle;
+  legs?: QuaterniusOutfitStyle | 'short';
   /** Estilo das botas */
   boots?: QuaterniusOutfitStyle;
   /** Capuz modular */
@@ -476,7 +479,10 @@ export interface WildlifeTarget {
   z: number;
 }
 
+export type Spell = 'fire' | 'water' | 'wind' | 'poison';
+
 export interface BowShot {
+  spell?: Spell;
   attackerId: string;
   sceneId: string;
   camera: number[];
@@ -486,6 +492,7 @@ export interface BowShot {
 }
 
 export interface AttackEffectEvent {
+  spell?: Spell;
   arrow?: { fromY: number; toY: number; arc: number; flightMs: number; charge: number; contact: boolean };
   wildlifeHit?: { id: string; kind: 'bird' | 'fish'; name: string };
   id: string;
@@ -904,6 +911,8 @@ export type ServerMessage =
   | {
       type: 'bow:impact';
       payload: {
+        spell?: Spell;
+        healed?: number;
         sceneId: string;
         targetName: string;
         damage: number;

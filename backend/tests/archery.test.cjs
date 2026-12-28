@@ -39,6 +39,9 @@ test('a primeira criatura, o terreno e a cobertura ao lado da mão bloqueiam o t
   assert.equal(traceArrow(board, actor, shot).targetId, undefined);
   board.tiles = {};
   board.miniatures.cover = { id: 'cover', x: 5, z: 5, isPropOnly: true, collisionWidth: 0.5, rotationY: 0.1 };
+  // A narrow unidentified prop is estimated at 0.5 m, below the shot.
+  assert.equal(traceArrow(board, actor, shot).targetId, monster.id);
+  board.miniatures.cover.assetName = 'Parede';
   const stopped = traceArrow(board, actor, shot);
   assert.equal(stopped.targetId, undefined);
   assert.ok(stopped.toZ < 5);
@@ -61,6 +64,9 @@ test('somente pelas costas e agachado ou contra um alvo deitado', () => {
 test('trocar de arma, sentar, trabalhar e ficar sem munição impedem o disparo', () => {
   const { actor } = hunt();
   assert.ok(canShoot(actor));
+  assert.ok(canShoot({ ...actor, modularEquipment: { leftHandWeapon: 'bow_skull' } }));
+  assert.ok(canShoot({ ...actor, modularEquipment: { rightHandWeapon: 'bow_skull' } }));
+  assert.ok(!canShoot({ ...actor, modularEquipment: { rightHandWeapon: 'bow_skull_fake' } }));
   assert.ok(canShoot({ ...actor, modularEquipment: { rightHandWeapon: 'bow_dark' } }));
   for (const patch of [{ pose: 'sitting' }, { pose: 'lying' }, { hp: 0 }, { activityPose: 'mining' }, { modularEquipment: {} }])
     assert.ok(!canShoot({ ...actor, ...patch }));
@@ -129,4 +135,79 @@ test('alvo pode sair da trajetória, e um alvo já alertado não recebe outra su
   shoot();
   t.mock.timers.tick(1000);
   assert.equal(monster.hp, 10);
+});
+
+test('somente conjuradores lançam os quatro elementos, com validação da mira, recarga e sem gastar flechas', t => {
+  const { actor, monster, board, shoot, events } = game(t);
+  shoot({ spell: 'fire' });
+  assert.equal(actor.inventory[0].quantity, 2);
+  actor.modularEquipment = { rightHandWeapon: 'staff_astral' };
+  for (const spell of ['ice', 'toString', '', null, ['fire']]) shoot({ spell });
+  shoot({ spell: 'fire', direction: [0,0,0] });
+  assert.ok(!events.some(event => event.type === 'attack:triggered'));
+  assert.ok(!canShoot(actor));
+  assert.ok(canShoot({ ...actor, modularEquipment: {}, sheet: { classOrRole: 'Mago' } }, 'fire'));
+  assert.ok(canShoot({ ...actor, modularEquipment: { regalia: 'bone' } }, 'poison'));
+  board.combat = { active: true, phase: 'turns', sceneId: 'forest', turn: { miniId: 'x' }, entries: [{ miniId: actor.id }] };
+  shoot({ spell: 'fire' });
+  assert.equal(board.combat.turn.attacks, undefined);
+  board.combat.turn.miniId = actor.id;
+  shoot({ spell: 'fire', charge: 40 });
+  shoot({ spell: 'water' });
+  t.mock.timers.tick(1000);
+  shoot({ spell: 'wind' });
+  assert.equal(board.combat.turn.attacks, 1);
+  assert.equal(actor.inventory[0].quantity, 2);
+  assert.equal(monster.hp, 8);
+  assert.equal(events.filter(event => event.type === 'attack:triggered').length, 1);
+});
+
+test('água cura somente após contato e respeita o máximo de vida', t => {
+  const { actor, monster, shoot } = game(t);
+  actor.modularEquipment = { rightHandWeapon: 'staff_ruby' };
+  actor.inventory = [];
+  actor.maxHp = 37;
+  shoot({ spell: 'water', direction: [1,0,0] });
+  t.mock.timers.tick(1000);
+  assert.equal(actor.hp, 35);
+  shoot({ spell: 'water' });
+  assert.equal(monster.hp, 24);
+  t.mock.timers.tick(900);
+  assert.equal(monster.hp, 14);
+  assert.equal(actor.hp, 37);
+});
+
+test('veneno acompanha a vítima por três pulsos e para quando ela muda de cena', t => {
+  const { actor, monster, shoot } = game(t);
+  actor.modularEquipment = { regalia: 'bone' };
+  shoot({ spell: 'poison' });
+  t.mock.timers.tick(650);
+  assert.equal(monster.hp, 17);
+  monster.x += 3;
+  for (let i = 1; i <= 3; i++) {
+    t.mock.timers.tick(1000);
+    assert.equal(monster.hp, 17 - 3 * i);
+  }
+  monster.x -= 3;
+  shoot({ spell: 'poison' });
+  t.mock.timers.tick(600);
+  assert.equal(monster.hp, 1);
+  monster.sceneId = 'elsewhere';
+  t.mock.timers.tick(4000);
+  assert.equal(monster.hp, 1);
+});
+
+test('vento viaja em linha reta, mais rápido e longe, mas não atravessa paredes', () => {
+  const { actor, board, monster, shot } = hunt();
+  const wind = { ...shot, spell: 'wind' };
+  const path = traceArrow(board, actor, wind);
+  assert.equal(path.arrow.arc, 0);
+  assert.ok(path.arrow.flightMs < traceArrow(board, actor, shot).arrow.flightMs);
+  board.tiles['5,7'] = { collision: true };
+  assert.equal(traceArrow(board, actor, wind).targetId, undefined);
+  board.tiles = {};
+  delete board.miniatures[monster.id];
+  const straight = { ...shot, direction: [0,0,1] };
+  assert.ok(traceArrow(board, actor, { ...straight, spell: 'wind' }).toZ >
+    traceArrow(board, actor, { ...straight, spell: 'fire' }).toZ + 7);
 });

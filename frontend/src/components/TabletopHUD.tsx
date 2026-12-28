@@ -2495,7 +2495,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               type="button"
               onClick={() => onSetToolMode('game')}
               aria-pressed={toolMode === 'game'}
-              title="Modo Game · W/S para andar, A/D para girar e Shift para correr. Com arco, segure o botão direito para mirar e puxe e solte o esquerdo para disparar."
+              title="Modo Game · W/S para andar, A/D para girar e Shift para correr. Com arco ou magia, mire com o botão direito e segure e solte o esquerdo para disparar. Use 1–4 para trocar de magia."
               className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
                 toolMode === 'game'
                   ? 'bg-emerald-500/25 text-emerald-300 font-semibold'
@@ -6114,6 +6114,13 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 <p className="text-stone-300">• <strong>Botão direito + arrastar:</strong> girar câmera</p>
                 <p className="text-stone-300">• <strong>Scroll:</strong> aproximar / afastar zoom</p>
                 <p className="text-stone-300">• <strong>Botão Ombro:</strong> visão 3ª pessoa seguindo seu herói</p>
+              </div>
+              <div className="rounded-xl border border-amber-800/50 bg-[#0b0e14] p-3 space-y-1">
+                <p className="font-semibold text-violet-200">Magias no Modo Game</p>
+                <p>Use um mago ou equipe um cajado. Se tiver um arco equipado, guarde-o na mochila.</p>
+                <p>Segure o botão direito para mirar. Escolha com a roda do mouse ou com as teclas <strong>1–4</strong>.</p>
+                <p>Segure o esquerdo para carregar e solte para lançar. Soltar o direito primeiro cancela.</p>
+                <p>1 Fogo · Dano intenso. 2 Água · Cura você ao acertar. 3 Vento · Maior alcance. 4 Veneno · Dano por três segundos.</p>
               </div>
               <div className="rounded-xl border border-amber-800/50 bg-[#0b0e14] p-3 space-y-1">
                 <p className="font-semibold text-amber-200">Arco e caça no Modo Game</p>

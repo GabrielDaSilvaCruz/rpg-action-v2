@@ -20,8 +20,9 @@ import {
   isQuaterniusModularUrl,
   QUATERNIUS_WEAPONS,
 } from '../engine/modularCharacter';
+import { isRelic, RELIC_ARMOR } from '../engine/heroLineages';
 import { ModelPreview3D } from './ModelPreview3D';
-import { ARROW_BATCH, ARROW_RECIPE, arrowCount, craftArrows, equippedBow } from '../utils/archery';
+import { ARROW_BATCH, ARROW_RECIPE, arrowCount, craftArrows, equippedBow, usesMagic } from '../utils/archery';
 import { countItem } from '../utils/inventory';
 
 interface InventoryModalProps {
@@ -63,15 +64,29 @@ type OutfitPartKey =
   | 'bracers'
   | 'belts'
   | 'kneepads'
+  | 'regalia'
+  | 'adornment'
   | 'scarfTint';
 
 function buildWornOutfitItems(eq: ModularEquipmentConfig): InventoryItem[] {
   const items: InventoryItem[] = [];
+  for (const key of ['regalia', 'adornment'] as const) {
+    const style = eq[key];
+    if (!isRelic(style)) continue;
+    const piece = key === 'regalia' ? 'Manto' : 'Elmo';
+    items.push({
+      id: `eq-cloth-${key}-${style}`,
+      name: RELIC_ARMOR[style].name.replace('Armadura', piece),
+      kind: 'armor',
+      quantity: 1,
+      armorPatch: { [key]: style },
+    });
+  }
   const styleLabel = (s?: string) => (s === 'ranger' ? 'de Armadura' : 'Leve');
   if (eq.torso && eq.torso !== 'none') {
     items.push({
       id: `eq-cloth-torso-${eq.torso}`,
-      name: eq.torso === 'ranger' ? 'Peitoral de Armadura' : 'Túnica de Tecido',
+      name: eq.torso === 'short' ? 'Top Bordado' : eq.torso === 'ranger' ? 'Peitoral de Armadura' : 'Túnica de Tecido',
       kind: 'armor',
       quantity: 1,
       armorPatch: { torso: eq.torso },
@@ -91,7 +106,7 @@ function buildWornOutfitItems(eq: ModularEquipmentConfig): InventoryItem[] {
   if (eq.legs && eq.legs !== 'none') {
     items.push({
       id: `eq-cloth-legs-${eq.legs}`,
-      name: eq.legs === 'ranger' ? 'Calças Reforçadas' : 'Calças de Tecido',
+      name: eq.legs === 'short' ? 'Short de Couro' : eq.legs === 'ranger' ? 'Calças Reforçadas' : 'Calças de Tecido',
       kind: 'armor',
       quantity: 1,
       armorPatch: { legs: eq.legs },
@@ -191,6 +206,10 @@ function buildUnequipArmorPatch(
   for (const key of Object.keys(patch) as OutfitPartKey[]) {
     if (key === 'torso' || key === 'arms' || key === 'legs' || key === 'boots') {
       out[key] = 'none';
+    } else if (key === 'regalia') {
+      out.regalia = undefined;
+    } else if (key === 'adornment') {
+      out.adornment = 'none';
     } else if (key === 'scarfTint') {
       out.scarfTint = '';
     } else if (
@@ -429,7 +448,11 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         notify(`Tirou ${item.name} e guardou na bolsa.`);
       } else {
         onUpdateMini(mini.id, {
-          modularEquipment: { ...currentEq, ...item.armorPatch },
+          modularEquipment: {
+            ...currentEq, ...item.armorPatch,
+            ...(item.armorPatch.regalia ? { pauldrons: false, scarfTint: '' } : {}),
+            ...(item.armorPatch.adornment ? { hood: false } : {}),
+          },
           actionAnim: { kind: 'interact', seq: Date.now() },
         });
         notify(`Vestiu ${item.name}!`);
@@ -646,7 +669,11 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         }
       }
       onUpdateMini(mini.id, {
-        modularEquipment: { ...currentEq, ...UNDRESS_PATCH },
+        modularEquipment: {
+          ...currentEq, ...UNDRESS_PATCH,
+          ...(isRelic(currentEq.regalia) ? { regalia: undefined } : {}),
+          ...(isRelic(currentEq.adornment) ? { adornment: 'none' } : {}),
+        },
         inventory: nextInv,
         actionAnim: { kind: 'interact', seq: Date.now() },
       });
@@ -1045,7 +1072,9 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                 </span>
               ))}
               <div className="mt-1 text-[11px]">
-                {equippedBow(mini)
+                {usesMagic(mini)
+                  ? 'Magias · Mire com o botão direito ou LT. Escolha com 1–4, roda do mouse ou ← → do controle. Segure e solte o esquerdo ou RT para lançar.'
+                  : equippedBow(mini)
                   ? 'Modo Game · Segure o direito ou LT para mirar. Puxe e solte o esquerdo ou RT para atirar. Agache e acerte por trás para surpreender.'
                   : 'Equipe um arco em uma das mãos. O comerciante vende arcos, flechas e tábuas.'}
               </div>

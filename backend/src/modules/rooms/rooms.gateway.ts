@@ -46,7 +46,7 @@ import {
   voiceFor,
 } from './npc-ai/npc-personality';
 import { canMiniOccupy } from './npc-ai/collision';
-import { BowShot, canShoot, spendArrow, surprisedBy, traceArrow } from './archery';
+import { BowShot, canShoot, spellDamage, spendArrow, surprisedBy, traceArrow } from './archery';
 import type { MiniatureData, RoomScene, RoomState } from './npc-ai/npc-ai.types';
 import { limitNpcSpeech } from './npc-ai/npc-speech-policy';
 
@@ -816,9 +816,12 @@ export class RoomsGateway
   /** Disparo manual no modo Game. O dano só entra quando a flecha chega ao alvo. */
   private shootBow(room: RoomEntity, session: ClientSession, shot: BowShot) {
     const actor = room.miniatures?.[shot?.attackerId];
-    if (!canShoot(actor) || (session.user.role !== 'gm' &&
+    const spell = shot?.spell;
+    if (!canShoot(actor, spell) || (session.user.role !== 'gm' &&
         !this.ownsCombatant(session, actor) && (actor.ownerName || actor.sheet?.isMonster))) {
-      return this.sendError(session, 'Equipe um arco e fique em pé ou agachado para atirar.');
+      return this.sendError(session, spell !== undefined
+        ? 'Equipe um cajado ou manto mágico e fique em pé ou agachado para conjurar.'
+        : 'Equipe um arco e fique em pé ou agachado para atirar.');
     }
     const sceneId = this.combatSceneOf(room, actor);
     if (shot.sceneId !== sceneId) return;
@@ -833,12 +836,12 @@ export class RoomsGateway
     const timers = this.bowTimers.get(room) ?? new Map();
     this.bowTimers.set(room, timers);
     if ((timers.get(actor.id)?.nextShot ?? 0) > now) return;
-    const inventory = spendArrow(actor.inventory);
-    if (!inventory) return this.sendError(session, 'Sem flechas. Fabrique mais no inventário.');
+    const inventory = spell ? null : spendArrow(actor.inventory);
+    if (!spell && !inventory) return this.sendError(session, 'Sem flechas. Fabrique mais no inventário.');
     const path = traceArrow(this.combatBoardOf(room, sceneId), actor, shot);
     if (!path) return this.sendError(session, 'Mira inválida. Aproxime a câmera do personagem.');
     timers.set(actor.id, { nextShot: now + 650, alertUntil: now + 12000 });
-    this.broadcastMiniPatch(room, actor, { inventory });
+    if (inventory) this.broadcastMiniPatch(room, actor, { inventory });
     if (combat) {
       combat.turn.attacks = (combat.turn.attacks || 0) + 1;
       this.broadcastCombat(room);
@@ -857,12 +860,12 @@ export class RoomsGateway
         );
       }
     }
-    const surprise = Boolean(target && !combat && !(timers.get(target.id)?.alertUntil > now) &&
+    const surprise = Boolean(!spell && target && !combat && !(timers.get(target.id)?.alertUntil > now) &&
       surprisedBy(actor, target));
     const effect = {
       ...path,
       wildlifeHit,
-      id: `arrow-${actor.id}-${now}`, sceneId, timestamp: now,
+      spell, id: `${spell || 'arrow'}-${actor.id}-${now}`, sceneId, timestamp: now,
       attackerId: actor.id, attackerName: actor.name, targetName: target?.name || wildlifeHit?.name,
     };
     this.broadcast(room.roomId, { type: 'attack:triggered', payload: { sceneId, effect } });
@@ -973,27 +976,43 @@ export class RoomsGateway
 
     if (!target) return;
     timers.set(target.id, { ...timers.get(target.id), alertUntil: now + 12000 });
-    const damage = Math.round(4 + 10 * path.arrow.charge) * (surprise ? 2 : 1);
-    setTimeout(() => {
+    const damage = spell ? spellDamage(spell, path.arrow.charge)
+      : Math.round(4 + 10 * path.arrow.charge) * (surprise ? 2 : 1);
+    const applyHit = (amount: number, pulse = 0) => {
+      const initial = pulse === 0;
       const victim = room.miniatures?.[target.id];
-      if (!victim || victim.dead || victim.hp <= 0 || this.combatSceneOf(room, victim) !== sceneId ||
-          Math.hypot(victim.x - path.toX, victim.z - path.toZ) > 0.4 * (victim.footprint || 1) * (victim.scaleMultiplier || 1)) return;
-      const remaining = victim.hp - damage;
+      if (!victim || victim.dead || victim.hp <= 0 || this.combatSceneOf(room, victim) !== sceneId) return;
+      if (initial && Math.hypot(victim.x - path.toX, victim.z - path.toZ) >
+          0.4 * (victim.footprint || 1) * (victim.scaleMultiplier || 1)) return;
+      const remaining = victim.hp - amount;
       this.broadcastMiniPatch(room, victim, { hp: Math.max(0, remaining) });
       if (remaining <= 0) this.dropToZero(room, victim, -remaining);
+      const source = room.miniatures?.[actor.id];
+      const sameScene = source && this.combatSceneOf(room, source) === sceneId;
+      let healed = 0;
+      if (spell === 'water' && sameScene && !source.dead && source.hp > 0 && source.maxHp > source.hp) {
+        healed = Math.min(source.maxHp - source.hp, 1 + Math.round(3 * path.arrow.charge));
+        this.broadcastMiniPatch(room, source, { hp: source.hp + healed });
+      }
       if (room.combat?.active && room.combat.sceneId === sceneId) this.broadcastCombat(room);
       if (session.ws.readyState === WebSocket.OPEN) {
-        session.ws.send(JSON.stringify({ type: 'bow:impact', payload: { sceneId, targetName: victim.name, damage, surprise } }));
+        session.ws.send(JSON.stringify({ type: 'bow:impact', payload: {
+          sceneId, targetName: victim.name, damage: amount, surprise, spell, healed,
+        } }));
       }
-      const source = room.miniatures?.[actor.id];
-      if (!source || this.combatSceneOf(room, source) !== sceneId) return;
+      if (spell === 'poison' && pulse < 3 && remaining > 0) {
+        const tick = 1 + Math.round(2 * path.arrow.charge);
+        setTimeout(() => applyHit(tick, pulse + 1), 1000);
+      }
+      if (!sameScene || !initial) return;
       this.rememberBattle(room.roomId, { ...effect, targetId: victim.id, targetName: victim.name });
       if (remaining > 0) {
         this.noteCombatEnemy(room, actor.id, victim.id);
         if (!victim.sheet?.isMonster) this.startCombatFromFight(room, actor.id, victim.id, false);
         this.getNpcAi(room.roomId).notifyAttack(effect);
       }
-    }, path.arrow.flightMs);
+    };
+    setTimeout(() => applyHit(damage), path.arrow.flightMs);
   }
 
   // ---- Ataque no combate: declara (arma + alvo) -> rola acerto -> rola dano ----

@@ -9,7 +9,25 @@ export interface WildlifeTarget {
   z: number;
 }
 
+const spells = {
+  fire:   { base: 6, power: 10, range: 19, speed: 25 },
+  water:  { base: 4, power: 6, range: 19, speed: 24 },
+  wind:   { base: 5, power: 7, range: 27, speed: 40 },
+  poison: { base: 3, power: 4, range: 17, speed: 21 },
+};
+export type Spell = keyof typeof spells;
+
+export function isSpell(value: unknown): value is Spell {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(spells, value);
+}
+
+export function spellDamage(spell: Spell, charge: number) {
+  const { base, power } = spells[spell];
+  return Math.round(base + power * charge);
+}
+
 export interface BowShot {
+  spell?: Spell;
   attackerId: string;
   sceneId: string;
   camera: number[];
@@ -32,11 +50,16 @@ export function spendArrow(inventory: Stack[]): Stack[] | null {
   return next;
 }
 
-export function canShoot(mini: MiniatureData) {
-  const eq = mini?.modularEquipment as { leftHandWeapon?: string; rightHandWeapon?: string };
+export function canShoot(mini: MiniatureData, spell?: Spell) {
+  const eq = mini?.modularEquipment as { leftHandWeapon?: string; rightHandWeapon?: string; regalia?: string };
+  const hands = [eq?.leftHandWeapon, eq?.rightHandWeapon];
+  const bow = hands.some(id => /^bow_(wooden|recurve|golden|dark|skull)$/.test(id || ''));
+  const magic = hands.some(id => id === 'staff_astral' || id === 'staff_ruby') ||
+    ['astral', 'crimson', 'bone'].includes(eq?.regalia || '') ||
+    /^(mag[oa]|brux[oa]|feiticeir[oa]|necromante|conjurador[a]?|wizard|mage)\b/i.test(String(mini?.sheet?.classOrRole || '').trim());
   return mini && !mini.isPropOnly && !mini.dead && mini.hp > 0 && !mini.activityPose && !mini.activityTarget &&
     (!mini.pose || mini.pose === 'standing' || mini.pose === 'crouching') &&
-    [eq?.leftHandWeapon, eq?.rightHandWeapon].some(id => /^bow_(wooden|recurve|golden|dark)$/.test(id || ''));
+    (spell === undefined ? bow : isSpell(spell) && magic && !bow);
 }
 
 export function surprisedBy(actor: MiniatureData, target: MiniatureData) {
@@ -197,12 +220,14 @@ export function traceArrow(board: RoomState, actor: MiniatureData, shot: BowShot
   if (Math.abs(Math.hypot(dx, dy, dz) - 1) > 0.01 ||
       Math.hypot(cx - actor.x, cy - fromY, cz - actor.z) > 5) return null;
   const charge = Math.max(0, Math.min(1, shot.charge));
-  const range = 5 + 13 * charge;
+  if (shot.spell !== undefined && !isSpell(shot.spell)) return null;
+  const spell = shot.spell && spells[shot.spell];
+  const range = spell ? 9 + (spell.range - 9) * charge : 5 + 13 * charge;
   const wildlifeMaxRange = 7 + 16 * charge;
 
   // Valida alvo de fauna (pássaro no céu ou peixe na água) enviado pela mira 3D.
   let validWildlife: WildlifeTarget | null = null;
-  const wt = shot.wildlifeTarget;
+  const wt = spell ? undefined : shot.wildlifeTarget;
   if (
     wt &&
     (wt.kind === 'bird' || wt.kind === 'fish') &&
@@ -297,8 +322,8 @@ export function traceArrow(board: RoomState, actor: MiniatureData, shot: BowShot
   }
   const distance = Math.hypot(vx, vy, vz);
   if (distance < 0.05) return null;
-  const flight = distance / (10 + charge * 13);
-  const arc = 4.9 * flight * flight;
+  const flight = distance / (spell ? spell.speed : 10 + charge * 13);
+  const arc = spell ? 0 : 4.9 * flight * flight;
   const steps = Math.ceil(distance / 0.04);
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;

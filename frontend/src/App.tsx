@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
-import { canAim } from './utils/archery';
+import { ROLL_SECONDS } from './utils/rollMotion';
+import { canAim, SPELLS, usesMagic } from './utils/archery';
 import {
   computeBedApproachPlan,
   computeSeatApproachPlan,
@@ -635,6 +636,7 @@ export default function App() {
   const cloudInitializedRef = useRef<boolean>(false);
   const roomStateRef = useRef<RoomState>(roomState);
   roomStateRef.current = roomState;
+  const localRollRef = useRef<{ id: string; seq: number } | null>(null);
   const viewportMoveRef = useRef<
     ((id: string, x: number, z: number, rotationY: number, drivenSpeed?: number) => void) | null
   >(null);
@@ -2022,9 +2024,10 @@ export default function App() {
           }
 
           case 'bow:impact': {
-            const { sceneId, targetName, damage, surprise } = msg.payload;
+            const { sceneId, targetName, damage, surprise, spell, healed } = msg.payload;
             if (viewSceneIdRef.current === sceneId) {
-              showPickupBanner(`${surprise ? 'Surpresa! ' : ''}${targetName} · −${damage} PV`);
+              const prefix = spell ? SPELLS[spell].name + ' · ' : surprise ? 'Surpresa! ' : '';
+              showPickupBanner(`${prefix}${targetName} · −${damage} PV${healed ? ' · Cura +' + healed + ' PV' : ''}`);
             }
             break;
           }
@@ -2782,6 +2785,9 @@ export default function App() {
         delete pendingMiniMovesRef.current[id];
         cancelPendingWsMove(id);
         delete lastWsMoveSentPayloadRef.current[id];
+      }
+      if (patch.actionAnim?.kind === 'roll' && toolModeRef.current === 'game') {
+        localRollRef.current = { id, seq: patch.actionAnim.seq };
       }
       const nextMini: MiniatureData = { ...existing, ...patch };
       if (role === 'gm') {
@@ -6093,6 +6099,7 @@ export default function App() {
       }
 
       if (gathering && e.key !== 'Enter') return;
+      if (e.key === '1' && document.querySelector('[data-spell-bar]:not([hidden])')) return;
       if ((e.key === 'g' || e.key === 'G') && !e.ctrlKey && !e.metaKey && !e.altKey && !roomStateRef.current.combat?.active) {
         const rs = roomStateRef.current;
         const sid = viewSceneIdRef.current;
@@ -6155,7 +6162,7 @@ export default function App() {
           minis.find((m) => !m.isPropOnly && (m.sceneId || 'scene-default') === sid && !m.sheet?.isMonster);
         if (actor && actor.pose !== 'sitting' && actor.pose !== 'lying') {
           const now = Date.now();
-          if (now - lastRollTriggerAtRef.current >= 700) {
+          if (now - lastRollTriggerAtRef.current >= ROLL_SECONDS * 1000) {
             lastRollTriggerAtRef.current = now;
             e.preventDefault();
             handleUpdateMini(actor.id, {
@@ -6341,7 +6348,9 @@ export default function App() {
 
         const uiOpen = hasBlockingGamepadUi(ctx.inLobby);
         const combatActive = !ctx.inLobby && Boolean(roomStateRef.current.combat?.active);
-        const bowAim = toolModeRef.current === 'game' && ltPressed && canAim(resolveActiveActor() ?? undefined);
+        const aimActor = toolModeRef.current === 'game' && ltPressed ? resolveActiveActor() ?? undefined : undefined;
+        const bowAim = canAim(aimActor);
+        const magicAim = bowAim && usesMagic(aimActor);
 
         if (uiOpen) {
           // === MODO MENU / MODAL / INVENTÁRIO / FICHA / DIÁLOGO / LOBBY ===
@@ -6387,8 +6396,8 @@ export default function App() {
           if (rtJust && !bowAim) dispatchKey('1'); // Ataque principal
           if (ltJust && !bowAim) dispatchKey('3'); // Habilidade 3
           if (justPressed(1)) dispatchKey('b'); // Cancelar ataque
-          if (justPressed(4) || justPressed(14)) dispatchKey('ArrowLeft'); // Alvo anterior
-          if (justPressed(5) || justPressed(15)) dispatchKey('ArrowRight'); // Próximo alvo
+          if (justPressed(4) || (!magicAim && justPressed(14))) dispatchKey('ArrowLeft'); // Alvo anterior
+          if (justPressed(5) || (!magicAim && justPressed(15))) dispatchKey('ArrowRight'); // Próximo alvo
           if (justPressed(9) || justPressed(13)) dispatchKey('p'); // Passar turno
           if (justPressed(11)) dispatchKey('c'); // Alternar câmera cinematográfica
           if (justPressed(12)) dispatchKey('i'); // Inventário
@@ -6444,7 +6453,7 @@ export default function App() {
               ctx.runInteractTarget();
             } else if (actor && isGame) {
               const nowMs = Date.now();
-              if (nowMs - lastRollTriggerAtRef.current >= 700) {
+              if (nowMs - lastRollTriggerAtRef.current >= ROLL_SECONDS * 1000) {
                 lastRollTriggerAtRef.current = nowMs;
                 ctx.handleUpdateMini(actor.id, {
                   pose: 'standing',
@@ -6564,10 +6573,10 @@ export default function App() {
           if (justPressed(13)) {
             toggleGameAndBoardMode();
           }
-          if (justPressed(14)) {
+          if (!magicAim && justPressed(14)) {
             handleRollDiceRef.current?.(20, 0, 1, 'd20 Rápido');
           }
-          if (justPressed(15)) {
+          if (!magicAim && justPressed(15)) {
             dispatchKey('h');
           }
         }
@@ -7137,6 +7146,7 @@ export default function App() {
         }}
         onSelectAnnotation={setSelectedAnnotationId}
         onMoveMini={handleMoveMini}
+        localRollRef={localRollRef}
         imperativeMoveRef={viewportMoveRef}
         onDeleteMini={handleDeleteMini}
         onPaintTile={handlePaintTile}
@@ -7350,6 +7360,7 @@ export default function App() {
                   <li><strong className="text-[#f0d58c]">{gpLabels.cancel}:</strong> Cambalhota / Levantar / Fechar</li>
                   <li><strong className="text-[#f0d58c]">{gpLabels.actionY}:</strong> Sacar / Guardar espada e escudo</li>
                   <li><strong className="text-[#f0d58c]">{gpLabels.rt}:</strong> Atacar alvo próximo</li>
+                  <li><strong className="text-[#f0d58c]">Magias</strong> · Mire com {gpLabels.lt}, escolha com ← → e segure e solte {gpLabels.rt} para lançar</li>
                   <li><strong className="text-[#f0d58c]">Arco</strong> · Segure {gpLabels.lt} para mirar, puxe e solte {gpLabels.rt} para disparar</li>
                   <li><strong className="text-[#f0d58c]">{gpLabels.rb}:</strong> Câmera Ombro ↔ 1ª Pessoa</li>
                   <li><strong className="text-[#f0d58c]">{gpLabels.back} / Seta ↓:</strong> Modo Game ↔ Tabuleiro</li>

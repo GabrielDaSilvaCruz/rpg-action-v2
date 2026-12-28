@@ -76,8 +76,8 @@ async function renderGlbHeadshot(mini: MiniatureData): Promise<string | null> {
         ...getDefaultModularConfig(race),
         ...(mini.modularEquipment || {}),
         // Sem armas na mão no retrato para não cobrir o rosto
-        rightWeapon: 'none',
-        leftWeapon: 'none',
+        rightHandWeapon: 'none',
+        leftHandWeapon: 'none',
       };
       root = await assembleQuaterniusCharacter(baseRaw, cfg, baseUrl, loadScene, false);
     } else if (mini.remoteUrl) {

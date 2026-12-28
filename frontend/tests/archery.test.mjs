@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import { hooks, hero } from './models.mjs';
-const { ARROW, arrowCount, canAim, craftArrows, BowInput } = await import('../src/utils/archery.ts');
+const { ARROW, arrowCount, canAim, craftArrows, BowInput, usesMagic, ELEMENTS } = await import('../src/utils/archery.ts');
 const { createArcheryVisual } = await import('../src/engine/archeryVisual.ts');
+const { createSpellVisual } = await import('../src/engine/spellVisual.ts');
 const { findInteractTarget } = await import('../src/utils/interactTargets.ts');
 hooks.deregister();
 
@@ -42,9 +43,9 @@ test('segurar, cancelar e soltar não disparam em duplicidade nem sem flechas', 
   assert.equal(bow.release(2950, 1), 0.5);
 });
 
-test('os quatro arcos funcionam em qualquer mão e a caça abatida pode ser coletada', () => {
+test('os cinco arcos funcionam em qualquer mão e a caça abatida pode ser coletada', () => {
   const actor = { id: 'a', sceneId: 'forest', x: 0, z: 0, hp: 10, pose: 'crouching' };
-  for (const id of ['bow_wooden', 'bow_recurve', 'bow_golden', 'bow_dark']) {
+  for (const id of ['bow_wooden', 'bow_recurve', 'bow_golden', 'bow_dark', 'bow_skull']) {
     for (const hand of ['leftHandWeapon', 'rightHandWeapon']) {
       const hero = { ...actor, modularEquipment: { [hand]: id } };
       assert.ok(canAim(hero));
@@ -116,3 +117,73 @@ for (const race of ['human_male', 'elf_female', 'dwarf_male']) {
     animation.dispose();
   });
 }
+
+test('o arco da cripta preserva a caveira na flecha em voo sem mudar outros disparos', () => {
+  const scene = new THREE.Group();
+  const archery = createArcheryVisual(scene);
+  const pose = id => archery.pose(undefined, new THREE.Vector3(), new THREE.Vector3(0,0,1),
+    id, false, 1, 1, 1, 1, true);
+  const effect = { fromX: 0, fromZ: 0, toX: 0, toZ: 8,
+    arrow: { fromY: 1, toY: 1, arc: 1, charge: 1, contact: false, flightMs: 400 } };
+  pose('bow_skull');
+  const loaded = archery.bow.getObjectByName('Flecha da Cripta');
+  assert.ok(loaded.visible && loaded.getObjectByName('Caveira'));
+  archery.fire(effect, 0, 'bow_skull');
+  pose('bow_wooden');
+  assert.equal(loaded.visible, false);
+  archery.fire(effect, 10, 'bow_wooden');
+  assert.ok(scene.children[1].getObjectByName('Caveira'));
+  assert.equal(scene.children[2].getObjectByName('Caveira'), undefined);
+  archery.step(420, () => assert.fail('não houve contato'));
+  assert.equal(scene.children.length, 1);
+  archery.dispose();
+});
+
+test('magos podem mirar sem munição, e o arco equipado tem prioridade', () => {
+  const actor = { hp: 15, sheet: { classOrRole: 'Mago' }, inventory: [] };
+  assert.ok(usesMagic(actor) && canAim(actor));
+  assert.ok(!canAim({ ...actor, pose: 'sitting' }));
+  assert.ok(!canAim({ ...actor, activityTarget: 'mining' }));
+  assert.ok(!usesMagic({ ...actor, modularEquipment: { leftHandWeapon: 'bow_skull' } }));
+  assert.ok(!canAim({ hp: 15, sheet: { classOrRole: 'Guerreiro' } }));
+  for (const modularEquipment of [{ regalia: 'bone' }, { regalia: 'crimson' },
+    { rightHandWeapon: 'staff_ruby' }, { rightHandWeapon: 'staff_astral' }]) {
+    assert.ok(canAim({ hp: 15, modularEquipment }));
+  }
+});
+
+test('os quatro feitiços acompanham a mão, restauram a pose e terminam no ponto do servidor', async () => {
+  const { body, visual, ctl } = await hero('human_male');
+  const scene = new THREE.Group();
+  const magic = createSpellVisual(scene);
+  body.position.set(5, .4, 3);
+  body.rotation.y = .87;
+  const dir = new THREE.Vector3(0, .23, 1).applyQuaternion(body.quaternion).normalize();
+  const hand = visual.getObjectByName('hand_l');
+  for (const spell of ELEMENTS) {
+    ctl.setCrouching(spell === 'water');
+    for (let i = 0; i < 50; i++) ctl.stepMixer(1/60);
+    const rest = hand.getWorldPosition(new THREE.Vector3());
+    magic.pose('hero', visual, body.position, dir, spell, spell === 'water', 1, 1, 1, 1, 1300);
+    const grip = hand.localToWorld(new THREE.Vector3(0,.085,.015));
+    assert.ok(Math.abs(grip.distanceTo(magic.palm.position) - .13) < .01);
+    const event = { spell, attackerId: 'hero', fromX: 5, fromZ: 3, toX: 10, toZ: 8,
+      arrow: { fromY: 1.6, toY: 1.3, charge: 1, arc: 0, contact: true, flightMs: 300 } };
+    magic.fire(event, 0);
+    magic.restore(true);
+    assert.ok(hand.getWorldPosition(new THREE.Vector3()).distanceTo(rest) < 1e-6);
+    const projectile = scene.children[1];
+    let hits = 0;
+    const hit = () => hits++;
+    magic.step(150, hit);
+    assert.ok(projectile.position.distanceTo(magic.palm.position.clone().lerp(new THREE.Vector3(10,1.3,8),.5)) < .001);
+    assert.equal(hits, 0);
+    magic.step(300, hit);
+    assert.ok(projectile.position.distanceTo(new THREE.Vector3(10,1.3,8)) < .001);
+    magic.step(800, hit);
+    assert.equal(hits, 1);
+    assert.equal(scene.children.length, 1);
+  }
+  magic.dispose();
+  assert.equal(scene.children.length, 0);
+});
