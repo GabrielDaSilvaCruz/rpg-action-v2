@@ -793,6 +793,9 @@ export class RoomsGateway
       const active = c.turn ? room.miniatures?.[c.turn.miniId] : null;
       return `Em combate: não é a sua vez${active ? ` (agora é a vez de ${active.name})` : ''}.`;
     }
+    if (c.action && c.action.stage !== 'done') {
+      return 'Em combate: aguarde a ação atual terminar.';
+    }
     if (typeof mini.hp === 'number' && mini.hp <= 0) {
       return 'Caído com 0 PV: role a salvaguarda contra a morte.';
     }
@@ -2324,8 +2327,8 @@ export class RoomsGateway
                 break;
               }
             }
-            // Combate por turnos: jogador só anda na própria vez e até o deslocamento.
-            if (existing && !isGm && typeof x === 'number' && typeof z === 'number') {
+            // Combate por turnos: ninguém move um combatente fora da vez nem acima do deslocamento.
+            if (existing && !existing.isPropOnly && typeof x === 'number' && typeof z === 'number') {
               const blocked = this.combatMoveBlock(room, existing, x, z);
               if (blocked) {
                 this.sendError(session, blocked);

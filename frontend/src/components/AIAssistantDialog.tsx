@@ -716,16 +716,18 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
       <section
         role="dialog"
         aria-labelledby="ai-assistant-title"
-        className="pointer-events-auto flex w-full flex-col overflow-hidden rounded-2xl border border-stone-700 bg-[#11151d] text-stone-100 shadow-2xl"
+        className="dw-modal pointer-events-auto flex w-full flex-col overflow-hidden text-stone-100"
       >
-        <header className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-3 sm:px-4 py-3">
+        <header className="dw-modal-header shrink-0 flex items-center justify-between gap-2 px-4 py-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <Bot className="h-5 w-5 text-amber-300 shrink-0" />
+            <div className="grid h-8 w-8 shrink-0 place-items-center rounded border border-[#d9be83]/40 bg-[#d9be83]/12 text-[#f4dfac]">
+              <Bot className="h-4 w-4" />
+            </div>
             <div className="min-w-0">
-              <h2 id="ai-assistant-title" className="text-sm font-bold truncate">
-                Assistente de RPG com IA
+              <h2 id="ai-assistant-title" className="font-display text-sm font-bold uppercase tracking-[0.09em] text-[#f6e6be] truncate">
+                Assistente IA
               </h2>
-              <p className="text-[11px] text-stone-400 truncate">
+              <p className="text-[11px] text-[#b8ad97] truncate">
                 Sessões, cenários e fichas
                 {roomState ? ` · Mapa ${roomState.cols}×${roomState.rows}` : ''}
               </p>

@@ -86,7 +86,7 @@ export const BoardContextMenu: React.FC<BoardContextMenuProps> = ({
       aria-label="Menu de acoes do mapa"
       onContextMenu={(e) => e.preventDefault()}
       style={{ left, top }}
-      className="fixed z-40 w-60 bg-[#12161e] border border-stone-700/80 rounded-xl shadow-2xl p-1.5 text-xs text-stone-200 select-none"
+      className="dw-dialogue fixed z-40 w-60 p-1.5 text-xs text-stone-200 select-none"
     >
       {/* Header */}
       <div className="px-2.5 py-1.5 border-b border-stone-800 mb-1 flex items-center justify-between gap-2">

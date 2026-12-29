@@ -70,8 +70,7 @@ export function DiceRollToast({ recentRolls }: DiceRollToastProps) {
 
   return (
     <div
-      className="pointer-events-none fixed right-4 top-[78px] z-[48] min-w-[260px] max-w-[340px] rounded-[3px] border border-[#c4a363]/80 px-3.5 py-2.5 shadow-[0_14px_34px_rgba(0,0,0,0.88)] select-none"
-      style={{ backgroundColor: 'rgba(14, 13, 11, 0.96)' }}
+      className="dw-dialogue pointer-events-none fixed right-4 top-[78px] z-[48] min-w-[260px] max-w-[340px] px-3.5 py-2.5 select-none"
     >
       <div className="flex items-center gap-3">
         {/* Quadro do resultado final limpo (sem ícone em cima do total) */}

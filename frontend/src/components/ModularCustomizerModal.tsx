@@ -53,8 +53,20 @@ const OUTFIT_STYLES: Array<{ id: QuaterniusOutfitStyle; label: string }> = [
 function WeaponLabel({ weapon }: { weapon: QuaterniusWeaponOption }) {
   return (
     <>
-      {weapon.icon && <img src={weapon.icon} alt="" className="w-full h-16 rounded-md bg-[#151a28] object-contain mb-1" />}
-      <div className="text-xs font-medium">{weapon.label}</div>
+      {weapon.icon && (
+        <div className="mb-1.5 flex h-20 w-full items-center justify-center overflow-hidden rounded-md border border-[#d9be83]/20 bg-[#151a28]">
+          <img
+            src={weapon.icon}
+            alt=""
+            width={192}
+            height={192}
+            loading="lazy"
+            decoding="async"
+            className="h-full w-full object-contain"
+          />
+        </div>
+      )}
+      <div className="text-xs font-semibold leading-tight truncate">{weapon.label}</div>
       <div className="text-[10px] text-stone-400">{weapon.category}</div>
     </>
   );
@@ -177,33 +189,34 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-3"
+      className="dw-backdrop fixed inset-0 z-[120] flex items-center justify-center p-2 sm:p-3"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-4xl max-h-[92dvh] bg-[#10141d] border border-amber-500/40 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-stone-100"
+        className="dw-modal w-full max-w-4xl max-h-[92dvh] flex flex-col overflow-hidden text-stone-100"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="shrink-0 flex items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-stone-800 bg-[#151b27]">
+        {/* Header estilo Dragonwilds */}
+        <div className="dw-modal-header shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 shrink-0 rounded-lg bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-300">
+            <div className="w-8 h-8 shrink-0 rounded bg-[#d9be83]/14 border border-[#d9be83]/45 flex items-center justify-center text-[#f4dfac]">
               <Swords className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-bold text-amber-200 leading-tight truncate">
-                {titleOverride || `Armadura & Armas Modulares — ${mini.name}`}
+              <h3 className="font-display text-sm sm:text-base font-bold uppercase tracking-[0.1em] text-[#f6e6be] leading-tight truncate">
+                {titleOverride || `Personalizar Herói — ${mini.name}`}
               </h3>
-              <p className="text-[11px] text-stone-400 truncate">
-                {raceMeta.label} · Quaternius CC0 · Arraste a prévia para girar
+              <p className="text-[11px] text-[#b8ad97] truncate">
+                {raceMeta.label} · Arraste a prévia 3D para girar
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 shrink-0 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 cursor-pointer"
+            className="flex items-center gap-1.5 px-2 py-1 shrink-0 rounded text-[#b8ad97] hover:text-[#fff3d2] hover:bg-white/[0.06] cursor-pointer transition-colors"
           >
+            <span className="dw-kbd hidden sm:inline-flex">ESC</span>
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -211,7 +224,7 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
         {/* Body */}
         <div className="flex-1 min-h-0 flex flex-col overflow-y-auto md:flex-row md:overflow-hidden">
           {/* Left: Live 3D Preview + Animation Tester */}
-          <div className="w-full md:w-[300px] lg:w-[320px] shrink-0 p-3 sm:p-4 border-b md:border-b-0 md:border-r border-stone-800 flex flex-col items-center gap-3 bg-[#0c1018] md:overflow-y-auto">
+          <div className="dw-rail w-full md:w-[300px] lg:w-[320px] shrink-0 p-3 sm:p-4 border-b md:border-b-0 md:border-r flex flex-col items-center gap-3 md:overflow-y-auto">
             <ModelPreview3D
               key={`mod-preview-${attackNonce}`}
               format="glb"
@@ -301,29 +314,32 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
 
           {/* Right: Controls */}
           <div className="flex-1 min-w-0 flex flex-col md:min-h-0 md:overflow-hidden">
-            {/* Tabs */}
-            <div className="flex flex-wrap gap-1.5 px-3 sm:px-4 pt-3 pb-2 border-b border-stone-800 bg-[#121722] shrink-0">
+            {/* Tabs estilo Dragonwilds */}
+            <div className="flex flex-wrap items-center gap-1 px-4 pt-2.5 pb-0 border-b border-[#d9be83]/20 bg-black/25 shrink-0" role="tablist">
               {[
-                { id: 'weapons' as const, label: 'Armas & Escudo', icon: Swords },
+                { id: 'weapons' as const, label: 'Armas', icon: Swords },
                 { id: 'armor' as const, label: 'Armadura', icon: Shield },
                 { id: 'body' as const, label: 'Raça & Cabelo', icon: User },
-                { id: 'presets' as const, label: 'Heróis prontos', icon: Sparkles },
-              ].map((t) => {
+                { id: 'presets' as const, label: 'Heróis', icon: Sparkles },
+              ].map((t, idx) => {
                 const Icon = t.icon;
+                const active = tab === t.id;
                 return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setTab(t.id)}
-                    className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
-                      tab === t.id
-                        ? 'bg-amber-600/25 border-amber-500 text-amber-200'
-                        : 'bg-[#171d29] border-stone-700/70 text-stone-300 hover:border-stone-500'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    {t.label}
-                  </button>
+                  <React.Fragment key={t.id}>
+                    {idx > 0 && <span className="text-[9px] text-[#d9be83]/35 px-1 select-none">◇</span>}
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setTab(t.id)}
+                      className={`dw-tab flex items-center gap-1.5 px-2.5 py-2 text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                        active ? 'dw-tab-active' : ''
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      {t.label}
+                    </button>
+                  </React.Fragment>
                 );
               })}
             </div>
@@ -801,23 +817,23 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
           </div>
         </div>
 
-        {/* Footer */}
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 px-3 sm:px-4 py-3 border-t border-stone-800 bg-[#151b27]">
-          <div className="text-[11px] text-stone-400">
-            Arma e armadura sincronizam para todos os jogadores na sala.
+        {/* Footer estilo Dragonwilds */}
+        <div className="dw-modal-footer shrink-0 flex flex-wrap items-center justify-between gap-2.5 px-4 sm:px-5 py-3">
+          <div className="text-[11px] text-[#b8ad97]">
+            Visual e equipamento sincronizam em tempo real para toda a mesa.
           </div>
-          <div className="flex flex-wrap items-center gap-2 ml-auto">
+          <div className="flex flex-wrap items-center gap-2.5 ml-auto">
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-[#1a2130] border border-stone-700 text-stone-300 hover:text-white cursor-pointer"
+              className="dw-btn px-4 py-2 text-xs cursor-pointer"
             >
               Cancelar
             </button>
             <button
               type="button"
               onClick={handleSave}
-              className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 cursor-pointer shadow-lg shadow-amber-900/30"
+              className="dw-btn-primary flex items-center gap-1.5 px-5 py-2 text-xs cursor-pointer"
             >
               <Check className="w-4 h-4" />
               {confirmLabel || 'Aplicar na Mesa'}

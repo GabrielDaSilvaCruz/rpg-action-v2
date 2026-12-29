@@ -31,6 +31,12 @@ export function combatBlockReason(
       ? 'Em combate: só dá para atacar na sua vez.'
       : `Em combate: não é a sua vez${active ? ` (agora é a vez de ${active.name})` : ''}.`;
   }
+  if (c.action && c.action.stage !== 'done') {
+    return 'Em combate: aguarde a ação atual terminar.';
+  }
+  if (typeof mini.hp === 'number' && mini.hp <= 0) {
+    return 'Caído com 0 PV: role a salvaguarda contra a morte.';
+  }
   if (kind === 'attack') {
     return (turn.attacks || 0) >= 1 ? 'Você já atacou neste turno. Passe a vez.' : null;
   }
@@ -56,6 +62,44 @@ export function combatMoveLeft(state: RoomState): number | null {
     Math.abs(Math.round(mini.z) - Math.round(turn.z))
   );
   return Math.max(0, turn.moveMax - used);
+}
+
+export interface CombatMovementSummary {
+  miniId: string;
+  originX: number;
+  originZ: number;
+  moveMax: number;
+  movesUsed: number;
+  movesLeft: number;
+  pct: number;
+  exhausted: boolean;
+}
+
+/** Resumo completo do limite de caminhada no turno atual (HUD + anel 3D). */
+export function combatMovementSummary(state: RoomState): CombatMovementSummary | null {
+  const c = state.combat;
+  const turn = c?.active && c.phase === 'turns' ? c.turn : null;
+  if (!turn) return null;
+  const moveMax = Math.max(0, Math.round(turn.moveMax || 0));
+  const originX = Math.round(turn.x);
+  const originZ = Math.round(turn.z);
+  const mini = state.miniatures?.[turn.miniId];
+  const rawUsed = mini
+    ? Math.max(Math.abs(Math.round(mini.x) - originX), Math.abs(Math.round(mini.z) - originZ))
+    : 0;
+  const movesUsed = Math.min(moveMax, rawUsed);
+  const movesLeft = Math.max(0, moveMax - movesUsed);
+  const pct = moveMax > 0 ? Math.round((movesLeft / moveMax) * 100) : 0;
+  return {
+    miniId: turn.miniId,
+    originX,
+    originZ,
+    moveMax,
+    movesUsed,
+    movesLeft,
+    pct,
+    exhausted: movesLeft <= 0,
+  };
 }
 
 const RANGED_NAME_RE =

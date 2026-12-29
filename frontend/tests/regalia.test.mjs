@@ -4,11 +4,19 @@ import { access } from 'node:fs/promises';
 import * as THREE from 'three';
 import { hooks, load, normalizeAndDimensionModel } from './models.mjs';
 
-const { assembleQuaterniusCharacter, getRaceUrl, QUATERNIUS_PRESETS, RELIC_WEAPONS } =
+const { assembleQuaterniusCharacter, getRaceUrl, QUATERNIUS_PRESETS, QUATERNIUS_WEAPONS, RELIC_WEAPONS } =
   await import('../src/engine/modularCharacter.ts');
 const { CURATED_3D_CATALOG } = await import('../src/utils/assetCatalog.ts');
 const { arrowCount } = await import('../src/utils/archery.ts');
 hooks.deregister();
+
+test('todas as armas modulares possuem prévia de imagem válida em public/', async () => {
+  assert.ok(QUATERNIUS_WEAPONS.length >= 37);
+  for (const weapon of QUATERNIUS_WEAPONS) {
+    assert.ok(weapon.icon && weapon.icon.endsWith('.webp'), `arma sem ícone: ${weapon.id}`);
+    await access(new URL('../public' + weapon.icon, import.meta.url));
+  }
+});
 
 test('relíquias têm miniaturas, malhas válidas e itens coletáveis compatíveis com o inventário', async () => {
   const arrow = CURATED_3D_CATALOG.find(item => item.id === 'q-item-arrow-skull');

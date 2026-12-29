@@ -91,7 +91,7 @@ export const VoiceVideoDock: React.FC<VoiceVideoDockProps> = ({
 
   return (
     <div
-      className={`fixed bottom-3 right-3 sm:bottom-4 sm:right-4 z-40 max-w-[94vw] sm:max-w-xl transition-all duration-300 ${className}`}
+      className={`voice-video-dock fixed bottom-2.5 right-2.5 sm:bottom-4 sm:right-4 z-40 max-w-[94vw] sm:max-w-xl transition-all duration-200 ${className}`}
     >
       {/* Toast de Erro de Permissão / Dispositivo */}
       {errorMessage && (
@@ -108,18 +108,19 @@ export const VoiceVideoDock: React.FC<VoiceVideoDockProps> = ({
       )}
 
       {/* Dock Container */}
-      <div className="bg-[#0b0e14]/96 border border-stone-800/80 shadow-[0_12px_40px_rgba(0,0,0,0.65)] rounded-2xl overflow-hidden text-stone-200">
+      <div className="dw-hud-pill overflow-hidden text-stone-200">
         {/* Barra de Título / Controle Rápido */}
-        <div className="flex items-center justify-between px-3.5 py-2 bg-gradient-to-r from-[#121620] via-[#0d1017] to-[#121620] border-b border-stone-800/60 select-none">
-          <div className="flex items-center gap-2">
-            <span className="relative flex h-2.5 w-2.5">
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 sm:px-3.5 sm:py-2 border-b border-[#d9be83]/20 select-none">
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <span className="relative flex h-2.5 w-2.5 shrink-0">
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
               <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
             </span>
             <span className="text-xs font-semibold tracking-wide text-stone-200 flex items-center gap-1.5">
-              <span>Voz & Vídeo</span>
-              <span className="text-[10px] text-stone-400 font-mono-tabular bg-stone-800/80 px-1.5 py-0.5 rounded">
-                {users.length} {users.length === 1 ? 'presente' : 'presentes'}
+              <span className="hidden sm:inline">Voz & Vídeo</span>
+              <span className="text-[10px] text-stone-400 font-mono-tabular bg-stone-800/80 px-1.5 py-0.5 rounded whitespace-nowrap">
+                {users.length}
+                <span className="hidden sm:inline"> {users.length === 1 ? 'presente' : 'presentes'}</span>
               </span>
             </span>
           </div>

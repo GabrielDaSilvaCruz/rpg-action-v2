@@ -1307,18 +1307,20 @@ export const RigMapperModal: React.FC<RigMapperModalProps> = ({
     : null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-3">
-      <div className="w-full max-w-5xl h-[min(92dvh,760px)] max-h-[92dvh] bg-[#12161f] border border-stone-700/80 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-stone-100">
+    <div className="dw-backdrop fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-3">
+      <div className="dw-modal w-full max-w-5xl h-[min(92dvh,760px)] max-h-[92dvh] flex flex-col overflow-hidden text-stone-100">
         {/* Header */}
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 sm:py-3 border-b border-stone-800 bg-[#161b26]">
+        <div className="dw-modal-header shrink-0 flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-4 py-3">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <Bone className="w-5 h-5 text-sky-400 shrink-0" />
+            <div className="grid h-8 w-8 shrink-0 place-items-center rounded border border-[#d9be83]/40 bg-[#d9be83]/12 text-[#f4dfac]">
+              <Bone className="w-4 h-4" />
+            </div>
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-white truncate">
-                Mapear Rig / Esqueleto 3D — {mini.name}
+              <h2 className="font-display text-sm font-bold uppercase tracking-[0.09em] text-[#f6e6be] truncate">
+                Esqueleto 3D — {mini.name}
               </h2>
-              <p className="text-[11px] text-stone-400 truncate">
-                Posicione as juntas sobre o modelo (como no Mixamo/Meshy) e teste as animações de RPG
+              <p className="text-[11px] text-[#b8ad97] truncate">
+                Posicione as juntas sobre o modelo e teste as animações
               </p>
             </div>
           </div>

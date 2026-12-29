@@ -90,45 +90,63 @@ export const RELIC_WEAPONS: QuaterniusWeaponOption[] = [
   relicWeapon('bow_skull', 'Arco da Cripta', 'bow'),
 ];
 
+function standardWeapon(
+  id: string,
+  label: string,
+  category: string,
+  kind: WeaponKind,
+  hands: { allowRight?: boolean; allowLeft?: boolean }
+): QuaterniusWeaponOption {
+  return {
+    id,
+    label,
+    category,
+    kind,
+    url: `${QUATERNIUS_BASE_PATH}/weapons/${id}.glb`,
+    icon: `/ui/weapons/${id}.webp`,
+    ...hands,
+  };
+}
+
 export const QUATERNIUS_WEAPONS: QuaterniusWeaponOption[] = [
   ...RELIC_WEAPONS,
-  { id: 'staff_astral', label: 'Cajado do Astrolábio', category: 'Cajados', kind: 'staff', url: `${QUATERNIUS_BASE_PATH}/weapons/staff_astral.glb`, allowRight: true },
-  { id: 'staff_ruby', label: 'Cajado de Rubi', category: 'Cajados', kind: 'staff', url: `${QUATERNIUS_BASE_PATH}/weapons/staff_ruby.glb`, allowRight: true },
+  standardWeapon('staff_astral', 'Cajado do Astrolábio', 'Cajados', 'staff', { allowRight: true }),
+  standardWeapon('staff_ruby', 'Cajado de Rubi', 'Cajados', 'staff', { allowRight: true }),
   // Espadas
-  { id: 'sword_iron', label: 'Espada Longa', category: 'Espadas', kind: 'sword', url: `${QUATERNIUS_BASE_PATH}/weapons/sword_iron.glb`, allowRight: true, allowLeft: true },
-  { id: 'sword_broad', label: 'Espada Larga', category: 'Espadas', kind: 'sword', url: `${QUATERNIUS_BASE_PATH}/weapons/sword_broad.glb`, allowRight: true, allowLeft: true },
-  { id: 'sword_great', label: 'Espada Grande', category: 'Espadas', kind: 'sword', url: `${QUATERNIUS_BASE_PATH}/weapons/sword_great.glb`, allowRight: true },
-  { id: 'claymore', label: 'Claymore', category: 'Espadas', kind: 'sword', url: `${QUATERNIUS_BASE_PATH}/weapons/claymore.glb`, allowRight: true },
-  { id: 'sword_golden', label: 'Espada Dourada', category: 'Espadas', kind: 'sword', url: `${QUATERNIUS_BASE_PATH}/weapons/sword_golden.glb`, allowRight: true, allowLeft: true },
-  { id: 'sword_bronze', label: 'Espada de Bronze', category: 'Espadas', kind: 'sword', url: `${QUATERNIUS_BASE_PATH}/weapons/sword_bronze.glb`, allowRight: true, allowLeft: true },
+  standardWeapon('sword_iron', 'Espada Longa', 'Espadas', 'sword', { allowRight: true, allowLeft: true }),
+  standardWeapon('sword_broad', 'Espada Larga', 'Espadas', 'sword', { allowRight: true, allowLeft: true }),
+  standardWeapon('sword_great', 'Espada Grande', 'Espadas', 'sword', { allowRight: true }),
+  standardWeapon('claymore', 'Claymore', 'Espadas', 'sword', { allowRight: true }),
+  standardWeapon('sword_golden', 'Espada Dourada', 'Espadas', 'sword', { allowRight: true, allowLeft: true }),
+  standardWeapon('sword_bronze', 'Espada de Bronze', 'Espadas', 'sword', { allowRight: true, allowLeft: true }),
   // Adagas
-  { id: 'dagger', label: 'Adaga', category: 'Adagas', kind: 'dagger', url: `${QUATERNIUS_BASE_PATH}/weapons/dagger.glb`, allowRight: true, allowLeft: true },
-  { id: 'dagger_curved', label: 'Adaga Curva', category: 'Adagas', kind: 'dagger', url: `${QUATERNIUS_BASE_PATH}/weapons/dagger_curved.glb`, allowRight: true, allowLeft: true },
+  standardWeapon('dagger', 'Adaga', 'Adagas', 'dagger', { allowRight: true, allowLeft: true }),
+  standardWeapon('dagger_curved', 'Adaga Curva', 'Adagas', 'dagger', { allowRight: true, allowLeft: true }),
   // Machados
-  { id: 'axe_battle', label: 'Machado de Batalha', category: 'Machados', kind: 'axe', url: `${QUATERNIUS_BASE_PATH}/weapons/axe_battle.glb`, allowRight: true, allowLeft: true },
-  { id: 'axe_double', label: 'Machado Duplo', category: 'Machados', kind: 'axe', url: `${QUATERNIUS_BASE_PATH}/weapons/axe_double.glb`, allowRight: true },
-  { id: 'axe_hand', label: 'Machadinha', category: 'Machados', kind: 'axe', url: `${QUATERNIUS_BASE_PATH}/weapons/axe_hand.glb`, allowRight: true, allowLeft: true },
-  { id: 'axe_bronze', label: 'Machado de Bronze', category: 'Machados', kind: 'axe', url: `${QUATERNIUS_BASE_PATH}/weapons/axe_bronze.glb`, allowRight: true, allowLeft: true },
+  standardWeapon('axe_battle', 'Machado de Batalha', 'Machados', 'axe', { allowRight: true, allowLeft: true }),
+  standardWeapon('axe_double', 'Machado Duplo', 'Machados', 'axe', { allowRight: true }),
+  standardWeapon('axe_hand', 'Machadinha', 'Machados', 'axe', { allowRight: true, allowLeft: true }),
+  standardWeapon('axe_bronze', 'Machado de Bronze', 'Machados', 'axe', { allowRight: true, allowLeft: true }),
   // Martelos & Lanças
-  { id: 'hammer_war', label: 'Martelo de Guerra', category: 'Martelos & Lanças', kind: 'hammer', url: `${QUATERNIUS_BASE_PATH}/weapons/hammer_war.glb`, allowRight: true },
-  { id: 'hammer_short', label: 'Martelo Curto', category: 'Martelos & Lanças', kind: 'hammer', url: `${QUATERNIUS_BASE_PATH}/weapons/hammer_short.glb`, allowRight: true, allowLeft: true },
-  { id: 'spear', label: 'Lança', category: 'Martelos & Lanças', kind: 'spear', url: `${QUATERNIUS_BASE_PATH}/weapons/spear.glb`, allowRight: true },
-  { id: 'scythe', label: 'Foice', category: 'Martelos & Lanças', kind: 'spear', url: `${QUATERNIUS_BASE_PATH}/weapons/scythe.glb`, allowRight: true },
-  { id: 'pickaxe_bronze', label: 'Picareta', category: 'Martelos & Lanças', kind: 'axe', url: `${QUATERNIUS_BASE_PATH}/weapons/pickaxe_bronze.glb`, allowRight: true },
+  standardWeapon('hammer_war', 'Martelo de Guerra', 'Martelos & Lanças', 'hammer', { allowRight: true }),
+  standardWeapon('hammer_short', 'Martelo Curto', 'Martelos & Lanças', 'hammer', { allowRight: true, allowLeft: true }),
+  standardWeapon('spear', 'Lança', 'Martelos & Lanças', 'spear', { allowRight: true }),
+  standardWeapon('scythe', 'Foice', 'Martelos & Lanças', 'spear', { allowRight: true }),
+  standardWeapon('pickaxe_bronze', 'Picareta', 'Martelos & Lanças', 'axe', { allowRight: true }),
   // Arcos
-  { id: 'bow_wooden', label: 'Arco de Madeira', category: 'Arcos', kind: 'bow', url: `${QUATERNIUS_BASE_PATH}/weapons/bow_wooden.glb`, allowRight: true, allowLeft: true },
-  { id: 'bow_recurve', label: 'Arco Recurvo', category: 'Arcos', kind: 'bow', url: `${QUATERNIUS_BASE_PATH}/weapons/bow_recurve.glb`, allowRight: true, allowLeft: true },
-  { id: 'bow_golden', label: 'Arco Dourado', category: 'Arcos', kind: 'bow', url: `${QUATERNIUS_BASE_PATH}/weapons/bow_golden.glb`, allowRight: true, allowLeft: true },
-  { id: 'bow_dark', label: 'Arco Sombrio', category: 'Arcos', kind: 'bow', url: `${QUATERNIUS_BASE_PATH}/weapons/bow_dark.glb`, allowRight: true, allowLeft: true },
+  standardWeapon('bow_wooden', 'Arco de Madeira', 'Arcos', 'bow', { allowRight: true, allowLeft: true }),
+  standardWeapon('bow_recurve', 'Arco Recurvo', 'Arcos', 'bow', { allowRight: true, allowLeft: true }),
+  standardWeapon('bow_golden', 'Arco Dourado', 'Arcos', 'bow', { allowRight: true, allowLeft: true }),
+  standardWeapon('bow_dark', 'Arco Sombrio', 'Arcos', 'bow', { allowRight: true, allowLeft: true }),
   // Escudos
-  { id: 'shield_heater', label: 'Escudo Heráldico', category: 'Escudos', kind: 'shield', url: `${QUATERNIUS_BASE_PATH}/weapons/shield_heater.glb`, allowLeft: true },
-  { id: 'shield_heater_2', label: 'Escudo Heráldico II', category: 'Escudos', kind: 'shield', url: `${QUATERNIUS_BASE_PATH}/weapons/shield_heater_2.glb`, allowLeft: true },
-  { id: 'shield_round', label: 'Escudo Redondo', category: 'Escudos', kind: 'shield', url: `${QUATERNIUS_BASE_PATH}/weapons/shield_round.glb`, allowLeft: true },
-  { id: 'shield_round_2', label: 'Escudo Redondo II', category: 'Escudos', kind: 'shield', url: `${QUATERNIUS_BASE_PATH}/weapons/shield_round_2.glb`, allowLeft: true },
-  { id: 'shield_celtic', label: 'Escudo Celta Dourado', category: 'Escudos', kind: 'shield', url: `${QUATERNIUS_BASE_PATH}/weapons/shield_celtic.glb`, allowLeft: true },
-  { id: 'shield_wooden', label: 'Escudo de Madeira', category: 'Escudos', kind: 'shield', url: `${QUATERNIUS_BASE_PATH}/weapons/shield_wooden.glb`, allowLeft: true },
+  standardWeapon('shield_heater', 'Escudo Heráldico', 'Escudos', 'shield', { allowLeft: true }),
+  standardWeapon('shield_heater_2', 'Escudo Heráldico II', 'Escudos', 'shield', { allowLeft: true }),
+  standardWeapon('shield_round', 'Escudo Redondo', 'Escudos', 'shield', { allowLeft: true }),
+  standardWeapon('shield_round_2', 'Escudo Redondo II', 'Escudos', 'shield', { allowLeft: true }),
+  standardWeapon('shield_celtic', 'Escudo Celta Dourado', 'Escudos', 'shield', { allowLeft: true }),
+  standardWeapon('shield_wooden', 'Escudo de Madeira', 'Escudos', 'shield', { allowLeft: true }),
   // Utilitário
-  { id: 'torch', label: 'Tocha', category: 'Utilitário', kind: 'torch', url: `${QUATERNIUS_BASE_PATH}/weapons/torch.glb`, allowRight: true, allowLeft: true },
+  standardWeapon('torch', 'Tocha', 'Utilitário', 'torch', { allowRight: true, allowLeft: true }),
 ];
 
 export const QUATERNIUS_ARMOR_TINTS = [

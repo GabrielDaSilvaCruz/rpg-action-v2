@@ -410,15 +410,6 @@ const BASE_STYLES: { id: BaseStyle; label: string }[] = [
   { id: 'royal', label: 'Base Real' },
 ];
 
-const FINISHES: { id: MiniFinish; label: string }[] = [
-  { id: 'stone', label: 'Pedra de Xadrez' },
-  { id: 'resin', label: 'Resina 3D' },
-  { id: 'bronze', label: 'Bronze' },
-  { id: 'gold', label: 'Ouro' },
-  { id: 'arcane', label: 'Arcano' },
-  { id: 'original', label: 'Manter Textura Original' },
-];
-
 const MINI_COLORS = ['#d97706', '#0ea5e9', '#10b981', '#ef4444', '#a855f7', '#a8a29e'];
 
 const ANNOTATION_KINDS: { id: AnnotationKind; label: string }[] = [
@@ -609,6 +600,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   useEffect(() => {
     if (toolMode === 'game' && prevToolModeRef.current !== 'game') {
       setDockCollapsed(true);
+      setGmTab('play');
     }
     prevToolModeRef.current = toolMode;
   }, [toolMode]);
@@ -618,6 +610,18 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [showTerrainModal, setShowTerrainModal] = useState(false);
   const [showCatalogModal, setShowCatalogModal] = useState(false);
   const [quickActivityOpen, setQuickActivityOpen] = useState(false);
+  const [showSceneObjectsModal, setShowSceneObjectsModal] = useState(false);
+  const [showMusicLibraryModal, setShowMusicLibraryModal] = useState(false);
+  const [showAdjustSizeModal, setShowAdjustSizeModal] = useState(false);
+  const [showAdjustAppearanceModal, setShowAdjustAppearanceModal] = useState(false);
+  const [showAnnotationPickerModal, setShowAnnotationPickerModal] = useState(false);
+  const [showAnnotationListModal, setShowAnnotationListModal] = useState(false);
+  const [catalogMode, setCatalogMode] = useState<'table' | 'player-character'>('table');
+  const [newMapName, setNewMapName] = useState('');
+  const [newMapTemplate, setNewMapTemplate] = useState<string>('blank');
+  const [boardCols, setBoardCols] = useState(String(roomState?.cols || 16));
+  const [boardRows, setBoardRows] = useState(String(roomState?.rows || 16));
+  const [gmTab, setGmTab] = useState<'play' | 'map' | 'minis' | 'scale' | 'annotations' | 'music' | 'players'>('play');
 
   // Publica altura real do topo e do painel inferior para alinhar SurvivalHud,
   // botão de interação, mira e VoiceVideoDock sem sobreposições em qualquer tela.
@@ -687,24 +691,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       window.removeEventListener('pointerdown', onPointerDown, true);
     };
   }, [quickActivityOpen, dockCollapsed]);
-  const [showSceneObjectsModal, setShowSceneObjectsModal] = useState(false);
-  const [showMusicLibraryModal, setShowMusicLibraryModal] = useState(false);
-  const [showAdjustSizeModal, setShowAdjustSizeModal] = useState(false);
-  const [showAdjustAppearanceModal, setShowAdjustAppearanceModal] = useState(false);
-  const [showAnnotationPickerModal, setShowAnnotationPickerModal] = useState(false);
-  const [showAnnotationListModal, setShowAnnotationListModal] = useState(false);
-  const [catalogMode, setCatalogMode] = useState<'table' | 'player-character'>('table');
-  const [newMapName, setNewMapName] = useState('');
-  const [newMapTemplate, setNewMapTemplate] = useState<string>('blank');
-  const [boardCols, setBoardCols] = useState(String(roomState?.cols || 16));
-  const [boardRows, setBoardRows] = useState(String(roomState?.rows || 16));
-  const [gmTab, setGmTab] = useState<'map' | 'minis' | 'scale' | 'annotations' | 'music' | 'players'>('map');
-  const [assetSourceView, setAssetSourceView] = useState<'catalog' | 'import'>('import');
+  const [assetSourceView, setAssetSourceView] = useState<'catalog' | 'import'>('catalog');
   const [catalogFilter, setCatalogFilter] = useState<'all' | 'scenery' | CatalogCategory>('all');
   const charCount = Object.values(roomState?.miniatures || {}).filter((m) => !m.isPropOnly).length;
   const propCount = Object.values(roomState?.miniatures || {}).filter((m) => !!m.isPropOnly).length;
   const [previewCatalogId, setPreviewCatalogId] = useState<string>(CURATED_3D_CATALOG[0]?.id || '');
-  const [previewFinish, setPreviewFinish] = useState<MiniFinish>(CURATED_3D_CATALOG[0]?.finish || 'original');
   const [catalogRevision, setCatalogRevision] = useState(0);
   const [showHomologationEditor, setShowHomologationEditor] = useState(false);
   const [showSources, setShowSources] = useState(false);
@@ -783,7 +774,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   const [newMonsterAssetId, setNewMonsterAssetId] = useState<string>(
     MONSTER_SHEET_TEMPLATES[0].catalogAssetId || 'goblin-shaman'
   );
-  const [newMonsterFinish, setNewMonsterFinish] = useState<MiniFinish>('stone');
   const [newMonsterName, setNewMonsterName] = useState('');
   const [newMonsterTazoFile, setNewMonsterTazoFile] = useState<File | null>(null);
   const [newMonsterTazoPreview, setNewMonsterTazoPreview] = useState<string | null>(null);
@@ -1781,7 +1771,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     let remoteUrlField: string | undefined = catItem.url;
     let fixZUp = catItem.fixZUp;
     let showBase = catItem.showBase;
-    let finish: MiniFinish = newMonsterFinish || catItem.finish;
+    let finish: MiniFinish = catItem.finish || 'original';
 
     if (newMonsterTazoFile) {
       setCreatingMonsterTazo(true);
@@ -2317,7 +2307,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       <div ref={topBarRef} className="flex flex-wrap items-start justify-between gap-1.5 sm:gap-2 px-1">
         {/* Top-Left: Room, Role, Online & Mute + Multi-Map Bar diretamente abaixo com o mesmo design */}
         <div className="flex max-w-full flex-col gap-1 items-start">
-          <div className="pointer-events-auto flex max-w-full items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none px-2.5 py-1.5 bg-[#12161e]/95 border border-stone-700/60 rounded-xl shadow-lg">
+          <div className="dw-hud-pill pointer-events-auto flex max-w-full items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none px-2.5 py-1.5">
             <div className="flex items-center gap-1.5 pr-1.5 border-r border-stone-800">
               <img
                 src="/logo.png"
@@ -2468,7 +2458,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 type="button"
                 onClick={onStartCombat}
                 title="Iniciar combate por turnos com os personagens deste cenário (rola a iniciativa)"
-                className="flex items-center gap-1 px-2 py-0.5 text-xs font-semibold bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 text-stone-950 rounded-md shadow border border-amber-400/50 transition-all cursor-pointer whitespace-nowrap ml-0.5"
+                className="dw-btn-primary flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer whitespace-nowrap ml-0.5"
               >
                 <Swords className="w-3 h-3" />
                 <span className="hidden md:inline">Combate</span>
@@ -2477,7 +2467,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           </div>
 
           {/* Multi-Map Scene Selector Bar - Diretamente abaixo com o mesmo design do logo */}
-          <div className="pointer-events-auto flex items-center gap-1.5 px-2.5 py-1 bg-[#12161e]/95 border border-stone-700/60 rounded-xl shadow-lg text-xs overflow-x-auto max-w-full">
+          <div className="dw-hud-pill pointer-events-auto flex items-center gap-1.5 px-2.5 py-1 text-xs overflow-x-auto max-w-full">
             {(() => {
               const currentScene = Object.values(scenes || {}).find(
                 (scene) => scene.id === (activeSceneId || 'scene-default')
@@ -2553,7 +2543,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         {/* Top-Right: Camera Presets & Compact Smart Dice Roller */}
         <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 max-w-full ml-auto">
           {/* Alternância principal: mesa tática ou exploração livre */}
-          <div className="flex items-center p-0.5 bg-[#12161e]/95 border border-stone-700/60 rounded-xl shadow-sm text-xs">
+          <div className="dw-hud-pill flex items-center p-0.5 text-xs">
             <button
               type="button"
               disabled={toolMode === 'game' && Boolean(roomState?.combat?.active)}
@@ -2564,24 +2554,24 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   ? 'Modo Game mantido fixo durante a batalha'
                   : 'Modo Tabuleiro: seleção e movimentação tática'
               }
-              className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              className={`px-2.5 py-1 rounded transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                 toolMode !== 'game'
-                  ? 'bg-amber-500/25 text-amber-300 font-semibold'
-                  : 'text-stone-300 hover:text-white hover:bg-[#1f2633]'
+                  ? 'bg-[#d9be83]/20 text-[#f6e6be] font-semibold'
+                  : 'text-[#b8ad97] hover:text-[#fff3d2] hover:bg-white/[0.05]'
               }`}
             >
               Tabuleiro
             </button>
-            <span className="h-4 w-px bg-stone-700/80" aria-hidden="true" />
+            <span className="h-4 w-px bg-[#d9be83]/25" aria-hidden="true" />
             <button
               type="button"
               onClick={() => onSetToolMode('game')}
               aria-pressed={toolMode === 'game'}
               title="Modo Game · W/S para andar, A/D para girar e Shift para correr. Com arco ou magia, mire com o botão direito e segure e solte o esquerdo para disparar. Use 1–4 para trocar de magia."
-              className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+              className={`flex items-center gap-1 px-2.5 py-1 rounded transition-colors cursor-pointer ${
                 toolMode === 'game'
-                  ? 'bg-emerald-500/25 text-emerald-300 font-semibold'
-                  : 'text-stone-300 hover:text-white hover:bg-[#1f2633]'
+                  ? 'bg-emerald-500/20 text-emerald-200 font-semibold'
+                  : 'text-[#b8ad97] hover:text-[#fff3d2] hover:bg-white/[0.05]'
               }`}
             >
               <Gamepad2 className="w-3.5 h-3.5" />
@@ -2590,7 +2580,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
           </div>
 
           {/* Segmented Camera Presets */}
-          <div className="flex items-center p-0.5 bg-[#12161e]/95 border border-stone-700/60 rounded-xl shadow-sm text-xs">
+          <div className="dw-hud-pill flex items-center p-0.5 text-xs">
             {(role === 'gm' || playerPhotoMode) && toolMode !== 'game' && (
               <>
                 <button
@@ -2694,7 +2684,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
           {/* Compact Smart Dice Roller */}
           <div className="relative flex items-center">
-            <div className="flex items-center p-0.5 bg-[#12161e]/95 border border-stone-700/60 rounded-xl shadow-sm">
+            <div className="dw-hud-pill flex items-center p-0.5">
               <button
                 type="button"
                 onClick={() => onRollDice(20, diceModifier)}
@@ -2777,7 +2767,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
             {/* Floating Dice Palette Dropdown */}
             {dicePaletteOpen && (
-              <div className="absolute top-full right-0 mt-1.5 p-2.5 bg-[#0e121a]/98 backdrop-blur-md border border-stone-700/80 rounded-2xl shadow-2xl z-50 w-64 text-stone-200 animate-fade-in">
+              <div className="dw-dialogue absolute top-full right-0 mt-1.5 p-2.5 z-50 w-64 text-stone-200 animate-fade-in">
                 <div className="flex items-center justify-between pb-1.5 mb-2 border-b border-stone-800 text-xs font-semibold text-stone-300">
                   <span className="flex items-center gap-1.5 text-amber-400">
                     <Dices className="w-3.5 h-3.5" />
@@ -2849,9 +2839,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {/* Modal / Painel Flutuante do Histórico de Rolagens */}
       {showDiceLog && (
-        <div className="fixed top-14 right-4 w-88 max-w-[calc(100vw-2rem)] max-h-[75vh] bg-[#0e121a]/98 backdrop-blur-md border border-stone-700/80 rounded-2xl shadow-2xl z-50 flex flex-col pointer-events-auto animate-fade-in text-stone-200">
+        <div className="dw-modal fixed top-14 right-4 w-88 max-w-[calc(100vw-2rem)] max-h-[75vh] z-50 flex flex-col pointer-events-auto animate-fade-in text-stone-200 overflow-hidden">
           {/* Header */}
-          <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-stone-800">
+          <div className="dw-modal-header flex items-center justify-between px-3.5 py-2.5">
             <div className="flex items-center gap-2">
               <ScrollText className="w-4 h-4 text-amber-400" />
               <span className="font-display text-xs font-bold text-stone-200">
@@ -3038,7 +3028,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         )}
       </div>
 
-      {/* Collapsible Unified Bottom Control Dock */}
+      {/* Collapsible Unified Bottom Control Dock — Dragonwilds Game Bar */}
       <div
         ref={bottomDockRef}
         className={`flex flex-col w-full pointer-events-none ${
@@ -3048,55 +3038,264 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         <button
           type="button"
           onClick={() => setDockCollapsed((v) => !v)}
-          className="pointer-events-auto mb-1.5 flex items-center gap-1.5 px-3 py-1 bg-[#12161e]/95 border border-stone-700/70 rounded-t-lg text-xs text-stone-300 hover:text-amber-400 transition-colors cursor-pointer"
+          className="dw-hud-pill pointer-events-auto mb-1.5 flex items-center gap-2 px-3 py-1.5 text-xs text-[#e8dcc2] hover:border-[#f5e2b5]/70 hover:text-[#fff6dc] transition-colors cursor-pointer"
         >
-          {dockCollapsed ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          <span>
+          {dockCollapsed ? <ChevronUp className="w-3.5 h-3.5 text-[#e8cf94]" /> : <ChevronDown className="w-3.5 h-3.5 text-[#e8cf94]" />}
+          <span className="font-display text-[11px] font-semibold uppercase tracking-[0.1em]">
             {dockCollapsed ? (
               <>
                 <span className="sm:hidden">Painel</span>
-                <span className="hidden sm:inline">Mostrar Painel (H)</span>
+                <span className="hidden sm:inline">Menu do Jogo</span>
               </>
             ) : (
               <>
                 <span className="sm:hidden">Ocultar</span>
-                <span className="hidden sm:inline">Ocultar Painel (H)</span>
+                <span className="hidden sm:inline">Ocultar Menu</span>
               </>
             )}
           </span>
+          <span className="dw-kbd hidden sm:inline-flex">H</span>
         </button>
 
         {!dockCollapsed && (
-          <div className="pointer-events-auto min-h-0 w-full max-w-[1000px] max-h-[45dvh] overflow-y-auto bg-[#12161e]/95 border border-stone-700/70 rounded-xl shadow-2xl p-2 sm:p-3 lg:max-h-[50dvh]">
+          <div className="dw-dock pointer-events-auto min-h-0 w-full max-w-[1000px] max-h-[46dvh] overflow-y-auto p-2.5 sm:p-3.5 lg:max-h-[50dvh]">
             {role === 'gm' ? (
-              <div>
-                {/* GM Top Mode & Tab Strip */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-stone-800">
-                  <div className="flex flex-wrap items-center gap-1 p-0.5 bg-[#0b0e14] rounded-lg border border-stone-800 max-w-full">
+              <div className="space-y-2.5">
+                {/* GM Dragonwilds Navigation Strip (1 linha limpa com abas Cinzel + Desfazer/Refazer) */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#d9be83]/20">
+                  <div className="flex items-center gap-0.5 overflow-x-auto scrollbar-none" role="tablist">
+                    {[
+                      { id: 'play', label: 'Jogar' },
+                      { id: 'map', label: 'Mapa' },
+                      { id: 'minis', label: 'Objetos' },
+                      { id: 'scale', label: selectedMini ? `Ajustar · ${selectedMini.name.slice(0, 14)}` : 'Ajustar' },
+                      { id: 'annotations', label: 'Portais' },
+                      { id: 'music', label: 'Música' },
+                      { id: 'players', label: 'Mesa' },
+                    ].map((tab, idx) => {
+                      const active = gmTab === tab.id;
+                      return (
+                        <React.Fragment key={tab.id}>
+                          {idx > 0 && <span className="text-[9px] text-[#d9be83]/35 px-1 select-none">◇</span>}
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => setGmTab(tab.id as typeof gmTab)}
+                            className={`dw-tab px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
+                              active ? 'dw-tab-active' : ''
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0 ml-auto">
+                    <button
+                      type="button"
+                      disabled={!canUndo}
+                      onClick={onUndo}
+                      title={undoLabel ? `Desfazer: ${undoLabel} (Ctrl+Z)` : 'Desfazer (Ctrl+Z)'}
+                      aria-label="Desfazer (Ctrl+Z)"
+                      className="flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-[#d9be83]/20 bg-white/[0.03] text-[#e4d8bf] hover:border-[#d9be83]/55 hover:text-[#fff6dc] disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+                    >
+                      <Undo2 className="w-3.5 h-3.5 text-[#e8cf94]" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canRedo}
+                      onClick={onRedo}
+                      title={redoLabel ? `Refazer: ${redoLabel} (Ctrl+Y)` : 'Refazer (Ctrl+Y)'}
+                      aria-label="Refazer (Ctrl+Y)"
+                      className="flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-[#d9be83]/20 bg-white/[0.03] text-[#e4d8bf] hover:border-[#d9be83]/55 hover:text-[#fff6dc] disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+                    >
+                      <Redo2 className="w-3.5 h-3.5 text-[#b8ad97]" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Aba JOGAR: barra intuitiva estilo Dragonwilds/Fortnite também para o Mestre */}
+                {gmTab === 'play' && (
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                      {/* Ações do herói selecionado */}
+                      {selectedMini && !selectedMini.isPropOnly ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex items-center gap-2 rounded border border-[#d9be83]/30 bg-black/35 px-3 py-1.5">
+                            <span
+                              className="h-2.5 w-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: selectedMini.color }}
+                            />
+                            <span className="font-display text-xs font-semibold uppercase tracking-[0.08em] text-[#f6e6be]">
+                              {selectedMini.name}
+                            </span>
+                            <span className="font-mono-tabular text-[11px] text-emerald-300">
+                              {selectedMini.hp}/{selectedMini.maxHp} HP
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => setInventoryMiniId(selectedMini.id)}
+                            title="Abrir Bolsa (I)"
+                            className="dw-btn flex items-center gap-1.5 px-3 py-1.5 text-[11px] cursor-pointer"
+                          >
+                            <Backpack className="w-3.5 h-3.5 text-[#e8cf94]" />
+                            <span>Bolsa{(selectedMini.inventory?.length || 0) > 0 ? ` (${selectedMini.inventory!.length})` : ''}</span>
+                            <span className="dw-kbd hidden sm:inline-flex">I</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setModularCustomizerMiniId(selectedMini.id)}
+                            title="Personalizar armadura, roupas e armas"
+                            className="dw-btn flex items-center gap-1.5 px-3 py-1.5 text-[11px] cursor-pointer"
+                          >
+                            <Swords className="w-3.5 h-3.5 text-[#e8cf94]" />
+                            <span>Equipar</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => onOpenSheet(selectedMini.id)}
+                            title="Abrir Ficha do Personagem (F)"
+                            className="dw-btn-primary flex items-center gap-1.5 px-3.5 py-1.5 text-[11px] cursor-pointer"
+                          >
+                            <ScrollText className="w-3.5 h-3.5" />
+                            <span>Ficha</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="text-xs text-[#b8ad97]">
+                          Selecione um herói no mapa ou abra o catálogo para adicionar personagens.
+                        </div>
+                      )}
+
+                      {/* Atalhos rápidos de criação & combate */}
+                      <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCatalogMode('table');
+                            setCatalogFilter('character');
+                            setPreviewCatalogId(CURATED_3D_CATALOG[0]?.id || '');
+                            setShowCatalogModal(true);
+                          }}
+                          className="dw-btn flex items-center gap-1.5 px-3 py-1.5 text-[11px] cursor-pointer"
+                        >
+                          <Box className="w-3.5 h-3.5 text-[#e8cf94]" />
+                          <span>Catálogo</span>
+                        </button>
+                        <button
+                          ref={quickActivityBtnRef}
+                          type="button"
+                          onClick={() => setQuickActivityOpen((open) => !open)}
+                          title="Colocar rapidamente loja, forja, pesca, mineração, pomar ou fogueira"
+                          className={`dw-btn flex items-center gap-1.5 px-3 py-1.5 text-[11px] cursor-pointer ${
+                            quickActivityOpen ? 'dw-row-active text-[#fff6dc]' : ''
+                          }`}
+                        >
+                          <MapPin className="w-3.5 h-3.5 text-[#e8cf94]" />
+                          <span>Locais</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Poses rápidas + dicas de controles */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#d9be83]/15">
+                      {selectedMini && !selectedMini.isPropOnly ? (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {(
+                            [
+                              { pose: 'sitting' as const, label: 'Sentar', available: Boolean(nearestSeatForSelected), hint: 'Aproxime-se de uma cadeira ou banco' },
+                              { pose: 'crouching' as const, label: 'Agachar', available: true, hint: 'Agachar (C)' },
+                              { pose: 'lying' as const, label: 'Deitar', available: Boolean(nearestBedForSelected), hint: 'Aproxime-se de uma cama' },
+                            ]
+                          ).map((p) => {
+                            const active = selectedMini.pose === p.pose;
+                            const disabled = !active && !p.available;
+                            return (
+                              <button
+                                key={p.pose}
+                                type="button"
+                                disabled={disabled}
+                                title={active ? `Levantar (${p.label})` : p.hint}
+                                onClick={() => handleToggleSelectedPose(p.pose)}
+                                className={`dw-chip ${
+                                  active ? 'dw-row-active text-[#fff6dc] font-semibold' : ''
+                                } ${disabled ? 'opacity-35 !cursor-not-allowed' : ''}`}
+                              >
+                                {p.label}
+                              </button>
+                            );
+                          })}
+                          <button
+                            type="button"
+                            onClick={() => playSelectedEmote('roll')}
+                            disabled={!!selectedMini.activityPose || selectedMini.dead}
+                            className="dw-chip disabled:opacity-35"
+                          >
+                            Cambalhota
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => playSelectedEmote('dance')}
+                            disabled={!!selectedMini.activityPose || selectedMini.dead}
+                            className="dw-chip disabled:opacity-35"
+                          >
+                            Dançar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={drinkWithSelectedMini}
+                            disabled={!!selectedMini.activityPose || selectedMini.dead || selectedMini.pose === 'lying'}
+                            className="dw-chip disabled:opacity-35"
+                          >
+                            Beber
+                          </button>
+                        </div>
+                      ) : <span />}
+
+                      <div className="hidden md:flex items-center gap-2.5 text-[10px] text-[#b8ad97]">
+                        <span className="inline-flex items-center gap-1"><span className="dw-kbd">WASD</span> Mover</span>
+                        <span className="inline-flex items-center gap-1"><span className="dw-kbd">Shift</span> Correr</span>
+                        <span className="inline-flex items-center gap-1"><span className="dw-kbd">Enter</span> Agir</span>
+                        <span className="inline-flex items-center gap-1"><span className="dw-kbd">I</span> Bolsa</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Ferramentas compactas de construção do Mestre (1 linha limpa nas abas de edição) */}
+                {gmTab !== 'play' && (
+                  <div className="flex flex-wrap items-center gap-1 p-1 rounded border border-[#d9be83]/18 bg-black/30">
                     <button
                       type="button"
                       onClick={() => onSetToolMode('interact')}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                         toolMode === 'interact'
-                          ? 'bg-amber-600 text-stone-950'
-                          : 'text-stone-300 hover:text-white'
+                          ? 'dw-row-active text-[#fff6dc] font-semibold'
+                          : 'text-[#cec2aa] hover:text-[#fff6dc] hover:bg-white/[0.05]'
                       }`}
                     >
-                      <MousePointer className="w-3.5 h-3.5" />
-                      <span>Mover Miniaturas</span>
+                      <MousePointer className="w-3.5 h-3.5 text-[#e8cf94]" />
+                      <span>Mover</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => onSetToolMode(toolMode === 'select' ? 'interact' : 'select')}
-                      title="Arraste um retângulo no mapa para selecionar vários objetos ou personagens ao mesmo tempo (respeita a camada ativa)"
-                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      title="Arraste um retângulo no mapa para selecionar vários itens"
+                      className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                         toolMode === 'select'
-                          ? 'bg-emerald-500 text-stone-950 font-semibold'
-                          : 'text-emerald-300 hover:text-white'
+                          ? 'dw-row-active text-[#fff6dc] font-semibold'
+                          : 'text-[#cec2aa] hover:text-[#fff6dc] hover:bg-white/[0.05]'
                       }`}
                     >
-                      <Box className="w-3.5 h-3.5" />
-                      <span>Selecionar Área</span>
+                      <Box className="w-3.5 h-3.5 text-emerald-300" />
+                      <span>Área</span>
                     </button>
                     <button
                       type="button"
@@ -3105,14 +3304,14 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         setGmTab('map');
                         onCameraPreset('top');
                       }}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                         toolMode === 'sculpt'
-                          ? 'bg-emerald-600 text-stone-950'
-                          : 'text-stone-300 hover:text-white'
+                          ? 'dw-row-active text-[#fff6dc] font-semibold'
+                          : 'text-[#cec2aa] hover:text-[#fff6dc] hover:bg-white/[0.05]'
                       }`}
                     >
-                      <Hammer className="w-3.5 h-3.5" />
-                      <span>Esculpir Mapa</span>
+                      <Hammer className="w-3.5 h-3.5 text-emerald-300" />
+                      <span>Esculpir</span>
                     </button>
                     <button
                       type="button"
@@ -3121,143 +3320,68 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         onSelectAnnotation(null);
                         setGmTab('annotations');
                       }}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                         toolMode === 'annotate'
-                          ? 'bg-purple-500 text-stone-950'
-                          : 'text-stone-300 hover:text-white'
+                          ? 'dw-row-active text-[#fff6dc] font-semibold'
+                          : 'text-[#cec2aa] hover:text-[#fff6dc] hover:bg-white/[0.05]'
                       }`}
                     >
-                      <MapPin className="w-3.5 h-3.5" />
-                      <span>Marcadores 3D</span>
+                      <MapPin className="w-3.5 h-3.5 text-violet-300" />
+                      <span>Portais</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => onSetToolMode(toolMode === 'measure' ? 'interact' : 'measure')}
-                      title="Medir distancia na grade (Atalho: M)"
-                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      title="Medir distância na grade (M)"
+                      className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                         toolMode === 'measure'
-                          ? 'bg-cyan-500 text-stone-950'
-                          : 'text-stone-300 hover:text-white'
+                          ? 'dw-row-active text-[#fff6dc] font-semibold'
+                          : 'text-[#cec2aa] hover:text-[#fff6dc] hover:bg-white/[0.05]'
                       }`}
                     >
-                      <Ruler className="w-3.5 h-3.5" />
-                      <span>Regua (M)</span>
+                      <Ruler className="w-3.5 h-3.5 text-cyan-300" />
+                      <span>Régua</span>
                     </button>
                     <button
+                      ref={quickActivityBtnRef}
                       type="button"
-                      onClick={() => onSetToolMode(toolMode === 'attack' ? 'interact' : 'attack')}
-                      title="Atacar inimigo: selecione seu personagem (opcional) e clique no alvo"
-                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                        toolMode === 'attack'
-                          ? 'bg-rose-500 text-stone-950 font-semibold'
-                          : 'text-rose-300 hover:text-white'
+                      onClick={() => setQuickActivityOpen((open) => !open)}
+                      title="Colocar rapidamente loja, forja, pesca, mineração, pomar ou fogueira"
+                      className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer ml-auto ${
+                        quickActivityOpen
+                          ? 'dw-row-active text-[#fff6dc] font-semibold'
+                          : 'text-[#f4dfac] hover:bg-white/[0.05]'
                       }`}
                     >
-                      <Swords className="w-3.5 h-3.5" />
-                      <span>Atacar</span>
-                    </button>
-                    <div className="relative">
-                      <button
-                        ref={quickActivityBtnRef}
-                        type="button"
-                        onClick={() => setQuickActivityOpen((open) => !open)}
-                        title="Colocar rapidamente uma loja, forja, pesca, mineração, pomar ou fogueira"
-                        className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${quickActivityOpen ? 'bg-emerald-500 text-stone-950' : 'text-emerald-300 hover:bg-[#1d2432] hover:text-white'}`}
-                      >
-                        <MapPin className="w-3.5 h-3.5" />
-                        <span>Locais</span>
-                      </button>
-                      {quickActivityOpen && quickActivityPos && typeof document !== 'undefined' && createPortal(
-                        <div
-                          data-quick-activity-menu="true"
-                          style={{ left: quickActivityPos.left, bottom: quickActivityPos.bottom }}
-                          className="pointer-events-auto fixed z-[140] grid w-56 grid-cols-2 gap-1 rounded-xl border border-emerald-700/50 bg-[#101620]/98 p-2 shadow-2xl"
-                        >
-                          <div className="col-span-2 px-1 pb-1 text-[10px] text-stone-400">Criar um ponto funcional perto do cursor</div>
-                          {QUICK_ACTIVITY_STATIONS.map((station) => (
-                            <button
-                              key={station.kind}
-                              type="button"
-                              onClick={() => spawnQuickActivity(station.assetId, station.kind, station.name)}
-                              className="flex items-center gap-2 rounded-lg border border-stone-700/70 bg-[#171e28] px-2 py-2 text-left text-xs text-stone-200 hover:border-emerald-500/50 hover:bg-emerald-950/50 cursor-pointer"
-                            >
-                              <span>{station.emoji}</span>
-                              <span>{station.label}</span>
-                            </button>
-                          ))}
-                        </div>,
-                        document.body
-                      )}
-                    </div>
-
-                    <span className="h-4 w-px bg-stone-800 mx-0.5" aria-hidden="true" />
-
-                    <button
-                      type="button"
-                      disabled={!canUndo}
-                      onClick={onUndo}
-                      title={undoLabel ? `Desfazer: ${undoLabel} (Ctrl+Z)` : 'Desfazer edicao do mapa (Ctrl+Z)'}
-                      aria-label="Desfazer (Ctrl+Z)"
-                      className="flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-md text-stone-200 hover:bg-[#1d2432] disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap cursor-pointer"
-                    >
-                      <Undo2 className="w-3.5 h-3.5 text-amber-300" />
-                      <span className="hidden md:inline text-[11px] font-mono-tabular">Ctrl+Z</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!canRedo}
-                      onClick={onRedo}
-                      title={redoLabel ? `Refazer: ${redoLabel} (Ctrl+Y)` : 'Refazer edicao do mapa (Ctrl+Y)'}
-                      aria-label="Refazer (Ctrl+Y)"
-                      className="flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-md text-stone-200 hover:bg-[#1d2432] disabled:opacity-35 disabled:pointer-events-none transition-colors whitespace-nowrap cursor-pointer"
-                    >
-                      <Redo2 className="w-3.5 h-3.5 text-sky-300" />
-                      <span className="hidden md:inline text-[11px] font-mono-tabular">Ctrl+Y</span>
+                      <Sparkles className="w-3.5 h-3.5 text-[#e8cf94]" />
+                      <span>Locais</span>
                     </button>
                   </div>
+                )}
 
-                  <div className="flex items-center gap-1 overflow-x-auto">
-                    {[
-                      { id: 'map', label: '🗺️ Mapa' },
-                      { id: 'minis', label: '🧱 Objetos 3D' },
-                      { id: 'scale', label: selectedMini ? `📐 Ajustar: ${selectedMini.name}` : '📐 Ajustar' },
-                      { id: 'annotations', label: '📍 Portais & Marcadores' },
-                      { id: 'music', label: '🎵 Música' },
-                      { id: 'players', label: '👥 Mesa' },
-                    ].map((tab) => (
+                {quickActivityOpen && quickActivityPos && typeof document !== 'undefined' && createPortal(
+                  <div
+                    data-quick-activity-menu="true"
+                    style={{ left: quickActivityPos.left, bottom: quickActivityPos.bottom }}
+                    className="dw-dialogue pointer-events-auto fixed z-[140] grid w-60 grid-cols-2 gap-1.5 p-2.5"
+                  >
+                    <div className="col-span-2 px-1 pb-1 font-display text-[10px] uppercase tracking-[0.12em] text-[#e8cf94]">
+                      Criar ponto no mapa
+                    </div>
+                    {QUICK_ACTIVITY_STATIONS.map((station) => (
                       <button
-                        key={tab.id}
+                        key={station.kind}
                         type="button"
-                        onClick={() => setGmTab(tab.id as typeof gmTab)}
-                        className={`px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                          gmTab === tab.id
-                            ? 'bg-[#222938] text-amber-300 border border-amber-500/40'
-                            : 'text-stone-400 hover:text-stone-200'
-                        }`}
+                        onClick={() => spawnQuickActivity(station.assetId, station.kind, station.name)}
+                        className="dw-card flex items-center gap-2 px-2.5 py-2 text-left text-xs text-[#f2e6c9] cursor-pointer"
                       >
-                        {tab.label}
+                        <span>{station.emoji}</span>
+                        <span>{station.label}</span>
                       </button>
                     ))}
-                  </div>
-                </div>
-
-                {/* Dica contextual rápida da ferramenta ativa para novos usuários */}
-                <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-[#0b0e14]/90 border border-stone-800/80 px-2.5 py-1 text-[11px] text-stone-400">
-                  <span>
-                    {toolMode === 'interact' &&
-                      '💡 Clique para selecionar · WASD/Setas movem · Q/E giram · Shift+Clique soma seleção · Botão direito gira a câmera'}
-                    {toolMode === 'select' &&
-                      '💡 Arraste um retângulo no mapa para selecionar vários itens · WASD move o grupo · Q/E gira o grupo · Ctrl+C / Ctrl+V copia e cola'}
-                    {toolMode === 'sculpt' &&
-                      '💡 Clique e arraste no tabuleiro para pintar terreno, elevação ou blocos invisíveis de colisão · Ctrl+Z desfaz'}
-                    {toolMode === 'annotate' &&
-                      '💡 Clique no mapa para criar um portal ou marcador · Arraste ou use WASD para mover · Delete apaga'}
-                    {toolMode === 'measure' &&
-                      '💡 Clique e arraste entre duas casas para medir distância (atalho: M)'}
-                    {toolMode === 'attack' &&
-                      '💡 Clique em um inimigo ou ponto do mapa para disparar o feixe de ataque com explosão'}
-                  </span>
-                </div>
+                  </div>,
+                  document.body
+                )}
 
                 {/* Active Measurement Rules Bar for GM */}
                 {toolMode === 'measure' && (
@@ -3709,31 +3833,31 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 {gmTab === 'minis' && (
                   <div className="space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-1 p-0.5 bg-[#0b0e14] border border-stone-800 rounded-lg">
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           onClick={() => {
                             setCatalogMode('table');
                             setCatalogFilter('character');
                             setPreviewCatalogId(CURATED_3D_CATALOG[0]?.id || '');
-                            setPreviewFinish(CURATED_3D_CATALOG[0]?.finish || 'original');
                             setShowCatalogModal(true);
                           }}
-                          className="flex items-center gap-1.5 px-3 py-1 text-xs rounded-md bg-emerald-600 hover:bg-emerald-500 text-stone-950 font-bold cursor-pointer transition-colors"
+                          className="dw-btn-primary flex items-center gap-1.5 px-4 py-1.5 text-xs cursor-pointer"
                         >
                           <Swords className="w-3.5 h-3.5" />
-                          <span>Catálogo 3D & Modulares</span>
+                          <span>Catálogo 3D & Heróis</span>
                         </button>
                         <button
                           type="button"
-                          onClick={() => setAssetSourceView('import')}
-                          className="px-2.5 py-1 text-xs rounded-md bg-[#222938] text-amber-300 font-medium cursor-pointer"
+                          onClick={() => setCustomCreateMode('gm')}
+                          className="dw-btn flex items-center gap-1.5 px-3 py-1.5 text-[11px] cursor-pointer"
                         >
-                          Drive / Importar Arquivo
+                          <Sparkles className="w-3.5 h-3.5 text-[#e8cf94]" />
+                          <span>Criar Herói</span>
                         </button>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <input
                           ref={imageInputRef}
                           type="file"
@@ -3752,10 +3876,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         <button
                           type="button"
                           onClick={() => imageInputRef.current?.click()}
-                          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-stone-950 rounded-lg transition-colors cursor-pointer"
+                          className="dw-btn flex items-center gap-1.5 px-3 py-1.5 text-[11px] cursor-pointer"
                         >
-                          <Disc className="w-3.5 h-3.5" />
-                          <span>+ Tazo (Imagem)</span>
+                          <Disc className="w-3.5 h-3.5 text-[#e8cf94]" />
+                          <span>Imagem (Tazo)</span>
                         </button>
 
                         <input
@@ -3776,10 +3900,21 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         <button
                           type="button"
                           onClick={() => fileInputRef.current?.click()}
-                          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-stone-950 rounded-lg transition-colors cursor-pointer"
+                          className="dw-btn flex items-center gap-1.5 px-3 py-1.5 text-[11px] cursor-pointer"
                         >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>Enviar .STL / .OBJ / .GLB</span>
+                          <Upload className="w-3.5 h-3.5 text-[#e8cf94]" />
+                          <span>Enviar 3D</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setAssetSourceView((v) => (v === 'import' ? 'catalog' : 'import'))}
+                          className={`dw-btn flex items-center gap-1.5 px-3 py-1.5 text-[11px] cursor-pointer ${
+                            assetSourceView === 'import' ? 'dw-row-active text-[#fff6dc]' : ''
+                          }`}
+                        >
+                          <Link2 className="w-3.5 h-3.5 text-[#e8cf94]" />
+                          <span>Link / Drive</span>
                         </button>
                       </div>
                     </div>
@@ -3952,15 +4087,13 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             type="button"
                             onClick={() => setShowAdjustAppearanceModal(true)}
                             className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs bg-[#181d27] hover:bg-[#232b3b] border border-stone-700 rounded-lg text-stone-200 cursor-pointer"
-                            title="Abrir modal de cor, acabamento e estilo da base"
+                            title="Abrir modal de cor e estilo do pedestal"
                           >
                             <span
                               className="w-3 h-3 rounded-full border border-white/60 shrink-0"
                               style={{ backgroundColor: selectedMini.color }}
                             />
-                            <span>
-                              {FINISHES.find((f) => f.id === selectedMini.finish)?.label || selectedMini.finish}
-                            </span>
+                            <span>Aparência</span>
                             <ChevronDown className="w-3.5 h-3.5 text-stone-400" />
                           </button>
 
@@ -4308,14 +4441,12 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                                 : '';
                               if (currentId && CATALOG_BY_ID[currentId]) {
                                 setPreviewCatalogId(currentId);
-                                setPreviewFinish(selectedMini.finish);
                               } else {
                                 const first = CURATED_3D_CATALOG.find(
                                   (c) => c.category === nextCat
                                 );
                                 if (first) {
                                   setPreviewCatalogId(first.id);
-                                  setPreviewFinish(first.finish);
                                 }
                               }
                               setAssetSourceView('import');
@@ -4953,60 +5084,18 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 )}
               </div>
             ) : (
-              /* PLAYER MODE: Move characters + Add Own Character (max 1) + Distance Ruler */
+              /* PLAYER MODE: Barra intuitiva Dragonwilds para o Jogador */
               <div className="space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="flex items-center gap-1 p-0.5 bg-[#0b0e14] rounded-lg border border-stone-800 mr-1">
-                      <button
-                        type="button"
-                        onClick={() => onSetToolMode('interact')}
-                        className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                          toolMode === 'interact'
-                            ? 'bg-amber-600 text-stone-950'
-                            : 'text-stone-300 hover:text-white'
-                        }`}
-                      >
-                        <MousePointer className="w-3.5 h-3.5" />
-                        <span>Interagir (Enter)</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onSetToolMode(toolMode === 'measure' ? 'interact' : 'measure')}
-                        title="Medir distancia na grade (Atalho: M)"
-                        className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                          toolMode === 'measure'
-                            ? 'bg-cyan-500 text-stone-950'
-                            : 'text-stone-300 hover:text-white'
-                        }`}
-                      >
-                        <Ruler className="w-3.5 h-3.5" />
-                        <span>Regua (M)</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onSetToolMode(toolMode === 'attack' ? 'interact' : 'attack')}
-                        title="Atacar inimigo: clique no alvo para disparar o ataque"
-                        className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                          toolMode === 'attack'
-                            ? 'bg-rose-500 text-stone-950 font-semibold'
-                            : 'text-rose-300 hover:text-white'
-                        }`}
-                      >
-                        <Swords className="w-3.5 h-3.5" />
-                        <span>Atacar</span>
-                      </button>
-                    </div>
-
-                    <span className="text-xs text-stone-400 mr-1">Seus Personagens:</span>
                     {controllableMinis.length > 0 ? (
                       controllableMinis.map((m) => (
                         <div
                           key={m.id}
-                          className={`flex items-center rounded-lg border overflow-hidden transition-colors ${
-                            selectedMiniId === m.id && toolMode === 'interact'
-                              ? 'bg-sky-600/25 border-sky-400 text-sky-200 font-medium'
-                              : 'bg-[#181d27] border-stone-700 text-stone-300 hover:border-stone-500'
+                          className={`flex flex-wrap items-center gap-1.5 rounded border p-1 transition-colors ${
+                            selectedMiniId === m.id
+                              ? 'border-[#d9be83]/50 bg-[#d9be83]/10'
+                              : 'border-[#d9be83]/20 bg-black/30'
                           }`}
                         >
                           <button
@@ -5015,13 +5104,13 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               onSetToolMode('interact');
                               onSelectMini(m.id === selectedMiniId ? null : m.id);
                             }}
-                            className="flex items-center gap-2 px-2.5 py-1.5 text-xs cursor-pointer"
+                            className="flex items-center gap-2 px-2 py-1 text-xs cursor-pointer"
                           >
                             <span
                               className="w-2.5 h-2.5 rounded-full"
                               style={{ backgroundColor: m.color }}
                             />
-                            <span>{m.name}</span>
+                            <span className="font-display font-semibold uppercase tracking-[0.07em] text-[#f6e6be]">{m.name}</span>
                             <span className="font-mono-tabular text-[11px] text-emerald-300">
                               {m.hp}/{m.maxHp}
                             </span>
@@ -5029,180 +5118,184 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           <button
                             type="button"
                             onClick={() => setInventoryMiniId(m.id)}
-                            title={`Abrir Mochila de ${m.name} (poções, armas pegas no chão e largar itens)`}
-                            className="flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium bg-[#12161e] hover:bg-sky-600 hover:text-stone-950 border-l border-stone-700/80 text-sky-300 transition-colors cursor-pointer"
+                            title={`Abrir Bolsa de ${m.name} (I)`}
+                            className="dw-btn flex items-center gap-1.5 px-2.5 py-1 text-[11px] cursor-pointer"
                           >
-                            <Backpack className="w-3 h-3" />
+                            <Backpack className="w-3.5 h-3.5 text-[#e8cf94]" />
                             <span>
-                              Mochila{(m.inventory?.length || 0) > 0 ? ` (${m.inventory!.length})` : ''}
+                              Bolsa{(m.inventory?.length || 0) > 0 ? ` (${m.inventory!.length})` : ''}
                             </span>
+                            <span className="dw-kbd hidden sm:inline-flex">I</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => setModularCustomizerMiniId(m.id)}
                             title={`Personalizar armadura e armas de ${m.name}`}
-                            className="flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium bg-[#12161e] hover:bg-emerald-600 hover:text-stone-950 border-l border-stone-700/80 text-emerald-300 transition-colors cursor-pointer"
+                            className="dw-btn flex items-center gap-1.5 px-2.5 py-1 text-[11px] cursor-pointer"
                           >
-                            <Swords className="w-3 h-3" />
+                            <Swords className="w-3.5 h-3.5 text-[#e8cf94]" />
                             <span>Equipar</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => onOpenSheet(m.id)}
-                            title={`Abrir ficha de ${m.name}`}
-                            className="flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium bg-[#12161e] hover:bg-amber-600 hover:text-stone-950 border-l border-stone-700/80 text-amber-300 transition-colors cursor-pointer"
+                            title={`Abrir ficha de ${m.name} (F)`}
+                            className="dw-btn-primary flex items-center gap-1.5 px-3 py-1 text-[11px] cursor-pointer"
                           >
-                            <ScrollText className="w-3 h-3" />
+                            <ScrollText className="w-3.5 h-3.5" />
                             <span>Ficha</span>
                           </button>
                         </div>
                       ))
                     ) : (
-                      <span className="text-xs text-stone-400">
-                        Nenhum personagem ainda — crie o seu ao lado!
+                      <span className="text-xs text-[#b8ad97]">
+                        Crie seu herói para começar a aventura.
                       </span>
                     )}
 
-                    {canPlayerAddOwnChar ? (
+                    {canPlayerAddOwnChar && (
                       <button
                         type="button"
                         onClick={() => setShowPlayerCreator((v) => !v)}
-                        className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-stone-950 rounded-lg transition-colors cursor-pointer"
+                        className="dw-btn-primary flex items-center gap-1.5 px-3.5 py-1.5 text-xs cursor-pointer"
                       >
                         <UserPlus className="w-3.5 h-3.5" />
-                        <span>Adicionar Meu Personagem (0/1)</span>
+                        <span>Criar Meu Herói</span>
                       </button>
-                    ) : (
-                      <span
-                        title="Cada jogador adiciona 1 personagem proprio. Personagens extras sao adicionados pelo Mestre."
-                        className="px-2 py-1 text-[11px] bg-[#181d27] border border-stone-700/70 rounded-md text-stone-400"
-                      >
-                        Seu personagem: 1/1 (extras via Mestre)
-                      </span>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  {/* Ações rápidas de jogo */}
+                  <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                    <button
+                      type="button"
+                      onClick={() => onSetToolMode('interact')}
+                      className={`dw-btn flex items-center gap-1.5 px-2.5 py-1 text-[11px] cursor-pointer ${
+                        toolMode === 'interact' ? 'dw-row-active text-[#fff6dc]' : ''
+                      }`}
+                    >
+                      <MousePointer className="w-3.5 h-3.5 text-[#e8cf94]" />
+                      <span>Interagir</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSetToolMode(toolMode === 'measure' ? 'interact' : 'measure')}
+                      title="Medir distância (M)"
+                      className={`dw-btn flex items-center gap-1.5 px-2.5 py-1 text-[11px] cursor-pointer ${
+                        toolMode === 'measure' ? 'dw-row-active text-cyan-200' : ''
+                      }`}
+                    >
+                      <Ruler className="w-3.5 h-3.5 text-cyan-300" />
+                      <span>Régua</span>
+                    </button>
                     {firebaseUser ? (
                       <button
                         type="button"
                         disabled={cloudSyncing}
                         onClick={onSaveCloud}
-                        title="Salvar sua ficha na nuvem Firestore"
-                        className="flex items-center gap-1 px-2 py-1 text-xs bg-[#181d27] hover:bg-[#222938] border border-stone-700 text-emerald-300 rounded-lg cursor-pointer"
+                        title="Salvar sua ficha na nuvem"
+                        className="dw-btn flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer"
                       >
-                        <Cloud className="w-3.5 h-3.5" />
-                        <span>{cloudSyncing ? 'Salvando...' : 'Nuvem'}</span>
+                        <Cloud className="w-3.5 h-3.5 text-emerald-300" />
+                        <span>{cloudSyncing ? 'Salvando…' : 'Nuvem'}</span>
                       </button>
-                    ) : null}
-
-                    {toolMode === 'measure' ? (
-                      <span className="text-xs text-cyan-300">
-                        Clique e arraste no tabuleiro 3D
-                      </span>
-                    ) : selectedMini ? (
-                      <>
-                        {!selectedMini.isPropOnly && (
-                          <div className="flex items-center gap-1 px-1 py-0.5 bg-[#121722] border border-stone-700/80 rounded-lg">
-                            {(
-                              [
-                                {
-                                  pose: 'sitting' as const,
-                                  label: 'Sentar',
-                                  available: Boolean(nearestSeatForSelected),
-                                  hint: 'Aproxime-se de uma cadeira, banco ou banqueta',
-                                },
-                                {
-                                  pose: 'crouching' as const,
-                                  label: 'Agachar',
-                                  available: true,
-                                  hint: 'Agachar ou levantar',
-                                },
-                                {
-                                  pose: 'lying' as const,
-                                  label: 'Deitar',
-                                  available: Boolean(nearestBedForSelected),
-                                  hint: 'Aproxime-se de uma cama',
-                                },
-                              ]
-                            ).map((p) => {
-                              const active = selectedMini.pose === p.pose;
-                              const disabled = !active && !p.available;
-                              return (
-                                <button
-                                  key={p.pose}
-                                  type="button"
-                                  disabled={disabled}
-                                  title={active ? `Levantar (${p.label})` : p.hint}
-                                  onClick={() => handleToggleSelectedPose(p.pose)}
-                                  className={`px-2 py-0.5 text-[11px] rounded-md transition-colors ${
-                                    active
-                                      ? 'bg-amber-500 text-stone-950 font-semibold cursor-pointer'
-                                      : disabled
-                                        ? 'text-stone-600 cursor-not-allowed opacity-55'
-                                        : 'text-stone-300 hover:bg-stone-800 cursor-pointer'
-                                  }`}
-                                >
-                                  {p.label}
-                                </button>
-                              );
-                            })}
-                            <button
-                              type="button"
-                              title="Dar cambalhota / esquiva (Ctrl ou 1 / B)"
-                              onClick={() => playSelectedEmote('roll')}
-                              disabled={!!selectedMini.activityPose || selectedMini.dead}
-                              className="px-2 py-0.5 text-[11px] rounded-md text-stone-300 hover:bg-stone-800 cursor-pointer"
-                            >
-                              Cambalhota
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => playSelectedEmote('dance')}
-                              disabled={!!selectedMini.activityPose || selectedMini.dead}
-                              className="px-2 py-0.5 text-[11px] rounded-md text-stone-300 hover:bg-stone-800 cursor-pointer"
-                            >
-                              Dançar
-                            </button>
-                            <button
-                              type="button"
-                              onClick={drinkWithSelectedMini}
-                              disabled={!!selectedMini.activityPose || selectedMini.dead || selectedMini.pose === 'lying'}
-                              title="Beber em pé ou sentado"
-                              className="px-2 py-0.5 text-[11px] rounded-md text-amber-200 hover:bg-stone-800 cursor-pointer"
-                            >
-                              🍺 Beber
-                            </button>
-                          </div>
-                        )}
-                        {!selectedMini.isPropOnly && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenSheet(selectedMini.id)}
-                            className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-stone-950 rounded-lg cursor-pointer"
-                          >
-                            <ScrollText className="w-3.5 h-3.5" />
-                            <span>Abrir Ficha</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onMoveMini(
-                              selectedMini.id,
-                              selectedMini.x,
-                              selectedMini.z,
-                              selectedMini.rotationY + Math.PI / 4
-                            )
-                          }
-                          className="px-2.5 py-1.5 text-xs bg-[#181d27] border border-stone-700 rounded-lg text-stone-200 hover:text-sky-300 cursor-pointer"
-                        >
-                          Girar (Q/E)
-                        </button>
-                      </>
                     ) : null}
                   </div>
                 </div>
+
+                {/* Segunda linha limpa: Poses & ações do personagem */}
+                {toolMode === 'measure' ? (
+                  <div className="pt-2 border-t border-[#d9be83]/15 text-xs text-cyan-200">
+                    Clique e arraste no mapa para medir distâncias.
+                  </div>
+                ) : selectedMini ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#d9be83]/15">
+                    {!selectedMini.isPropOnly && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(
+                          [
+                            {
+                              pose: 'sitting' as const,
+                              label: 'Sentar',
+                              available: Boolean(nearestSeatForSelected),
+                              hint: 'Aproxime-se de uma cadeira, banco ou banqueta',
+                            },
+                            {
+                              pose: 'crouching' as const,
+                              label: 'Agachar',
+                              available: true,
+                              hint: 'Agachar ou levantar (C)',
+                            },
+                            {
+                              pose: 'lying' as const,
+                              label: 'Deitar',
+                              available: Boolean(nearestBedForSelected),
+                              hint: 'Aproxime-se de uma cama',
+                            },
+                          ]
+                        ).map((p) => {
+                          const active = selectedMini.pose === p.pose;
+                          const disabled = !active && !p.available;
+                          return (
+                            <button
+                              key={p.pose}
+                              type="button"
+                              disabled={disabled}
+                              title={active ? `Levantar (${p.label})` : p.hint}
+                              onClick={() => handleToggleSelectedPose(p.pose)}
+                              className={`dw-chip ${
+                                active ? 'dw-row-active text-[#fff6dc] font-semibold' : ''
+                              } ${disabled ? 'opacity-35 !cursor-not-allowed' : ''}`}
+                            >
+                              {p.label}
+                            </button>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          title="Dar cambalhota / esquiva"
+                          onClick={() => playSelectedEmote('roll')}
+                          disabled={!!selectedMini.activityPose || selectedMini.dead}
+                          className="dw-chip disabled:opacity-35"
+                        >
+                          Cambalhota
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => playSelectedEmote('dance')}
+                          disabled={!!selectedMini.activityPose || selectedMini.dead}
+                          className="dw-chip disabled:opacity-35"
+                        >
+                          Dançar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={drinkWithSelectedMini}
+                          disabled={!!selectedMini.activityPose || selectedMini.dead || selectedMini.pose === 'lying'}
+                          title="Beber em pé ou sentado"
+                          className="dw-chip disabled:opacity-35"
+                        >
+                          Beber
+                        </button>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onMoveMini(
+                          selectedMini.id,
+                          selectedMini.x,
+                          selectedMini.z,
+                          selectedMini.rotationY + Math.PI / 4
+                        )
+                      }
+                      className="dw-chip ml-auto"
+                    >
+                      <span>Girar</span>
+                      <span className="dw-kbd">Q/E</span>
+                    </button>
+                  </div>
+                ) : null}
 
                 {/* Player Self-Creation Drawer (1 own character max: 3D Mini OR Tazo Image) */}
                 {canPlayerAddOwnChar && showPlayerCreator && (
@@ -5414,7 +5507,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               setCatalogMode('player-character');
                               setCatalogFilter('character');
                               setPreviewCatalogId(playerHeroAssetId || CURATED_3D_CATALOG[0]?.id || '');
-                              setPreviewFinish('original');
                               setShowCatalogModal(true);
                             }}
                             className="flex items-center gap-1 px-2.5 py-1.5 text-xs bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/50 rounded-lg text-amber-200 font-medium cursor-pointer"
@@ -5586,22 +5678,23 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {/* 💾 Modal Salvar Cenário Atual */}
       {showSaveScenarioModal && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4">
-          <div className="w-full max-w-md max-h-[90dvh] flex flex-col overflow-hidden p-4 sm:p-6 bg-[#10141d] border border-emerald-500/50 rounded-2xl shadow-2xl gap-4">
-            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 pb-3">
-              <div className="flex items-center gap-2 text-emerald-400 font-bold text-base min-w-0">
-                <Save className="w-5 h-5 shrink-0" />
-                <span className="truncate">Salvar Cenário Atual</span>
+        <div className="dw-backdrop fixed inset-0 z-[120] flex items-center justify-center p-2 sm:p-4">
+          <div className="dw-modal w-full max-w-md max-h-[90dvh] flex flex-col overflow-hidden">
+            <div className="dw-modal-header shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3">
+              <div className="flex items-center gap-2 font-display text-sm font-bold uppercase tracking-[0.1em] text-[#f6e6be] min-w-0">
+                <Save className="w-4 h-4 text-[#e8cf94] shrink-0" />
+                <span className="truncate">Salvar Cenário</span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowSaveScenarioModal(false)}
-                className="p-1 text-stone-400 hover:text-stone-200 cursor-pointer shrink-0"
+                className="flex items-center gap-1 rounded px-1.5 py-1 text-[#b8ad97] hover:bg-white/[0.06] hover:text-[#fff3d2] cursor-pointer shrink-0"
               >
-                <X className="w-5 h-5" />
+                <span className="dw-kbd hidden sm:inline-flex">ESC</span>
+                <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="flex-1 min-h-0 overflow-y-auto space-y-3 text-xs pr-0.5">
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-3 text-xs">
               {savedScenarios.length > 0 && (
                 <div>
                   <label className="block text-stone-300 mb-1 font-medium">
@@ -5661,14 +5754,14 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 Serão salvos: relevo de elevação, tipos de piso, props 3D, música ambiente e marcadores táticos. Os heróis dos jogadores permanecerão protegidos na transição!
               </p>
             </div>
-            <div className="shrink-0 flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-stone-800">
+            <div className="dw-modal-footer shrink-0 flex flex-wrap items-center justify-end gap-2.5 px-4 sm:px-5 py-3">
               <button
                 type="button"
                 onClick={() => {
                   setOverwriteScenarioId('');
                   setShowSaveScenarioModal(false);
                 }}
-                className="px-3.5 py-1.5 bg-stone-800 hover:bg-stone-700 text-stone-300 text-xs font-semibold rounded-lg cursor-pointer"
+                className="dw-btn px-3.5 py-1.5 text-xs cursor-pointer"
               >
                 Cancelar
               </button>
@@ -5705,14 +5798,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   );
                 }}
                 disabled={!newScenarioName.trim()}
-                className={`px-4 py-1.5 disabled:opacity-50 text-stone-950 text-xs font-bold rounded-lg shadow cursor-pointer transition-colors flex items-center gap-1.5 ${
-                  overwriteScenarioId
-                    ? 'bg-amber-500 hover:bg-amber-400'
-                    : 'bg-emerald-600 hover:bg-emerald-500'
-                }`}
+                className="dw-btn-primary px-4 py-1.5 disabled:opacity-45 text-xs cursor-pointer flex items-center gap-1.5"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>{overwriteScenarioId ? 'Sobrescrever Cenário' : 'Salvar Agora'}</span>
+                <span>{overwriteScenarioId ? 'Sobrescrever' : 'Salvar Agora'}</span>
               </button>
             </div>
           </div>
@@ -5721,12 +5810,12 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {/* 📁 Modal Gerenciador de Cenários */}
       {showScenarioManagerModal && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4">
-          <div className="w-full max-w-2xl p-4 sm:p-6 bg-[#10141d] border border-stone-700/80 rounded-2xl shadow-2xl space-y-4 max-h-[90dvh] flex flex-col overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 pb-3 shrink-0">
-              <div className="flex items-center gap-2 text-amber-400 font-bold text-sm sm:text-base min-w-0">
-                <FolderPlus className="w-5 h-5 shrink-0" />
-                <span className="truncate">Gerenciador de Cenários & Mapas ({savedScenarios.length})</span>
+        <div className="dw-backdrop fixed inset-0 z-[120] flex items-center justify-center p-2 sm:p-4">
+          <div className="dw-modal w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden">
+            <div className="dw-modal-header flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3 shrink-0">
+              <div className="flex items-center gap-2 font-display text-sm sm:text-base font-bold uppercase tracking-[0.1em] text-[#f6e6be] min-w-0">
+                <FolderPlus className="w-4 h-4 text-[#e8cf94] shrink-0" />
+                <span className="truncate">Cenários & Mapas ({savedScenarios.length})</span>
               </div>
               <div className="flex items-center gap-2 ml-auto shrink-0">
                 <input
@@ -5746,20 +5835,22 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 <button
                   type="button"
                   onClick={() => scenarioImportInputRef.current?.click()}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#181d27] hover:bg-stone-700 border border-stone-700 rounded-lg text-xs text-stone-200 cursor-pointer"
+                  className="dw-btn flex items-center gap-1.5 px-3 py-1.5 text-[11px] cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  <span>Importar Cenário (.JSON)</span>
+                  <span>Importar JSON</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowScenarioManagerModal(false)}
-                  className="p-1 text-stone-400 hover:text-stone-200 cursor-pointer"
+                  className="flex items-center gap-1 rounded px-1.5 py-1 text-[#b8ad97] hover:bg-white/[0.06] hover:text-[#fff3d2] cursor-pointer"
                 >
-                  <X className="w-5 h-5" />
+                  <span className="dw-kbd hidden sm:inline-flex">ESC</span>
+                  <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
+            <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden p-4 sm:p-5">
 
             {savedScenarios.length > 0 && (
               <div className="relative shrink-0">
@@ -5884,6 +5975,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 ));
               })()}
             </div>
+            </div>
           </div>
         </div>
       )}
@@ -5894,23 +5986,23 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         const curActiveId = activeSceneId || 'scene-default';
         return (
           <div
-            className="pointer-events-auto fixed inset-0 z-[115] flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4"
+            className="dw-backdrop pointer-events-auto fixed inset-0 z-[115] flex items-center justify-center p-2 sm:p-4"
             onClick={() => setShowMapSelectorModal(false)}
           >
             <div
-              className="w-full max-w-2xl max-h-[90dvh] overflow-hidden rounded-2xl border border-amber-500/50 bg-[#10141d] text-stone-100 shadow-2xl flex flex-col"
+              className="dw-modal w-full max-w-2xl max-h-[90dvh] overflow-hidden text-stone-100 flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Header */}
-              <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
-                <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <Map className="w-5 h-5 text-amber-400 shrink-0" />
+              <div className="dw-modal-header shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <Map className="w-4 h-4 text-[#e8cf94] shrink-0" />
                   <div className="min-w-0">
-                    <h3 className="text-sm font-bold text-amber-200 truncate">
-                      Mapas & Cenários ({sceneList.length})
+                    <h3 className="font-display text-sm font-bold uppercase tracking-[0.1em] text-[#f6e6be] truncate">
+                      Mundos & Mapas ({sceneList.length})
                     </h3>
-                    <p className="text-[11px] text-stone-400 truncate">
-                      Selecione um cenário para abrir, reunir os jogadores ou gerenciar.
+                    <p className="text-[11px] text-[#b8ad97] truncate">
+                      Escolha um cenário para explorar ou reunir os jogadores.
                     </p>
                   </div>
                 </div>
@@ -6044,11 +6136,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               </div>
 
               {/* Footer */}
-              <div className="shrink-0 flex justify-end border-t border-stone-800 px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+              <div className="dw-modal-footer shrink-0 flex justify-end px-5 py-3">
                 <button
                   type="button"
                   onClick={() => setShowMapSelectorModal(false)}
-                  className="px-4 py-1.5 text-xs font-semibold text-stone-200 bg-stone-800 hover:bg-stone-700 rounded-lg cursor-pointer"
+                  className="dw-btn px-4 py-1.5 text-xs cursor-pointer"
                 >
                   Fechar
                 </button>
@@ -6060,23 +6152,24 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {/* 🗺️ Modal para Criar Novo Mapa na Mesa */}
       {showAddMapModal && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4">
-          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto p-4 sm:p-6 bg-[#10141d] border border-amber-500/60 rounded-2xl shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
-            <div className="flex items-center justify-between gap-2 pb-2 border-b border-stone-800">
+        <div className="dw-backdrop fixed inset-0 z-[120] flex items-center justify-center p-2 sm:p-4">
+          <div className="dw-modal w-full max-w-md max-h-[90dvh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+            <div className="dw-modal-header shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3">
               <div className="flex items-center gap-2 min-w-0">
-                <Map className="w-5 h-5 text-amber-400 shrink-0" />
-                <h3 className="text-sm sm:text-base font-bold text-amber-200 truncate">Adicionar Novo Mapa à Mesa</h3>
+                <Map className="w-4 h-4 text-[#e8cf94] shrink-0" />
+                <h3 className="font-display text-sm font-bold uppercase tracking-[0.1em] text-[#f6e6be] truncate">Novo Mundo / Mapa</h3>
               </div>
               <button
                 type="button"
                 onClick={() => setShowAddMapModal(false)}
-                className="text-stone-400 hover:text-stone-200 p-1 rounded-lg cursor-pointer shrink-0"
+                className="flex items-center gap-1 text-[#b8ad97] hover:text-[#fff3d2] px-1.5 py-1 rounded cursor-pointer shrink-0"
               >
+                <span className="dw-kbd hidden sm:inline-flex">ESC</span>
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="space-y-3 text-xs text-stone-200">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 text-xs text-stone-200">
               <div>
                 <label className="block text-stone-400 mb-1 font-medium">Nome do Mapa / Cenário:</label>
                 <input
@@ -6119,11 +6212,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               </p>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-stone-800">
+            <div className="dw-modal-footer shrink-0 flex items-center justify-end gap-2.5 px-4 sm:px-5 py-3">
               <button
                 type="button"
                 onClick={() => setShowAddMapModal(false)}
-                className="px-3 py-1.5 text-xs text-stone-400 hover:text-stone-200 cursor-pointer"
+                className="dw-btn px-3.5 py-1.5 text-xs cursor-pointer"
               >
                 Cancelar
               </button>
@@ -6180,9 +6273,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   setShowAddMapModal(false);
                   showToast(`Mapa "${title}" criado com sucesso!`);
                 }}
-                className="px-4 py-2 text-xs font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 rounded-xl shadow cursor-pointer transition-colors"
+                className="dw-btn-primary px-4 py-2 text-xs cursor-pointer"
               >
-                Criar e Ir para o Mapa
+                Criar Mundo
               </button>
             </div>
           </div>
@@ -6191,30 +6284,31 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {/* 🍞 Toast Informativo Flutuante */}
       {libraryToast && (
-        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[130] px-4 py-2 bg-emerald-600 text-stone-950 font-bold text-xs rounded-full shadow-2xl animate-in fade-in slide-in-from-bottom-2 duration-200">
+        <div className="dw-dialogue fixed bottom-20 left-1/2 -translate-x-1/2 z-[130] px-4 py-2 font-display text-xs font-semibold tracking-[0.06em] text-[#f6e6be] animate-in fade-in slide-in-from-bottom-2 duration-200">
           {libraryToast}
         </div>
       )}
       {showQuickHelpModal && (
         <div
-          className="fixed inset-0 z-[130] flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4"
+          className="dw-backdrop fixed inset-0 z-[130] flex items-center justify-center p-2 sm:p-4"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setShowQuickHelpModal(false);
           }}
         >
-          <div className="w-full max-w-lg max-h-[90dvh] flex flex-col overflow-hidden rounded-2xl border border-stone-700 bg-[#11151d] p-4 sm:p-5 text-stone-100 shadow-2xl gap-4">
-            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 pb-2.5">
-              <h2 className="text-sm font-bold text-amber-300 truncate">Guia Rápido & Atalhos — RPG Ação</h2>
+          <div className="dw-modal w-full max-w-xl max-h-[90dvh] flex flex-col overflow-hidden text-stone-100">
+            <div className="dw-modal-header shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3">
+              <h2 className="font-display text-sm font-bold uppercase tracking-[0.1em] text-[#f6e6be] truncate">Guia de Controles</h2>
               <button
                 type="button"
                 onClick={() => setShowQuickHelpModal(false)}
-                className="rounded-lg p-1 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer shrink-0"
+                className="flex items-center gap-1 rounded px-1.5 py-1 text-[#b8ad97] hover:bg-white/[0.06] hover:text-[#fff3d2] cursor-pointer shrink-0"
                 aria-label="Fechar guia rápido"
               >
+                <span className="dw-kbd hidden sm:inline-flex">ESC</span>
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="flex-1 min-h-0 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div className="rounded-xl border border-stone-800 bg-[#0b0e14] p-3 space-y-1">
                 <p className="font-semibold text-amber-200">🎥 Câmera</p>
                 <p className="text-stone-300">• <strong>Botão direito + arrastar:</strong> girar câmera</p>
@@ -6255,11 +6349,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 <p className="text-stone-300">• <strong>IA:</strong> crie/edite mapas, envie imagem ou atualize fichas</p>
               </div>
             </div>
-            <div className="flex justify-end pt-1">
+            <div className="dw-modal-footer flex justify-end px-4 sm:px-5 py-3">
               <button
                 type="button"
                 onClick={() => setShowQuickHelpModal(false)}
-                className="rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-bold text-stone-950 hover:bg-amber-400 cursor-pointer"
+                className="dw-btn-primary px-5 py-1.5 text-xs cursor-pointer"
               >
                 Entendi
               </button>
@@ -6270,29 +6364,30 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {showTerrainModal && (
         <div
-          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-2 sm:p-4 backdrop-blur-sm"
+          className="dw-backdrop pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center p-2 sm:p-4"
           onClick={() => setShowTerrainModal(false)}
         >
           <div
-            className="w-full max-w-4xl max-h-[90dvh] overflow-hidden rounded-2xl border border-emerald-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+            className="dw-modal w-full max-w-4xl max-h-[90dvh] overflow-hidden text-stone-100 flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
-            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+            <div className="dw-modal-header shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3">
               <div className="min-w-0">
-                <h2 className="text-sm font-bold text-emerald-200 truncate">
-                  Terrenos & Preenchimento do Chão
+                <h2 className="font-display text-sm font-bold uppercase tracking-[0.1em] text-[#f6e6be] truncate">
+                  Terrenos & Piso
                 </h2>
-                <p className="text-[11px] text-stone-400 mt-0.5">
-                  Escolha um terreno para pintar casa a casa com o pincel ou preencha todo o tabuleiro de uma vez.
+                <p className="text-[11px] text-[#b8ad97] mt-0.5">
+                  Pinte casa a casa com o pincel ou preencha todo o mapa.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowTerrainModal(false)}
-                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer shrink-0"
+                className="flex items-center gap-1 rounded px-1.5 py-1 text-[#b8ad97] hover:bg-white/[0.06] hover:text-[#fff3d2] cursor-pointer shrink-0"
                 aria-label="Fechar modal de terrenos"
               >
+                <span className="dw-kbd hidden sm:inline-flex">ESC</span>
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -6364,11 +6459,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
             </div>
 
             {/* Footer */}
-            <div className="shrink-0 flex justify-end border-t border-stone-800 px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+            <div className="dw-modal-footer shrink-0 flex justify-end px-5 py-3">
               <button
                 type="button"
                 onClick={() => setShowTerrainModal(false)}
-                className="px-4 py-1.5 text-xs font-semibold bg-stone-800 hover:bg-stone-700 text-stone-200 rounded-lg cursor-pointer"
+                className="dw-btn px-4 py-1.5 text-xs cursor-pointer"
               >
                 Fechar
               </button>
@@ -6379,27 +6474,28 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {showAdjustSizeModal && selectedMini && (
         <div
-          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-2 sm:p-4 backdrop-blur-sm"
+          className="dw-backdrop pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center p-2 sm:p-4"
           onClick={() => setShowAdjustSizeModal(false)}
         >
           <div
-            className="w-full max-w-2xl max-h-[90dvh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+            className="dw-modal w-full max-w-2xl max-h-[90dvh] overflow-hidden text-stone-100 flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+            <div className="dw-modal-header shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3">
               <div className="min-w-0">
-                <h2 className="text-sm font-bold text-amber-200 truncate">
-                  Tamanho, Orientação & Colisão — {selectedMini.name}
+                <h2 className="font-display text-sm font-bold uppercase tracking-[0.1em] text-[#f6e6be] truncate">
+                  Escala & Colisão — {selectedMini.name}
                 </h2>
-                <p className="text-[11px] text-stone-400 mt-0.5">
-                  Configure o espaço no grid, escala fina, rotação 3D e área de bloqueio.
+                <p className="text-[11px] text-[#b8ad97] mt-0.5">
+                  Configure espaço no grid, escala fina, rotação 3D e área de bloqueio.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowAdjustSizeModal(false)}
-                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer shrink-0"
+                className="flex items-center gap-1 rounded px-1.5 py-1 text-[#b8ad97] hover:bg-white/[0.06] hover:text-[#fff3d2] cursor-pointer shrink-0"
               >
+                <span className="dw-kbd hidden sm:inline-flex">ESC</span>
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -6595,11 +6691,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               </div>
             </div>
 
-            <div className="shrink-0 flex justify-end border-t border-stone-800 px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+            <div className="dw-modal-footer shrink-0 flex justify-end px-5 py-3">
               <button
                 type="button"
                 onClick={() => setShowAdjustSizeModal(false)}
-                className="px-4 py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-stone-950 rounded-lg cursor-pointer"
+                className="dw-btn-primary px-5 py-1.5 text-xs cursor-pointer"
               >
                 Concluir
               </button>
@@ -6610,34 +6706,35 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {showAdjustAppearanceModal && selectedMini && (
         <div
-          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-2 sm:p-4 backdrop-blur-sm"
+          className="dw-backdrop pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center p-2 sm:p-4"
           onClick={() => setShowAdjustAppearanceModal(false)}
         >
           <div
-            className="w-full max-w-xl max-h-[90dvh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+            className="dw-modal w-full max-w-xl max-h-[90dvh] overflow-hidden text-stone-100 flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+            <div className="dw-modal-header shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3">
               <div className="min-w-0">
-                <h2 className="text-sm font-bold text-amber-200 truncate">
+                <h2 className="font-display text-sm font-bold uppercase tracking-[0.1em] text-[#f6e6be] truncate">
                   Aparência — {selectedMini.name}
                 </h2>
-                <p className="text-[11px] text-stone-400 mt-0.5">
-                  Escolha cor de destaque, material/acabamento e pedestal da miniatura.
+                <p className="text-[11px] text-[#b8ad97] mt-0.5">
+                  Escolha a cor do anel de destaque e o pedestal da peça.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowAdjustAppearanceModal(false)}
-                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer shrink-0"
+                className="flex items-center gap-1 rounded px-1.5 py-1 text-[#b8ad97] hover:bg-white/[0.06] hover:text-[#fff3d2] cursor-pointer shrink-0"
               >
+                <span className="dw-kbd hidden sm:inline-flex">ESC</span>
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-5 space-y-5">
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5">
               <div>
-                <div className="text-xs font-semibold text-stone-300 mb-2">Cor da Peça / Anel</div>
+                <div className="text-xs font-semibold text-[#e4d8bf] mb-2">Cor de Destaque / Anel</div>
                 <div className="flex flex-wrap items-center gap-2.5">
                   {MINI_COLORS.map((c) => (
                     <button
@@ -6646,31 +6743,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                       onClick={() => onUpdateMini(selectedMini.id, { color: c })}
                       className={`w-8 h-8 rounded-full border-2 cursor-pointer transition-transform ${
                         selectedMini.color === c
-                          ? 'border-white scale-110 ring-2 ring-amber-400/60'
+                          ? 'border-white scale-110 ring-2 ring-[#e8cf94]/70'
                           : 'border-stone-700 opacity-80 hover:opacity-100'
                       }`}
                       style={{ backgroundColor: c }}
                     />
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <div className="text-xs font-semibold text-stone-300 mb-2">Acabamento / Material</div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {FINISHES.map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => onUpdateMini(selectedMini.id, { finish: f.id as MiniFinish })}
-                      className={`px-3 py-2 text-xs rounded-xl border text-left cursor-pointer transition-colors ${
-                        selectedMini.finish === f.id
-                          ? 'bg-amber-600/90 border-amber-400 text-stone-950 font-bold'
-                          : 'bg-[#181d27] border-stone-700 text-stone-200 hover:border-stone-500'
-                      }`}
-                    >
-                      {f.label}
-                    </button>
                   ))}
                 </div>
               </div>
@@ -6718,11 +6795,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               )}
             </div>
 
-            <div className="shrink-0 flex justify-end border-t border-stone-800 px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+            <div className="dw-modal-footer shrink-0 flex justify-end px-5 py-3">
               <button
                 type="button"
                 onClick={() => setShowAdjustAppearanceModal(false)}
-                className="px-4 py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-stone-950 rounded-lg cursor-pointer"
+                className="dw-btn-primary px-5 py-1.5 text-xs cursor-pointer"
               >
                 Concluir
               </button>
@@ -6743,27 +6820,28 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         };
         return (
           <div
-            className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-2 sm:p-4 backdrop-blur-sm"
+            className="dw-backdrop pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center p-2 sm:p-4"
             onClick={() => setShowAnnotationPickerModal(false)}
           >
             <div
-              className="w-full max-w-2xl max-h-[90dvh] overflow-hidden rounded-2xl border border-purple-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+              className="dw-modal w-full max-w-2xl max-h-[90dvh] overflow-hidden text-stone-100 flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+              <div className="dw-modal-header shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3">
                 <div className="min-w-0">
-                  <h2 className="text-sm font-bold text-purple-200 truncate">
-                    Tipo, Etiquetas Rápidas & Cor do Marcador
+                  <h2 className="font-display text-sm font-bold uppercase tracking-[0.1em] text-[#f6e6be] truncate">
+                    Marcadores & Portais
                   </h2>
-                  <p className="text-[11px] text-stone-400 mt-0.5">
-                    Escolha a forma, uma etiqueta pronta ou a cor do marcador/portal.
+                  <p className="text-[11px] text-[#b8ad97] mt-0.5">
+                    Escolha a forma, uma etiqueta rápida ou a cor do marcador.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowAnnotationPickerModal(false)}
-                  className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer shrink-0"
+                  className="flex items-center gap-1 rounded px-1.5 py-1 text-[#b8ad97] hover:bg-white/[0.06] hover:text-[#fff3d2] cursor-pointer shrink-0"
                 >
+                  <span className="dw-kbd hidden sm:inline-flex">ESC</span>
                   <X className="h-4 w-4" />
                 </button>
               </div>
@@ -6851,11 +6929,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 </div>
               </div>
 
-              <div className="shrink-0 flex justify-end border-t border-stone-800 px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+              <div className="dw-modal-footer shrink-0 flex justify-end px-5 py-3">
                 <button
                   type="button"
                   onClick={() => setShowAnnotationPickerModal(false)}
-                  className="px-4 py-1.5 text-xs font-semibold bg-purple-600 hover:bg-purple-500 text-stone-950 rounded-lg cursor-pointer"
+                  className="dw-btn-primary px-5 py-1.5 text-xs cursor-pointer"
                 >
                   Concluir
                 </button>
@@ -6869,27 +6947,28 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         const annotationsList = Object.values(roomState?.annotations || {});
         return (
           <div
-            className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-2 sm:p-4 backdrop-blur-sm"
+            className="dw-backdrop pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center p-2 sm:p-4"
             onClick={() => setShowAnnotationListModal(false)}
           >
             <div
-              className="w-full max-w-2xl max-h-[90dvh] overflow-hidden rounded-2xl border border-purple-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+              className="dw-modal w-full max-w-2xl max-h-[90dvh] overflow-hidden text-stone-100 flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+              <div className="dw-modal-header shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3">
                 <div className="min-w-0">
-                  <h2 className="text-sm font-bold text-purple-200 truncate">
-                    Marcadores & Portais no Cenário ({annotationsList.length})
+                  <h2 className="font-display text-sm font-bold uppercase tracking-[0.1em] text-[#f6e6be] truncate">
+                    Marcadores no Cenário ({annotationsList.length})
                   </h2>
-                  <p className="text-[11px] text-stone-400 mt-0.5">
-                    Clique em um marcador para selecionar e editar ou remova direto da lista.
+                  <p className="text-[11px] text-[#b8ad97] mt-0.5">
+                    Clique em um marcador para editar ou remova da lista.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowAnnotationListModal(false)}
-                  className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer shrink-0"
+                  className="flex items-center gap-1 rounded px-1.5 py-1 text-[#b8ad97] hover:bg-white/[0.06] hover:text-[#fff3d2] cursor-pointer shrink-0"
                 >
+                  <span className="dw-kbd hidden sm:inline-flex">ESC</span>
                   <X className="h-4 w-4" />
                 </button>
               </div>
@@ -6946,11 +7025,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 )}
               </div>
 
-              <div className="shrink-0 flex justify-end border-t border-stone-800 px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+              <div className="dw-modal-footer shrink-0 flex justify-end px-5 py-3">
                 <button
                   type="button"
                   onClick={() => setShowAnnotationListModal(false)}
-                  className="px-4 py-1.5 text-xs font-semibold bg-stone-800 hover:bg-stone-700 text-stone-200 rounded-lg cursor-pointer"
+                  className="dw-btn px-4 py-1.5 text-xs cursor-pointer"
                 >
                   Fechar
                 </button>
@@ -6962,28 +7041,29 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {showEnvironmentModal && (
         <div
-          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-2 sm:p-4 backdrop-blur-sm"
+          className="dw-backdrop pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center p-2 sm:p-4"
           onClick={() => setShowEnvironmentModal(false)}
         >
           <div
-            className="w-full max-w-3xl max-h-[90dvh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+            className="dw-modal w-full max-w-3xl max-h-[90dvh] overflow-hidden text-stone-100 flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+            <div className="dw-modal-header shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3">
               <div className="min-w-0">
-                <h2 className="text-sm font-bold text-amber-200 truncate">
-                  Céu, Clima & Ambientes Internos
+                <h2 className="font-display text-sm font-bold uppercase tracking-[0.1em] text-[#f6e6be] truncate">
+                  Céu, Clima & Ambientes
                 </h2>
-                <p className="text-[11px] text-stone-400 mt-0.5">
-                  Escolha um céu com nuvens ou um interior pré-renderizado para o mapa atual.
+                <p className="text-[11px] text-[#b8ad97] mt-0.5">
+                  Escolha a atmosfera externa ou um interior para o mapa atual.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowEnvironmentModal(false)}
-                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer shrink-0"
+                className="flex items-center gap-1 rounded px-1.5 py-1 text-[#b8ad97] hover:bg-white/[0.06] hover:text-[#fff3d2] cursor-pointer shrink-0"
                 aria-label="Fechar seletor de ambiente"
               >
+                <span className="dw-kbd hidden sm:inline-flex">ESC</span>
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -7132,11 +7212,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               </div>
             </div>
 
-            <div className="shrink-0 flex justify-end border-t border-stone-800 px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+            <div className="dw-modal-footer shrink-0 flex justify-end px-5 py-3">
               <button
                 type="button"
                 onClick={() => setShowEnvironmentModal(false)}
-                className="px-4 py-1.5 text-xs font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 rounded-lg cursor-pointer"
+                className="dw-btn-primary px-5 py-1.5 text-xs cursor-pointer"
               >
                 Concluir
               </button>
@@ -7147,29 +7227,30 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {showSceneObjectsModal && typeof document !== 'undefined' && createPortal(
         <div
-          className="pointer-events-auto fixed inset-0 z-[300] flex items-center justify-center bg-black/80 p-2 sm:p-4 backdrop-blur-sm"
+          className="dw-backdrop pointer-events-auto fixed inset-0 z-[300] flex items-center justify-center p-2 sm:p-4"
           onClick={() => setShowSceneObjectsModal(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Objetos neste cenário"
         >
           <div
-            className="flex max-h-[88dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl"
+            className="dw-modal flex max-h-[88dvh] w-full max-w-3xl flex-col overflow-hidden text-stone-100"
             onClick={(event) => event.stopPropagation()}
           >
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+            <div className="dw-modal-header flex shrink-0 items-center justify-between gap-2 px-4 sm:px-5 py-3">
               <div>
-                <h2 className="text-sm font-bold text-amber-200">Objetos neste cenário</h2>
-                <p className="text-[11px] text-stone-400">
-                  {allMinis.length} item(ns) · Selecione para destacar e editar no tabuleiro
+                <h2 className="font-display text-sm font-bold uppercase tracking-[0.1em] text-[#f6e6be]">Objetos no Cenário</h2>
+                <p className="text-[11px] text-[#b8ad97]">
+                  {allMinis.length} item(ns) · Selecione para destacar no mapa
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowSceneObjectsModal(false)}
-                className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                className="flex items-center gap-1 rounded px-1.5 py-1 text-[#b8ad97] hover:bg-white/[0.06] hover:text-[#fff3d2] cursor-pointer"
                 aria-label="Fechar objetos do cenário"
               >
+                <span className="dw-kbd hidden sm:inline-flex">ESC</span>
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -7220,29 +7301,30 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         const activeMusic = roomState?.music || null;
         return (
           <div
-            className="pointer-events-auto fixed inset-0 z-[300] flex items-center justify-center bg-black/80 p-2 sm:p-4 backdrop-blur-sm"
+            className="dw-backdrop pointer-events-auto fixed inset-0 z-[300] flex items-center justify-center p-2 sm:p-4"
             onClick={() => setShowMusicLibraryModal(false)}
             role="dialog"
             aria-modal="true"
             aria-label="Biblioteca de trilhas"
           >
             <div
-              className="flex max-h-[88dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl"
+              className="dw-modal flex max-h-[88dvh] w-full max-w-4xl flex-col overflow-hidden text-stone-100"
               onClick={(event) => event.stopPropagation()}
             >
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+              <div className="dw-modal-header flex shrink-0 items-center justify-between gap-2 px-4 sm:px-5 py-3">
                 <div>
-                  <h2 className="text-sm font-bold text-amber-200">Biblioteca de trilhas</h2>
-                  <p className="text-[11px] text-stone-400">
-                    {tracks.length} trilha(s) · A música escolhida será reproduzida para todos
+                  <h2 className="font-display text-sm font-bold uppercase tracking-[0.1em] text-[#f6e6be]">Biblioteca de Trilhas</h2>
+                  <p className="text-[11px] text-[#b8ad97]">
+                    {tracks.length} trilha(s) · Reproduz sincronizado para todos
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowMusicLibraryModal(false)}
-                  className="rounded-lg p-1.5 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer"
+                  className="flex items-center gap-1 rounded px-1.5 py-1 text-[#b8ad97] hover:bg-white/[0.06] hover:text-[#fff3d2] cursor-pointer"
                   aria-label="Fechar biblioteca de trilhas"
                 >
+                  <span className="dw-kbd hidden sm:inline-flex">ESC</span>
                   <X className="h-4 w-4" />
                 </button>
               </div>
@@ -7328,29 +7410,26 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
         return (
           <div
-            className="pointer-events-auto fixed inset-0 z-[300] flex items-center justify-center bg-black/80 p-2 sm:p-4 backdrop-blur-sm"
+            className="dw-backdrop pointer-events-auto fixed inset-0 z-[300] flex items-center justify-center p-2 sm:p-4"
             onClick={() => setShowCatalogModal(false)}
             role="dialog"
             aria-modal="true"
             aria-label="Catálogo 3D"
           >
             <div
-              className="w-full max-w-5xl h-[min(90dvh,780px)] max-h-[90dvh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+              className="dw-modal w-full max-w-5xl h-[min(90dvh,780px)] max-h-[90dvh] overflow-hidden text-stone-100 flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Header */}
-              <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+              <div className="dw-modal-header shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3">
                 <div className="min-w-0 flex-1">
-                  <h2 className="text-sm font-bold text-amber-200 truncate">
+                  <h2 className="font-display text-sm font-bold uppercase tracking-[0.1em] text-[#f6e6be] truncate">
                     {catalogMode === 'player-character'
-                      ? 'Escolher miniatura do seu personagem'
+                      ? 'Escolher Personagem'
                       : 'Catálogo 3D — Cenários, Heróis & Monstros'}
                   </h2>
-                  <p className="text-[11px] text-stone-400">
-                    {filteredCatalog.length} modelo(s) disponível(is) · Clique em um item para inspecionar em 3D
-                    {catalogMode === 'player-character'
-                      ? ' e escolher para seu personagem.'
-                      : ' e colocar na mesa.'}
+                  <p className="text-[11px] text-[#b8ad97]">
+                    {filteredCatalog.length} modelo(s) · Clique para inspecionar em 3D
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
@@ -7422,7 +7501,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           );
                           if (firstInCat) {
                             setPreviewCatalogId(firstInCat.id);
-                            setPreviewFinish(firstInCat.finish);
                           }
                         }}
                         className={`px-2.5 py-1 text-xs rounded-lg cursor-pointer transition-colors shrink-0 whitespace-nowrap ${
@@ -7474,7 +7552,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             type="button"
                             onClick={() => {
                               setPreviewCatalogId(item.id);
-                              setPreviewFinish(item.finish);
                             }}
                             className={`flex flex-col items-start gap-1 p-2.5 text-xs border rounded-xl text-left cursor-pointer transition-colors ${
                               isPreviewed
@@ -7519,7 +7596,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               fixZUp={false}
                               showBase={true}
                               baseStyle="rune"
-                              finish={previewFinish}
+                              finish="original"
                               color={previewItem.color}
                               isPropOnly={false}
                               label={previewItem.name}
@@ -7563,7 +7640,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                             modelRotZ={previewItem.modelRotZ}
                             showBase={!previewItem.isPropOnly && previewItem.showBase}
                             baseStyle={previewItem.baseStyle}
-                            finish={previewFinish}
+                            finish={previewItem.finish || 'original'}
                             color={previewItem.color}
                             isPropOnly={previewItem.isPropOnly}
                             modularEquipment={previewItem.modularEquipment}
@@ -7572,26 +7649,12 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                           />
                         )}
                         <div className="w-full text-center space-y-1">
-                          <p className="text-xs font-bold text-amber-200">{previewItem.title}</p>
-                          <p className="text-[10px] font-mono-tabular text-stone-400">
+                          <p className="font-display text-xs font-bold uppercase tracking-[0.08em] text-[#f6e6be]">{previewItem.title}</p>
+                          <p className="text-[10px] font-mono-tabular text-[#b8ad97]">
                             Grade {previewItem.footprint}×{previewItem.footprint} · colisão {previewItem.collision ? `${previewItem.collisionWidth}×${previewItem.collisionDepth}` : 'desativada'}
                           </p>
-                          <p className="text-[10px] leading-relaxed text-stone-400">{previewItem.description}</p>
+                          <p className="text-[10px] leading-relaxed text-[#b8ad97]">{previewItem.description}</p>
                         </div>
-                        <label className="w-full space-y-1 text-[11px] text-stone-300">
-                          <span>Acabamento / Material</span>
-                          <select
-                            value={previewFinish}
-                            onChange={(e) => setPreviewFinish(e.target.value as MiniFinish)}
-                            className="w-full px-2.5 py-1.5 text-xs bg-[#161b24] border border-stone-700 rounded-lg text-stone-200"
-                          >
-                            {FINISHES.map((f) => (
-                              <option key={f.id} value={f.id}>
-                                {f.label}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
                         {role === 'gm' && (
                           <div className="w-full space-y-2 border-t border-stone-800 pt-2">
                             <button
@@ -7626,7 +7689,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                                     collisionDepth: number('collisionDepth', previewItem.collisionDepth),
                                   };
                                   saveCatalogOverride(previewItem.id, override);
-                                  setPreviewFinish(previewItem.finish);
                                   showToast(`Homologação de "${override.title}" salva neste navegador.`);
                                 }}
                               >
@@ -7728,12 +7790,12 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                                     void spawnDriveCatalogAsset(
                                       driveItem,
                                       previewItem.name,
-                                      previewFinish,
+                                      'original',
                                       previewItem.category === 'monster'
                                     );
                                   }
                                 }}
-                                className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-stone-950 rounded-lg cursor-pointer"
+                                className="dw-btn-primary w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs disabled:opacity-50 cursor-pointer"
                               >
                                 <Plus className="w-3.5 h-3.5" />
                                 <span>{loadingDriveAssetId === previewItem.id.slice(7) ? 'Baixando do Drive...' : 'Colocar na Mesa'}</span>
@@ -7744,9 +7806,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                                   disabled={Boolean(loadingDriveAssetId)}
                                   onClick={() => {
                                     const driveItem = driveById[previewItem.id];
-                                    if (driveItem) void applyDriveCatalogAssetToSelected(driveItem, previewItem.name, previewFinish);
+                                    if (driveItem) void applyDriveCatalogAssetToSelected(driveItem, previewItem.name, 'original');
                                   }}
-                                  className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-stone-950 rounded-lg cursor-pointer"
+                                  className="dw-btn w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs disabled:opacity-50 cursor-pointer"
                                 >
                                   <Check className="w-3.5 h-3.5" />
                                   <span>Aplicar em "{selectedMini.name}"</span>
@@ -7764,20 +7826,20 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               setShowCatalogModal(false);
                               showToast(`Miniatura "${previewItem.title}" escolhida para seu personagem.`);
                             }}
-                            className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg cursor-pointer"
+                            className="dw-btn-primary w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs cursor-pointer"
                           >
                             <Check className="w-3.5 h-3.5" />
-                            <span>Escolher para meu personagem</span>
+                            <span>Escolher Personagem</span>
                           </button>
                         ) : (
                           <>
                             <button
                               type="button"
                               onClick={() => {
-                                spawnCatalogAsset(previewItem, previewFinish);
+                                spawnCatalogAsset(previewItem, previewItem.finish || 'original');
                                 setShowCatalogModal(false);
                               }}
-                              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold bg-amber-500 hover:bg-amber-400 text-stone-950 rounded-lg cursor-pointer"
+                              className="dw-btn-primary w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" />
                               <span>Colocar na Mesa</span>
@@ -7786,10 +7848,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  applyCatalogAssetToSelected(previewItem, previewFinish);
+                                  applyCatalogAssetToSelected(previewItem, previewItem.finish || 'original');
                                   setShowCatalogModal(false);
                                 }}
-                                className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-stone-950 rounded-lg cursor-pointer"
+                                className="dw-btn w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs cursor-pointer"
                               >
                                 <Check className="w-3.5 h-3.5" />
                                 <span>Aplicar em "{selectedMini.name}"</span>
@@ -7809,26 +7871,26 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
 
       {importDraft && (
         <div
-          className="pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-2 sm:p-4 backdrop-blur-sm"
+          className="dw-backdrop pointer-events-auto fixed inset-0 z-[95] flex items-center justify-center p-2 sm:p-4"
           onClick={clearImportDraft}
         >
           <div
-            className="w-full max-w-5xl max-h-[92dvh] overflow-hidden rounded-2xl border border-amber-500/40 bg-[#10141c] text-stone-100 shadow-2xl flex flex-col"
+            className="dw-modal w-full max-w-5xl max-h-[92dvh] overflow-hidden text-stone-100 flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
-            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-stone-800 px-3.5 sm:px-5 py-3">
+            <div className="dw-modal-header shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3">
               <div className="min-w-0">
-                <h2 className="text-sm font-bold text-amber-200 flex flex-wrap items-center gap-2">
-                  <span>Importar e Alinhar Modelo 3D</span>
-                  <span className="rounded bg-sky-950/80 border border-sky-500/40 px-1.5 py-0.5 text-[10px] font-mono-tabular text-sky-300">
+                <h2 className="font-display text-sm font-bold uppercase tracking-[0.1em] text-[#f6e6be] flex flex-wrap items-center gap-2">
+                  <span>Importar Modelo 3D</span>
+                  <span className="rounded bg-white/[0.06] border border-[#d9be83]/35 px-1.5 py-0.5 text-[10px] font-mono-tabular text-[#f4dfac]">
                     {importDraft.format === 'image'
                       ? 'TAZO (IMAGEM)'
                       : `.${importDraft.format.toUpperCase()}`}
                   </span>
                 </h2>
-                <p className="text-[11px] text-stone-400 mt-0.5">
-                  Confira a frente do modelo, ajuste a posição de pé, descreva para a IA e configure a colisão antes de colocar na mesa.
+                <p className="text-[11px] text-[#b8ad97] mt-0.5">
+                  Confira a frente do modelo, ajuste o alinhamento e a colisão antes de colocar na mesa.
                 </p>
               </div>
               <button
@@ -8219,47 +8281,15 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   </label>
                 </div>
 
-                {/* Visual Finish / Base / Color */}
+                {/* Base / Color */}
                 <div className="flex flex-wrap items-center gap-2">
-                  {importDraft.format !== 'image' && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateImportDraft({
-                          finish: importDraft.finish === 'original' ? 'stone' : 'original',
-                        })
-                      }
-                      className={`px-2.5 py-1.5 text-xs rounded-lg border cursor-pointer ${
-                        importDraft.finish === 'original'
-                          ? 'bg-emerald-900/60 border-emerald-500 text-emerald-200 font-medium'
-                          : 'bg-[#161b24] border-stone-700 text-stone-300'
-                      }`}
-                    >
-                      {importDraft.finish === 'original' ? '✓ Textura Original' : 'Manter Textura'}
-                    </button>
-                  )}
-
-                  <select
-                    value={importDraft.finish}
-                    onChange={(e) =>
-                      updateImportDraft({ finish: e.target.value as MiniFinish })
-                    }
-                    className="px-2.5 py-1.5 text-xs bg-[#0b0e14] border border-stone-700 rounded-lg text-stone-200"
-                  >
-                    {FINISHES.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {importDraft.format === 'image' ? 'Borda' : 'Material'}: {f.label}
-                      </option>
-                    ))}
-                  </select>
-
                   {importDraft.format !== 'image' && !importDraft.isPropOnly && (
                     <select
                       value={importDraft.baseStyle}
                       onChange={(e) =>
                         updateImportDraft({ baseStyle: e.target.value as BaseStyle })
                       }
-                      className="px-2.5 py-1.5 text-xs bg-[#0b0e14] border border-stone-700 rounded-lg text-stone-200"
+                      className="dw-input px-2.5 py-1.5 text-xs"
                     >
                       {BASE_STYLES.map((b) => (
                         <option key={b.id} value={b.id}>
@@ -8298,11 +8328,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
             </div>
 
             {/* Footer Actions */}
-            <div className="shrink-0 flex flex-wrap items-center justify-end gap-2 sm:gap-2.5 border-t border-stone-800 px-3.5 sm:px-5 py-3 bg-[#0c0f15] rounded-b-2xl">
+            <div className="dw-modal-footer shrink-0 flex flex-wrap items-center justify-end gap-2.5 px-4 sm:px-5 py-3">
               <button
                 type="button"
                 onClick={clearImportDraft}
-                className="px-3.5 py-2 text-xs font-medium text-stone-300 hover:text-white cursor-pointer"
+                className="dw-btn px-3.5 py-2 text-xs cursor-pointer"
               >
                 Cancelar
               </button>
@@ -8311,7 +8341,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   type="button"
                   disabled={uploading}
                   onClick={() => handleConfirmImport(true)}
-                  className="px-3.5 py-2 text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-stone-950 rounded-lg cursor-pointer"
+                  className="dw-btn px-3.5 py-2 text-xs text-[#f4dfac] disabled:opacity-50 cursor-pointer"
                 >
                   {uploading ? 'Salvando...' : `Aplicar em "${selectedMini.name}"`}
                 </button>
@@ -8320,9 +8350,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 type="button"
                 disabled={uploading}
                 onClick={() => handleConfirmImport(false)}
-                className="px-4 py-2 text-xs font-bold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-stone-950 rounded-lg cursor-pointer shadow-sm"
+                className="dw-btn-primary px-5 py-2 text-xs disabled:opacity-50 cursor-pointer"
               >
-                {uploading ? 'Salvando...' : 'Salvar e Colocar na Mesa'}
+                {uploading ? 'Salvando...' : 'Colocar na Mesa'}
               </button>
             </div>
           </div>

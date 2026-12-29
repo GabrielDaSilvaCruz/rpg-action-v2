@@ -160,11 +160,24 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
+        return;
+      }
+      const el = document.activeElement;
+      if (
+        el instanceof HTMLInputElement ||
+        el instanceof HTMLTextAreaElement ||
+        el instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      if (onUpdateMini && (e.key === 'q' || e.key === 'Q' || e.key === 'e' || e.key === 'E') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setActiveTab((prev) => (prev === 'sheet' ? 'bag' : 'sheet'));
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [onClose, onUpdateMini]);
 
   const handleApplyTemplate = (selectedId: string) => {
     setTemplateId(selectedId);
@@ -211,24 +224,24 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
   if (!canView) {
     return (
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 pointer-events-auto"
+        className="dw-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-auto"
         onClick={onClose}
       >
         <div
-          className="w-full max-w-md bg-[#12161e] border border-stone-700 rounded-2xl p-6 text-center space-y-3 shadow-2xl"
+          className="dw-modal w-full max-w-md p-6 text-center space-y-3"
           onClick={(e) => e.stopPropagation()}
         >
-          <Lock className="w-8 h-8 text-amber-400 mx-auto" />
-          <h2 className="font-display text-lg font-bold text-stone-100">
+          <Lock className="w-8 h-8 text-[#e8cf94] mx-auto" />
+          <h2 className="font-display text-lg font-bold uppercase tracking-[0.1em] text-[#f6e6be]">
             Ficha Oculta pelo Mestre
           </h2>
-          <p className="text-xs text-stone-400">
-            Os atributos e segredos de <strong>{mini.name}</strong> estao ocultos para jogadores.
+          <p className="text-xs text-[#cfc3aa]">
+            Os atributos e segredos de <strong>{mini.name}</strong> estão ocultos para jogadores.
           </p>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-stone-950 rounded-lg cursor-pointer"
+            className="dw-btn-primary px-5 py-2 text-xs cursor-pointer"
           >
             Fechar
           </button>
@@ -239,7 +252,7 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-4 pointer-events-auto"
+      className="dw-backdrop fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 pointer-events-auto"
       onClick={onClose}
     >
       <div
@@ -247,22 +260,22 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
         aria-modal="true"
         aria-label={`Ficha de ${name}`}
         onClick={(e) => e.stopPropagation()}
-        className={`w-full flex flex-col bg-[#12161e] border border-stone-700/80 rounded-2xl shadow-2xl overflow-hidden text-stone-200 transition-all ${
+        className={`dw-modal w-full flex flex-col overflow-hidden text-stone-200 transition-all ${
           activeTab === 'bag' ? 'max-w-5xl h-[min(90dvh,760px)] max-h-[90dvh]' : 'max-w-4xl max-h-[92dvh]'
         }`}
       >
-        {/* Top Modal Header */}
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 px-3 sm:px-5 py-3 bg-[#0c0f15] border-b border-stone-800">
+        {/* Top Modal Header — Dragonwilds Navigation Strip */}
+        <div className="dw-modal-header shrink-0 flex flex-wrap items-center justify-between gap-2.5 px-3.5 sm:px-5 py-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div
-              className={`w-9 h-9 rounded-xl flex items-center justify-center border shrink-0 ${
+              className={`w-9 h-9 rounded flex items-center justify-center border shrink-0 ${
                 sheet.isMonster
-                  ? 'bg-rose-950/60 border-rose-500/50 text-rose-300'
-                  : 'bg-amber-950/50 border-amber-500/50 text-amber-300'
+                  ? 'bg-rose-950/50 border-rose-400/45 text-rose-200'
+                  : 'bg-[#d9be83]/12 border-[#d9be83]/45 text-[#f4dfac]'
               }`}
             >
               {activeTab === 'bag' ? (
-                <Backpack className="w-4.5 h-4.5 text-amber-300" />
+                <Backpack className="w-4.5 h-4.5 text-[#f4dfac]" />
               ) : sheet.isMonster ? (
                 <Skull className="w-4.5 h-4.5" />
               ) : (
@@ -270,70 +283,77 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
               )}
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-[11px] font-mono-tabular uppercase tracking-wider px-2 py-0.5 rounded bg-[#181d27] border border-stone-700 text-amber-300">
-                  {sheet.isMonster ? 'Ficha de Monstro / NPC' : 'Ficha de Personagem'}
+              <div className="font-display text-sm sm:text-base font-bold uppercase tracking-[0.1em] text-[#f6e6be] truncate">
+                {name}
+              </div>
+              <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                <span className="text-[10px] uppercase tracking-[0.14em] text-[#c8b282]">
+                  {sheet.isMonster ? 'Monstro / NPC' : 'Personagem'}
                 </span>
                 {!canEdit && (
-                  <span className="text-[11px] px-2 py-0.5 rounded bg-stone-800 text-stone-400 flex items-center gap-1">
-                    <Lock className="w-3 h-3" />
+                  <span className="text-[10px] px-1.5 py-0.5 rounded border border-white/10 bg-white/[0.04] text-[#b8ad97] flex items-center gap-1">
+                    <Lock className="w-2.5 h-2.5" />
                     Somente Leitura
                   </span>
                 )}
                 {ownerName && ownerName !== '__GM__' && (
-                  <span className="text-[11px] px-2 py-0.5 rounded bg-sky-950/60 border border-sky-500/40 text-sky-300">
-                    Dono: {ownerName}
+                  <span className="text-[10px] px-1.5 py-0.5 rounded border border-sky-400/30 bg-sky-950/35 text-sky-200">
+                    {ownerName}
                   </span>
                 )}
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-3 flex-wrap">
             {onUpdateMini && (
-              <div className="flex items-center bg-[#141923] border border-stone-700/80 rounded-xl p-0.5">
+              <div className="flex items-center gap-2" role="tablist">
+                <span className="dw-kbd hidden sm:inline-flex">Q</span>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'sheet'}
                   onClick={() => setActiveTab('sheet')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                    activeTab === 'sheet'
-                      ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
-                      : 'text-stone-400 hover:text-stone-100'
+                  className={`dw-tab flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold cursor-pointer ${
+                    activeTab === 'sheet' ? 'dw-tab-active' : ''
                   }`}
                 >
                   <ScrollText className="w-3.5 h-3.5" />
                   <span>Ficha</span>
                 </button>
+                <span className="text-[10px] text-[#d9be83]/45 select-none">◇</span>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'bag'}
                   onClick={() => setActiveTab('bag')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                    activeTab === 'bag'
-                      ? 'bg-amber-500/25 text-amber-200 border border-amber-500/50'
-                      : 'text-stone-300 hover:text-amber-200'
+                  className={`dw-tab flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold cursor-pointer ${
+                    activeTab === 'bag' ? 'dw-tab-active' : ''
                   }`}
                 >
-                  <Backpack className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Bolsa 3D</span>
-                  <span className="px-1.5 py-0.2 rounded-full bg-stone-800 text-[10px] font-mono text-amber-300">
+                  <Backpack className="w-3.5 h-3.5" />
+                  <span>Bolsa</span>
+                  <span className="px-1.5 py-0.2 rounded bg-white/[0.08] text-[10px] font-mono text-[#f4dfac]">
                     {bagDisplayCount}
                   </span>
                 </button>
+                <span className="dw-kbd hidden sm:inline-flex">E</span>
               </div>
             )}
 
             {savedNotice && (
               <span className="flex items-center gap-1 text-xs text-emerald-300 font-medium">
                 <Check className="w-3.5 h-3.5" />
-                Salvo na mesa
+                Salvo
               </span>
             )}
             <button
               type="button"
               onClick={onClose}
               aria-label="Fechar ficha"
-              className="p-1.5 text-stone-400 hover:text-white bg-[#181d27] hover:bg-stone-700 rounded-lg transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 px-2 py-1 text-stone-300 hover:text-[#fff3d2] hover:bg-white/[0.06] rounded transition-colors cursor-pointer"
             >
+              <span className="dw-kbd hidden sm:inline-flex">ESC</span>
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -1044,7 +1064,7 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-2 text-xs text-stone-300 hover:text-white bg-[#181d27] border border-stone-700 rounded-lg cursor-pointer"
+              className="dw-btn px-3.5 py-2 text-xs cursor-pointer"
             >
               Fechar
             </button>
@@ -1053,14 +1073,14 @@ export const CharacterSheetModal: React.FC<CharacterSheetModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSave(false)}
-                  className="px-3.5 py-2 text-xs font-medium bg-[#1f2634] hover:bg-[#2a3346] border border-amber-500/40 text-amber-300 rounded-lg cursor-pointer"
+                  className="dw-btn px-3.5 py-2 text-xs text-[#f4dfac] cursor-pointer"
                 >
                   Salvar
                 </button>
                 <button
                   type="button"
                   onClick={() => handleSave(true)}
-                  className="px-4 py-2 text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-stone-950 rounded-lg cursor-pointer"
+                  className="dw-btn-primary px-4 py-2 text-xs cursor-pointer"
                 >
                   Salvar & Fechar
                 </button>

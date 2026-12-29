@@ -748,30 +748,33 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
       : displayedMiningStage === GATHER.hits - 1 ? 'Falta um golpe para quebrar a rocha.'
       : 'Golpeie a rocha com a picareta.';
     return (
-      <div className="pointer-events-none fixed bottom-24 right-4 z-[65] w-[min(340px,calc(100vw-2rem))]">
-        <section className="pointer-events-auto rounded-xl border border-amber-500/35 bg-[#111720]/95 px-4 py-3 text-stone-100 shadow-[0_12px_40px_rgba(0,0,0,.55)] backdrop-blur-sm">
+      <div
+        style={{ bottom: 'calc(var(--hud-dock-height, 56px) + 0.85rem)' }}
+        className="pointer-events-none fixed right-3 sm:right-4 z-[65] w-[min(340px,calc(100vw-1.5rem))] transition-[bottom] duration-150"
+      >
+        <section className="dw-dialogue pointer-events-auto px-4 py-3.5 text-stone-100">
           <div className="flex items-center justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2.5">
               <span className="text-lg">{kind === 'fishing' ? '🎣' : '⛏️'}</span>
               <div className="min-w-0">
-                <div className="truncate text-sm font-bold text-amber-100">{kind === 'fishing' ? 'Pescando' : 'Minerando'}</div>
-                <div className="truncate text-[11px] text-stone-300">{actor.name}</div>
+                <div className="truncate font-display text-sm font-bold uppercase tracking-[0.1em] text-[#f6e6be]">{kind === 'fishing' ? 'Pescando' : 'Minerando'}</div>
+                <div className="truncate text-[11px] text-[#b8ad97]">{actor.name}</div>
               </div>
             </div>
-            <button type="button" disabled={activityFinishingRef.current} onClick={() => { if (!activityFinishingRef.current) onClose(); }} className="rounded-md px-2 py-1 text-xs text-stone-400 hover:bg-white/10 hover:text-white disabled:opacity-40" aria-label="Parar atividade">Esc</button>
+            <button type="button" disabled={activityFinishingRef.current} onClick={() => { if (!activityFinishingRef.current) onClose(); }} className="flex items-center gap-1 rounded px-1.5 py-1 text-xs text-[#b8ad97] hover:bg-white/[0.06] hover:text-[#fff3d2] disabled:opacity-40 cursor-pointer" aria-label="Parar atividade"><span className="dw-kbd">ESC</span></button>
           </div>
-          <p role="status" className={fishingPhase === 'bite' ? 'mt-2 text-sm font-bold text-amber-300' : 'mt-2 text-xs leading-relaxed text-stone-200'}>{kind === 'fishing' ? fishingStatus : miningStatus}</p>
+          <p role="status" className={fishingPhase === 'bite' ? 'mt-2.5 text-sm font-bold text-[#f5dfab]' : 'mt-2.5 text-xs leading-relaxed text-[#e4d8bf]'}>{kind === 'fishing' ? fishingStatus : miningStatus}</p>
           {kind === 'mining' && (
-            <div className="mt-2 flex gap-1.5" aria-label={`Dano na rocha ${displayedMiningStage} de ${GATHER.hits}`}>
+            <div className="mt-2.5 flex gap-1.5" aria-label={`Dano na rocha ${displayedMiningStage} de ${GATHER.hits}`}>
               {Array.from({ length: GATHER.hits }, (_, index) => (
-                <span key={index} className={`h-1.5 flex-1 rounded-full ${index < displayedMiningStage ? 'bg-amber-300' : 'bg-stone-700'}`} />
+                <span key={index} className={`h-1.5 flex-1 rounded-full ${index < displayedMiningStage ? 'bg-[#e8cf94] shadow-[0_0_8px_rgba(232,207,148,0.5)]' : 'bg-white/10'}`} />
               ))}
             </div>
           )}
           {canAct && (
             <button type="button" onClick={handleActivityEnter}
-              className="mt-2 flex w-full items-center justify-center gap-2 rounded-md bg-amber-400 px-3 py-1.5 text-sm font-bold text-stone-950 hover:bg-amber-300">
-              <kbd className="rounded border border-stone-800/30 px-1.5 text-xs">Enter</kbd>
+              className="dw-btn-primary mt-3 flex w-full items-center justify-center gap-2 px-3 py-2 text-xs cursor-pointer">
+              <span className="dw-kbd">Enter</span>
               {kind === 'fishing' ? 'Puxar linha' : 'Golpear'}
             </button>
           )}
@@ -784,33 +787,36 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
   const goBack = () => setPage('home');
 
   return (
-    <div className="pointer-events-none fixed bottom-20 sm:bottom-24 right-2 sm:right-4 z-[65] w-[min(460px,calc(100vw-1rem))] sm:w-[min(460px,calc(100vw-2rem))]">
-      <section className="pointer-events-auto flex max-h-[min(74dvh,680px)] w-full flex-col overflow-hidden rounded-2xl border border-amber-500/40 bg-[#111720]/95 text-stone-100 shadow-[0_20px_65px_rgba(0,0,0,.62)] backdrop-blur-md">
-        <header className="shrink-0 flex items-center justify-between gap-2 border-b border-amber-800/40 bg-gradient-to-r from-[#24251e] to-[#151a22] px-3.5 sm:px-5 py-3 sm:py-4">
+    <div
+      style={{ bottom: 'calc(var(--hud-dock-height, 56px) + 0.85rem)' }}
+      className="pointer-events-none fixed right-2 sm:right-4 z-[65] w-[min(460px,calc(100vw-1rem))] sm:w-[min(460px,calc(100vw-2rem))] transition-[bottom] duration-150"
+    >
+      <section className="dw-modal pointer-events-auto flex max-h-[min(74dvh,680px)] w-full flex-col overflow-hidden text-stone-100">
+        <header className="dw-modal-header shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3">
           <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
-            <div className="grid h-9 w-9 sm:h-10 sm:w-10 shrink-0 place-items-center rounded-xl border border-amber-500/35 bg-amber-950/50 text-amber-300">{titleIcon}</div>
+            <div className="grid h-9 w-9 shrink-0 place-items-center rounded border border-[#d9be83]/45 bg-[#d9be83]/12 text-[#f4dfac]">{titleIcon}</div>
             <div className="min-w-0">
-              <h2 className="truncate text-base sm:text-lg font-bold text-amber-100">
+              <h2 className="truncate font-display text-sm sm:text-base font-bold uppercase tracking-[0.1em] text-[#f6e6be]">
                 {activeVendor ? activeVendor.name : meta.title}
               </h2>
-              <p className="truncate text-xs text-stone-400">
+              <p className="truncate text-[11px] text-[#b8ad97]">
                 {isVendorStation
                   ? `${kind === 'blacksmith' ? 'Forja & Negociação' : 'Loja & Negociação'} · ${meta.subtitle}`
                   : `${station.name} · ${meta.subtitle}`}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <span className="flex items-center gap-1 rounded-lg border border-amber-600/30 bg-black/25 px-2 sm:px-2.5 py-1 text-xs sm:text-sm font-semibold text-amber-200 whitespace-nowrap"><Coins className="h-3.5 w-3.5 sm:h-4 sm:w-4" />{gold}</span>
-            <button type="button" onClick={handleCloseWithFarewell} className="rounded-lg p-1.5 sm:p-2 text-stone-400 hover:bg-stone-800 hover:text-white cursor-pointer" aria-label="Fechar"><X className="h-5 w-5" /></button>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="flex items-center gap-1 rounded border border-[#d9be83]/35 bg-black/35 px-2.5 py-1 text-xs font-mono-tabular font-semibold text-[#f4dfac] whitespace-nowrap"><Coins className="h-3.5 w-3.5 text-[#e8cf94]" />{gold}</span>
+            <button type="button" onClick={handleCloseWithFarewell} className="flex items-center gap-1 rounded px-1.5 py-1 text-[#b8ad97] hover:bg-white/[0.06] hover:text-[#fff3d2] cursor-pointer transition-colors" aria-label="Fechar"><span className="dw-kbd hidden sm:inline-flex">ESC</span><X className="h-4 w-4" /></button>
           </div>
         </header>
 
-        {/* Palco do Mercador / Ferreiro com diálogos estilo Resident Evil 4 */}
+        {/* Palco do Mercador / Ferreiro estilo Dragonwilds */}
         {isVendorStation && activeVendor && (
-          <div className="shrink-0 border-b border-amber-700/35 bg-gradient-to-br from-[#16131c] via-[#12161f] to-[#0e1218] px-3.5 sm:px-5 py-3 space-y-2.5">
+          <div className="shrink-0 border-b border-[#d9be83]/18 bg-black/25 px-4 sm:px-5 py-3 space-y-2.5">
             <div className="flex items-start gap-3 min-w-0">
-              <div className="shrink-0 rounded-xl border border-amber-500/45 bg-[#0b0e14] overflow-hidden shadow-lg">
+              <div className="shrink-0 rounded border border-[#d9be83]/40 bg-[#0d0c0a] overflow-hidden shadow-lg">
                 <ModelPreview3D
                   key={`vendor-stage-${activeVendor.id}`}
                   format={activeVendor.format}
@@ -905,95 +911,111 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
           {feedback && <div role="status" className="mb-3 rounded-lg border border-emerald-700/40 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-100">{feedback}</div>}
 
           {page === 'home' && (
-            <>
-              <div className="mb-4 grid grid-cols-2 sm:grid-cols-3 gap-2 rounded-xl border border-stone-700/70 bg-black/20 p-2.5 sm:p-3">
-                {skillRows.map(([name, level, xp]) => (
-                  <div key={String(name)} className="rounded-lg bg-[#1a222b] px-2.5 py-2 min-w-0">
-                    <div className="text-[10px] uppercase tracking-wide text-stone-500 truncate">{name}</div>
-                    <div className="mt-0.5 text-sm font-bold text-amber-100 whitespace-nowrap">Nível {level}</div>
-                    <div className="text-[10px] text-stone-500">{xp} XP</div>
+            <div className="space-y-4">
+              {/* Ação principal da estação SEMPRE no topo (fluxo imediato de jogo) */}
+              {kind === 'campfire' && (
+                <div className="dw-card border-orange-400/35 bg-gradient-to-br from-orange-950/35 to-black/25 p-4">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-display text-sm font-bold uppercase tracking-[0.08em] text-[#f6e6be]">
+                      <Sparkles className="h-4 w-4 text-orange-300" />
+                      <span>Cozinhar na Fogueira</span>
+                    </div>
+                    <span className="rounded border border-[#d9be83]/25 bg-black/35 px-2 py-0.5 font-mono-tabular text-xs text-[#f4dfac]">
+                      Carne Crua: <b>{countItem(inventory, 'Carne Crua')}</b>
+                    </span>
                   </div>
-                ))}
-              </div>
-
-              <div className="mb-4 grid gap-3 rounded-xl border border-emerald-900/60 bg-[#111a1b] p-3 sm:grid-cols-2">
-                <SurvivalMeter label="Fome" value={survival.hunger} color="bg-amber-400" />
-                <SurvivalMeter label="Hidratação" value={survival.hydration ?? 100} color="bg-cyan-400" />
-                <SurvivalMeter label="Sono / energia" value={survival.energy} color="bg-sky-400" />
-                <div className="text-[11px] text-stone-400 sm:col-span-2">
-                  Coma frutas ou peixe pela mochila, beba na taverna e deite em uma cama para recuperar energia.
-                  {survival.hunger <= 20 ? ' A fome está baixa; coma logo.' : ''}
-                  {(survival.hydration ?? 100) <= 20 ? ' A sede está forte; beba algo.' : ''}
-                  {survival.energy <= 20 ? ' Você está exausto; procure uma cama.' : ''}
+                  <p className="mb-3.5 text-xs leading-relaxed text-[#cec2aa]">
+                    Asse carne crua para preparar uma refeição quente que sustenta muito mais na exploração.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={countItem(inventory, 'Carne Crua') < 1}
+                    onClick={cookMeat}
+                    className="dw-btn-primary flex min-h-11 w-full items-center justify-center gap-2 px-4 py-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                  >
+                    Assar 1 Carne · +15 XP
+                  </button>
                 </div>
-              </div>
+              )}
 
-              <div className="mb-4 rounded-xl border border-amber-800/40 bg-gradient-to-r from-amber-950/35 to-[#151b22] p-3">
+              {kind === 'fruit' && (
+                <div className="dw-card border-emerald-400/35 bg-gradient-to-br from-emerald-950/30 to-black/25 p-4">
+                  <div className="mb-2 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 font-display text-sm font-bold uppercase tracking-[0.08em] text-[#f6e6be]">
+                      <Leaf className="h-4 w-4 text-emerald-300" />
+                      <span>Frutas Silvestres</span>
+                    </div>
+                    <span className="rounded border border-emerald-400/30 bg-black/35 px-2 py-0.5 text-[11px] text-emerald-200">
+                      {isRespawning ? `Volta em ${respawnSeconds}s` : `${resourceCount} disponíveis`}
+                    </span>
+                  </div>
+                  <p className="mb-3.5 text-xs leading-relaxed text-[#cec2aa]">
+                    Colha amoras e maçãs para levar na mochila ou vender no mercado.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={isRespawning || resourceCount <= 0}
+                    onClick={gatherResource}
+                    className="dw-btn-primary flex min-h-11 w-full items-center justify-center gap-2 px-4 py-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                  >
+                    <Leaf className="h-4 w-4" />
+                    {isRespawning ? `Esgotado · ${respawnSeconds}s` : 'Colher Frutas'}
+                  </button>
+                </div>
+              )}
+
+              {kind === 'merchant' && (
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  <ActivityCard icon={<ShoppingBag />} title="Comprar" description="Iscas, ferramentas, materiais e poções." onClick={() => openPage('buy')} />
+                  <ActivityCard icon={<Coins />} title="Vender" description="Troque peixes, frutas e minérios por ouro." onClick={() => openPage('sell')} />
+                </div>
+              )}
+
+              {kind === 'blacksmith' && (
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  <ActivityCard icon={<Hammer />} title="Forjar Armaduras" description="Use materiais e ouro para montar equipamento." onClick={() => openPage('craft')} />
+                  <ActivityCard icon={<ShoppingBag />} title="Comprar Materiais" description="Couro, tábuas e poções da oficina." onClick={() => openPage('buy')} />
+                  <ActivityCard icon={<Coins />} title="Vender Recursos" description="Venda sobras de minério e recursos." onClick={() => openPage('sell')} />
+                </div>
+              )}
+
+              {/* Progresso compacto (Contrato + Perícias + Sobrevivência) */}
+              <div className="dw-card p-3">
                 <div className="mb-2 flex items-center justify-between gap-2">
-                  <div className="font-semibold text-amber-100">Contrato de Aprendiz de Arne</div>
-                  <div className="text-[10px] font-semibold text-amber-300">Recompensa: 50 ouro</div>
+                  <div className="font-display text-xs font-semibold uppercase tracking-[0.09em] text-[#f4dfac]">Contrato de Arne</div>
+                  <div className="text-[10px] font-mono-tabular font-semibold text-[#e8cf94]">+50 ouro</div>
                 </div>
-                <div className="grid gap-1 text-xs text-stone-300 sm:grid-cols-2">
+                <div className="grid gap-1 text-xs sm:grid-cols-2">
                   {([
                     ['fished', 'Pesque um peixe'],
-                    ['sold', 'Venda um item no mercado'],
-                    ['mined', 'Extraia minério de ferro'],
-                    ['crafted', 'Fabrique uma armadura'],
+                    ['sold', 'Venda no mercado'],
+                    ['mined', 'Minere ferro'],
+                    ['crafted', 'Forje uma armadura'],
                   ] as const).map(([step, label]) => (
-                    <div key={step} className={starterQuest[step] ? 'text-emerald-300' : 'text-stone-400'}>
+                    <div key={step} className={starterQuest[step] ? 'text-emerald-300' : 'text-[#a99e89]'}>
                       {starterQuest[step] ? '✓' : '○'} {label}
                     </div>
                   ))}
                 </div>
-                {starterQuest.rewarded && <div className="mt-2 text-xs font-semibold text-emerald-300">Contrato concluído. O ouro já foi entregue.</div>}
+                {starterQuest.rewarded && <div className="mt-2 text-xs font-semibold text-emerald-300">Contrato concluído · Ouro entregue.</div>}
               </div>
 
-              {kind === 'merchant' && <div className="grid gap-3 sm:grid-cols-2">
-                <ActivityCard icon={<ShoppingBag />} title="Comprar suprimentos" description="Iscas, ferramentas, materiais e poções." onClick={() => openPage('buy')} />
-                <ActivityCard icon={<Coins />} title="Vender mercadorias" description="Troque peixes, frutas e minérios por ouro." onClick={() => openPage('sell')} />
-                <div className="rounded-xl border border-violet-800/50 bg-violet-950/25 p-3 sm:col-span-2">
-                  <div className="mb-1.5 font-semibold text-violet-100">Negociar com {activeVendor?.name || 'o mercador'}</div>
-                  <p className="mb-2.5 text-xs text-stone-400">Teste de Persuasão (d20 + Carisma + nível). Um sucesso melhora compras e vendas em 15% nesta visita.</p>
-                  <button type="button" disabled={bargainAttempted} onClick={tryBargain} className="rounded-lg border border-violet-400/40 bg-violet-800/35 px-4 py-2 text-xs sm:text-sm font-bold text-violet-100 hover:bg-violet-700/45 disabled:opacity-50 cursor-pointer">
-                    {bargainAttempted ? bargainDiscount ? 'Acordo fechado · 15% de vantagem' : 'Já tentou negociar' : 'Tentar persuadir'}
-                  </button>
-                </div>
-              </div>}
-              {kind === 'blacksmith' && <div className="grid gap-3 sm:grid-cols-2">
-                <ActivityCard icon={<Hammer />} title="Fabricar armaduras" description="Gaste materiais e ouro para montar equipamento." onClick={() => openPage('craft')} />
-                <ActivityCard icon={<ShoppingBag />} title="Comprar materiais" description="Compre couro, tábuas e poções na oficina." onClick={() => openPage('buy')} />
-                <ActivityCard icon={<Coins />} title="Vender materiais" description="Venda recursos que sobraram na mochila." onClick={() => openPage('sell')} />
-                <div className="rounded-xl border border-violet-800/50 bg-violet-950/25 p-3 sm:col-span-2">
-                  <div className="mb-1.5 font-semibold text-violet-100">Negociar com {activeVendor?.name || 'o ferreiro'}</div>
-                  <p className="mb-2.5 text-xs text-stone-400">Teste de Persuasão (d20 + Carisma + nível). Um sucesso reduz o custo em ouro da forja e compras em 15%.</p>
-                  <button type="button" disabled={bargainAttempted} onClick={tryBargain} className="rounded-lg border border-violet-400/40 bg-violet-800/35 px-4 py-2 text-xs sm:text-sm font-bold text-violet-100 hover:bg-violet-700/45 disabled:opacity-50 cursor-pointer">
-                    {bargainAttempted ? bargainDiscount ? 'Acordo fechado · 15% na forja e loja' : 'Já tentou negociar' : 'Tentar persuadir'}
-                  </button>
-                </div>
-              </div>}
-              {kind === 'campfire' && <div className="rounded-2xl border border-orange-800/60 bg-gradient-to-br from-orange-950/55 to-[#191c20] p-5">
-                <div className="mb-3 flex items-center gap-2 text-orange-200"><Sparkles className="h-5 w-5" /><span className="font-semibold">Cozinhar na fogueira</span></div>
-                <p className="mb-4 text-sm text-stone-300">Carne crua recupera pouco. Asse uma unidade para preparar uma refeição que sustenta mais.</p>
-                <div className="mb-4 flex items-center justify-between rounded-lg bg-black/25 px-3 py-2 text-sm"><span>Carne Crua na mochila</span><b>{countItem(inventory, 'Carne Crua')}</b></div>
-                <button type="button" disabled={countItem(inventory, 'Carne Crua') < 1} onClick={cookMeat} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-orange-500/45 bg-orange-800/35 px-4 py-3 font-bold text-orange-100 hover:bg-orange-700/45 disabled:cursor-not-allowed disabled:opacity-45">Assar 1 carne · +15 XP fabricação</button>
-              </div>}
-              {kind === 'fruit' && (
-                <div className="rounded-2xl border border-emerald-900/70 bg-gradient-to-br from-emerald-950/50 to-[#161c22] p-5">
-                  <div className="mb-3 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 text-emerald-200">
-                      <Leaf className="h-5 w-5" />
-                      <span className="font-semibold">Frutas Silvestres</span>
-                    </div>
-                    <span className="rounded-full bg-black/30 px-2.5 py-1 text-xs text-stone-300">{isRespawning ? `Volta em ${respawnSeconds}s` : `${resourceCount} coletas disponíveis`}</span>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {skillRows.map(([name, level, xp]) => (
+                  <div key={String(name)} className="dw-card px-2.5 py-2 min-w-0">
+                    <div className="text-[10px] uppercase tracking-[0.1em] text-[#a99e89] truncate">{name}</div>
+                    <div className="mt-0.5 font-display text-sm font-bold text-[#f6e6be] whitespace-nowrap">Nv. {level}</div>
+                    <div className="font-mono-tabular text-[10px] text-[#b8ad97]">{xp} XP</div>
                   </div>
-                  <p className="mb-5 text-sm text-stone-300">Colha amoras e maçãs para levar na mochila ou vender no mercado.</p>
-                  <button type="button" disabled={isRespawning || resourceCount <= 0} onClick={gatherResource} className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/50 bg-emerald-800/40 px-4 py-3 font-bold text-emerald-100 hover:bg-emerald-700/45 disabled:cursor-not-allowed disabled:opacity-50">
-                    <Leaf className="h-4 w-4" />
-                    {isRespawning ? `Esgotado · ${respawnSeconds}s` : 'Colher frutas'}
-                  </button>
-                </div>
-              )}
-            </>
+                ))}
+              </div>
+
+              <div className="dw-card grid gap-2.5 p-3 sm:grid-cols-3">
+                <SurvivalMeter label="Fome" value={survival.hunger} color="bg-amber-400" />
+                <SurvivalMeter label="Hidratação" value={survival.hydration ?? 100} color="bg-cyan-400" />
+                <SurvivalMeter label="Energia" value={survival.energy} color="bg-emerald-400" />
+              </div>
+            </div>
           )}
 
           {page === 'buy' && <div className="grid grid-cols-1 gap-2">
@@ -1043,9 +1065,9 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
           </div>}
         </div>
 
-        <footer className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-stone-800 bg-black/15 px-3.5 sm:px-5 py-2.5 sm:py-3 text-[11px] text-stone-500">
-          <span className="flex min-w-0 items-center gap-1.5"><Backpack className="h-3.5 w-3.5 shrink-0" />{inventory.length} tipos de item na mochila</span>
-          <span className="flex items-center gap-1.5"><Coins className="h-3.5 w-3.5 text-amber-400" />{gold} ouro</span>
+        <footer className="dw-modal-footer shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-2.5 text-[11px] text-[#b8ad97]">
+          <span className="flex min-w-0 items-center gap-1.5"><Backpack className="h-3.5 w-3.5 shrink-0 text-[#d9be83]" />{inventory.length} tipos na mochila</span>
+          <span className="flex items-center gap-1.5 font-mono-tabular text-[#f4dfac]"><Coins className="h-3.5 w-3.5 text-[#e8cf94]" />{gold} ouro</span>
         </footer>
       </section>
     </div>
@@ -1053,9 +1075,9 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
 };
 
 const ActivityCard: React.FC<{ icon: React.ReactNode; title: string; description: string; onClick: () => void }> = ({ icon, title, description, onClick }) => (
-  <button type="button" onClick={onClick} className="group flex min-h-28 items-start gap-3 rounded-xl border border-stone-700/70 bg-[#182029] p-4 text-left transition hover:border-amber-500/50 hover:bg-[#202830]">
-    <span className="mt-0.5 rounded-lg border border-amber-700/30 bg-amber-950/40 p-2 text-amber-300 [&>svg]:h-4 [&>svg]:w-4">{icon}</span>
-    <span><span className="block font-bold text-stone-100 group-hover:text-amber-100">{title}</span><span className="mt-1 block text-xs leading-relaxed text-stone-400">{description}</span></span>
+  <button type="button" onClick={onClick} className="dw-card group flex min-h-24 items-start gap-3 p-3.5 text-left cursor-pointer">
+    <span className="mt-0.5 rounded border border-[#d9be83]/35 bg-[#d9be83]/10 p-2 text-[#f4dfac] [&>svg]:h-4 [&>svg]:w-4">{icon}</span>
+    <span><span className="block font-display text-xs font-bold uppercase tracking-[0.08em] text-[#f6e6be] group-hover:text-[#fff6dc]">{title}</span><span className="mt-1 block text-xs leading-relaxed text-[#b8ad97]">{description}</span></span>
   </button>
 );
 

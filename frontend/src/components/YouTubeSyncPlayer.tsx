@@ -318,7 +318,7 @@ export const YouTubeSyncPlayer: React.FC<YouTubeSyncPlayerProps> = ({
         type="button"
         onClick={onOpenMusicTab}
         title="Abrir player de musica do YouTube para a mesa"
-        className="pointer-events-auto flex items-center gap-1.5 px-2.5 py-1 bg-[#12161e]/95 hover:bg-[#1c2230] border border-stone-700/60 rounded-xl text-xs text-stone-300 hover:text-amber-300 shadow-md transition-colors whitespace-nowrap cursor-pointer"
+        className="dw-hud-pill pointer-events-auto flex items-center gap-1.5 px-2.5 py-1 text-xs text-[#e8dcc2] hover:border-[#f5e2b5]/70 hover:text-[#fff6dc] transition-colors whitespace-nowrap cursor-pointer"
       >
         <Music className="w-3.5 h-3.5 text-amber-400" />
         <span>Música</span>
@@ -339,7 +339,7 @@ export const YouTubeSyncPlayer: React.FC<YouTubeSyncPlayerProps> = ({
       />
 
       {/* Sleek Compact Music Capsule */}
-      <div className="flex items-center gap-1.5 px-2 py-1 bg-[#12161e]/95 hover:bg-[#161c28] border border-stone-700/70 rounded-xl shadow-md text-xs text-stone-200 transition-all max-w-[210px] sm:max-w-[250px]">
+      <div className="dw-hud-pill flex items-center gap-1.5 px-2 py-1 text-xs text-[#e8dcc2] transition-all max-w-[210px] sm:max-w-[250px]">
         {/* Disc / Music Note Icon */}
         <button
           type="button"

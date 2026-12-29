@@ -711,40 +711,43 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     <div
       className={
         embedded
-          ? 'flex-1 min-h-0 flex flex-col overflow-hidden bg-[#0a0d13] text-stone-100'
-          : 'w-full max-w-5xl h-[min(90dvh,720px)] max-h-[90dvh] bg-[#0a0d13]/95 border border-stone-600/70 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-stone-100'
+          ? 'flex-1 min-h-0 flex flex-col overflow-hidden bg-transparent text-stone-100'
+          : 'dw-modal w-full max-w-5xl h-[min(90dvh,720px)] max-h-[90dvh] flex flex-col overflow-hidden text-stone-100'
       }
       onClick={(e) => e.stopPropagation()}
     >
-      {/* Top bar estilo Skyrim (somente no modal independente) */}
+      {/* Top bar estilo Dragonwilds (somente no modal independente) */}
       {!embedded && (
-        <div className="shrink-0 flex items-center justify-between gap-2 px-3 sm:px-5 py-3 border-b border-stone-800 bg-gradient-to-r from-[#0e131c] via-[#131924] to-[#0e131c]">
+        <div className="dw-modal-header shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            <Backpack className="w-5 h-5 text-amber-300 shrink-0" />
+            <div className="grid h-8 w-8 shrink-0 place-items-center rounded border border-[#d9be83]/40 bg-[#d9be83]/12 text-[#f4dfac]">
+              <Backpack className="w-4 h-4" />
+            </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-bold tracking-[0.12em] uppercase text-stone-100 truncate">
+              <h3 className="font-display text-sm sm:text-base font-bold tracking-[0.12em] uppercase text-[#f6e6be] truncate">
                 Bolsa — {mini.name}
               </h3>
-              <p className="text-[11px] text-stone-400 truncate">
-                Escolha o item para inspecionar em 3D, equipar nas mãos, beber poção ou largar no chão
+              <p className="text-[11px] text-[#b8ad97] truncate">
+                Inspecione em 3D, equipe armas, beba poções ou largue itens no mundo
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 cursor-pointer shrink-0"
+            className="flex items-center gap-1.5 px-2 py-1 rounded text-[#b8ad97] hover:text-[#fff3d2] hover:bg-white/[0.06] cursor-pointer shrink-0 transition-colors"
             title="Fechar Bolsa (I ou Esc)"
           >
+            <span className="dw-kbd hidden sm:inline-flex">ESC</span>
             <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
-        {/* 3 Colunas estilo Skyrim (empilhadas com scroll no mobile/tablet) */}
-        <div className="flex-1 min-h-0 flex flex-col overflow-y-auto md:grid md:grid-cols-[170px_minmax(0,1fr)_270px] lg:grid-cols-[190px_minmax(0,1fr)_310px] md:overflow-hidden">
+        {/* 3 Colunas estilo Dragonwilds (empilhadas com scroll no mobile/tablet) */}
+        <div className="flex-1 min-h-0 flex flex-col overflow-y-auto md:grid md:grid-cols-[175px_minmax(0,1fr)_275px] lg:grid-cols-[195px_minmax(0,1fr)_315px] md:overflow-hidden">
           {/* Coluna 1: Categorias */}
-          <div className="shrink-0 border-b md:border-b-0 md:border-r border-stone-800/90 bg-[#0c1018] p-2 flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto">
+          <div className="dw-rail shrink-0 border-b md:border-b-0 md:border-r p-2 flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto">
             {categories.map((cat) => {
               const Icon = cat.icon;
               const active = category === cat.id;
@@ -753,24 +756,24 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                   key={cat.id}
                   type="button"
                   onClick={() => setCategory(cat.id)}
-                  className={`flex items-center justify-between gap-2 px-2.5 sm:px-3 py-2 rounded-lg text-xs tracking-wide transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
+                  className={`flex items-center justify-between gap-2 px-2.5 sm:px-3 py-2 rounded text-xs tracking-wide transition-colors cursor-pointer shrink-0 whitespace-nowrap border ${
                     active
-                      ? 'bg-stone-100/10 text-amber-200 font-bold border-b-2 md:border-b-0 md:border-l-2 border-amber-400'
-                      : 'text-stone-400 hover:text-stone-100 hover:bg-stone-800/40'
+                      ? 'dw-row-active text-[#fff3d2] font-semibold'
+                      : 'border-transparent text-[#b8ad97] hover:text-[#f6e6be] hover:bg-white/[0.04]'
                   }`}
                 >
                   <span className="flex items-center gap-1.5 min-w-0">
                     <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">{cat.label}</span>
                   </span>
-                  <span className="text-[10px] font-mono text-stone-500 shrink-0">{cat.count}</span>
+                  <span className="text-[10px] font-mono text-[#c8b282]/80 shrink-0">{cat.count}</span>
                 </button>
               );
             })}
           </div>
 
           {/* Coluna 2: Lista de Itens */}
-          <div className="min-h-[160px] max-h-[34dvh] md:max-h-none md:min-h-0 border-b md:border-b-0 md:border-r border-stone-800/90 bg-[#0e121b] overflow-y-auto p-2">
+          <div className="min-h-[160px] max-h-[34dvh] md:max-h-none md:min-h-0 border-b md:border-b-0 md:border-r border-[#d9be83]/16 bg-black/20 overflow-y-auto p-2">
             {filteredItems.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-2">
                 <Package className="w-8 h-8 text-stone-600" />
@@ -1179,8 +1182,11 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                 Customizar Aparência
               </button>
             )}
-            <span className="hidden sm:inline text-[10px] font-mono text-stone-500">
-              ↑↓ Navegar · E Usar/Equipar · X Largar{embedded ? '' : ' · I Fechar'}
+            <span className="hidden sm:inline-flex items-center gap-2 text-[10px] text-[#b8ad97]">
+              <span className="inline-flex items-center gap-1"><span className="dw-kbd">↑↓</span> Navegar</span>
+              <span className="inline-flex items-center gap-1"><span className="dw-kbd">E</span> Equipar</span>
+              <span className="inline-flex items-center gap-1"><span className="dw-kbd">X</span> Largar</span>
+              {!embedded && <span className="inline-flex items-center gap-1"><span className="dw-kbd">I</span> Fechar</span>}
             </span>
           </div>
         </div>
@@ -1193,7 +1199,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[130] flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-3"
+      className="dw-backdrop fixed inset-0 z-[130] flex items-center justify-center p-2 sm:p-3"
       onClick={onClose}
     >
       {content}

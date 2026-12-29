@@ -109,13 +109,13 @@ export const EntryLobby: React.FC<EntryLobbyProps> = ({
         </div>
       </div>
 
-      {/* Left-aligned Antique Gold Panel leaving 60%+ of live 3D diorama visible */}
+      {/* Left-aligned Dragonwilds Smoked-Glass Panel leaving live 3D world visible */}
       <form
         onSubmit={handleSubmit}
-        className="rafael-panel relative z-10 w-full max-w-md p-4 sm:p-6 md:p-7 pointer-events-auto"
+        className="dw-modal relative z-10 w-full max-w-md p-5 sm:p-6 md:p-7 pointer-events-auto"
       >
-        <div className="flex items-center gap-3.5 mb-4 pb-3.5 border-b border-[#aa8d55]/35">
-          <div className="rafael-seal w-11 h-11 p-0.5 shrink-0">
+        <div className="flex items-center gap-3.5 mb-5 pb-3.5 border-b border-[#d9be83]/25">
+          <div className="dw-seal w-11 h-11 p-0.5 shrink-0">
             <img
               src="/logo.png"
               alt="RPG Logo"
@@ -123,39 +123,39 @@ export const EntryLobby: React.FC<EntryLobbyProps> = ({
             />
           </div>
           <div>
-            <p className="text-[9px] tracking-[0.22em] uppercase text-[#bda36c] mb-0.5">
+            <p className="text-[10px] tracking-[0.22em] uppercase text-[#c8b282] mb-0.5">
               PORTÃO DA JORNADA
             </p>
-            <h2 className="font-display text-xl font-medium text-[#e8d7ad] leading-tight">
+            <h2 className="font-display text-xl font-semibold uppercase tracking-[0.08em] text-[#f5e5be] leading-tight">
               Entrar na Mesa
             </h2>
           </div>
         </div>
 
-        {/* Role Selector */}
-        <div className="grid grid-cols-2 gap-2.5 mb-3.5">
+        {/* Role Selector (estilo abas Dragonwilds) */}
+        <div className="grid grid-cols-2 gap-2.5 mb-4">
           <button
             type="button"
             onClick={() => handleRoleSelect('gm')}
-            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-[3px] border text-xs uppercase tracking-[0.09em] transition-all whitespace-nowrap cursor-pointer ${
+            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded border font-display text-xs uppercase tracking-[0.1em] transition-all whitespace-nowrap cursor-pointer ${
               role === 'gm'
-                ? 'border-[#d0ad62] bg-gradient-to-b from-[#5a4829] to-[#342a1c] text-[#f0d58c] shadow-[0_0_16px_rgba(214,175,93,0.22)]'
-                : 'border-[#89734d]/60 bg-[#201d18] text-[#c5b99c] hover:border-[#d0ad62] hover:bg-[#39301f] hover:text-[#f2d990]'
+                ? 'dw-row-active text-[#fff3d2] font-semibold'
+                : 'border-[#d9be83]/22 bg-white/[0.025] text-[#c5b99c] hover:border-[#d9be83]/55 hover:text-[#f5e5be]'
             }`}
           >
-            <Crown className="w-3.5 h-3.5 shrink-0" />
-            <span>Mestre (GM)</span>
+            <Crown className="w-3.5 h-3.5 shrink-0 text-[#e8cf94]" />
+            <span>Mestre</span>
           </button>
           <button
             type="button"
             onClick={() => handleRoleSelect('player')}
-            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-[3px] border text-xs uppercase tracking-[0.09em] transition-all whitespace-nowrap cursor-pointer ${
+            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded border font-display text-xs uppercase tracking-[0.1em] transition-all whitespace-nowrap cursor-pointer ${
               role === 'player'
-                ? 'border-[#d0ad62] bg-gradient-to-b from-[#5a4829] to-[#342a1c] text-[#f0d58c] shadow-[0_0_16px_rgba(214,175,93,0.22)]'
-                : 'border-[#89734d]/60 bg-[#201d18] text-[#c5b99c] hover:border-[#d0ad62] hover:bg-[#39301f] hover:text-[#f2d990]'
+                ? 'dw-row-active text-[#fff3d2] font-semibold'
+                : 'border-[#d9be83]/22 bg-white/[0.025] text-[#c5b99c] hover:border-[#d9be83]/55 hover:text-[#f5e5be]'
             }`}
           >
-            <Shield className="w-3.5 h-3.5 shrink-0" />
+            <Shield className="w-3.5 h-3.5 shrink-0 text-[#e8cf94]" />
             <span>Jogador</span>
           </button>
         </div>
@@ -220,7 +220,7 @@ export const EntryLobby: React.FC<EntryLobbyProps> = ({
 
         <button
           type="submit"
-          className="rafael-btn-primary w-full flex items-center justify-center gap-2 py-3 px-4 text-xs font-medium cursor-pointer"
+          className="dw-btn-primary w-full flex items-center justify-center gap-2 py-3 px-4 text-xs cursor-pointer"
         >
           <span>Entrar na Mesa</span>
           <ArrowRight className="w-4 h-4" />
@@ -279,9 +279,12 @@ export const EntryLobby: React.FC<EntryLobbyProps> = ({
         )}
       </form>
 
-      {/* Single Flat Control-Hint Line */}
-      <div className="relative z-10 text-xs text-stone-400 pointer-events-none">
-        Arraste para orbitar · Zoom no scroll · Use as setas do teclado (ou WASD) para mover miniaturas, muros e cenários · R para rotacionar
+      {/* Barra inferior de atalhos estilo Dragonwilds */}
+      <div className="relative z-10 flex flex-wrap items-center gap-3 text-[11px] text-[#cfc3aa]/85 pointer-events-none">
+        <span className="inline-flex items-center gap-1.5"><span className="dw-kbd">WASD</span> Mover</span>
+        <span className="inline-flex items-center gap-1.5"><span className="dw-kbd">R</span> Girar</span>
+        <span className="inline-flex items-center gap-1.5"><span className="dw-kbd">Scroll</span> Zoom</span>
+        <span className="opacity-75">Arraste para orbitar a câmera</span>
       </div>
     </div>
   );

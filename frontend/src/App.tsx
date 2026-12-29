@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FC, type ReactNode } from 'react';
 import type { GameHudMode } from './utils/gameHud';
 import { ROLL_SECONDS } from './utils/rollMotion';
-import { canAim, SPELLS, usesMagic } from './utils/archery';
+import { buildSpellShotPayload, canAim, SPELLS, usesMagic } from './utils/archery';
 import {
   computeBedApproachPlan,
   computeSeatApproachPlan,
@@ -66,6 +66,7 @@ import {
   SavedActorTemplate,
   RoomScene,
   SceneEnvironment,
+  Spell,
 } from './types/vtt';
 import {
   getDefaultModularConfig,
@@ -369,6 +370,7 @@ export default function App() {
   const [connected, setConnected] = useState(false);
 
   const [gameHudMode, setGameHudMode] = useState<GameHudMode>('ready');
+  const [selectedSpell, setSelectedSpell] = useState<Spell>('fire');
   const [toolMode, setToolMode] = useState<'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack' | 'game'>('interact');
   const toolModeRef = useRef(toolMode);
   /** Quando cada miniatura foi movida por este cliente (para não voltar com dado velho do servidor). */
@@ -642,6 +644,10 @@ export default function App() {
   const viewportMoveRef = useRef<
     ((id: string, x: number, z: number, rotationY: number, drivenSpeed?: number) => void) | null
   >(null);
+  const magicControlRef = useRef<{
+    startAim: () => void;
+    castForward: (spell?: Spell) => void;
+  } | null>(null);
   const pendingMiniMovesRef = useRef<
     Record<string, { x: number; z: number; rotationY: number; sceneId?: string }>
   >({});
@@ -2378,8 +2384,8 @@ export default function App() {
         }
       }
 
-      // Combate por turnos: o servidor também confere; aqui só evita o "pulo".
-      if (role !== 'gm' && (existing.x !== x || existing.z !== z)) {
+      // Combate por turnos: o servidor também confere; vale para Mestre e Jogador.
+      if (!existing.isPropOnly && (existing.x !== x || existing.z !== z)) {
         const blocked = combatBlockReason(roomStateRef.current, existing, 'move', x, z);
         if (blocked) {
           showError(blocked);
@@ -3314,6 +3320,12 @@ export default function App() {
         gameOrderRef.current = null;
         return;
       }
+      const combatBlocked = combatBlockReason(roomStateRef.current, actor, 'move');
+      if (combatBlocked) {
+        gameOrderRef.current = null;
+        showError(combatBlocked);
+        return;
+      }
       const even = (actor.footprint || 1) % 2 === 0;
       const snap = (v: number) => (even ? Math.floor(v) + 0.5 : Math.round(v));
       gameOrderRef.current = {
@@ -3325,6 +3337,10 @@ export default function App() {
     },
     [role, findPlayerControlledMini, showError, sendWs]
   );
+
+  useEffect(() => {
+    gameOrderRef.current = null;
+  }, [roomState.combat?.turnKey, roomState.combat?.phase, roomState.combat?.active]);
 
   useEffect(() => {
     if (toolMode !== 'game') {
@@ -3450,13 +3466,11 @@ export default function App() {
         step = p;
       }
 
-      if (role !== 'gm') {
-        const blocked = combatBlockReason(state, actor, 'move', step.x, step.z);
-        if (blocked) {
-          warn(blocked);
-          gameOrderRef.current = null;
-          return;
-        }
+      const blocked = combatBlockReason(state, actor, 'move', step.x, step.z);
+      if (blocked) {
+        warn(blocked);
+        gameOrderRef.current = null;
+        return;
       }
       const stuckKey = `${actor.id}:${here.x},${here.z}`;
       stuckTicks = stuckKey === lastKey ? stuckTicks + 1 : 0;
@@ -7026,6 +7040,25 @@ export default function App() {
     [sendWs]
   );
 
+  const handleCastCombatSpell = useCallback(
+    (attackerId: string, targetId: string | null, spell: Spell) => {
+      const rs = roomStateRef.current;
+      const actor = rs.miniatures[attackerId];
+      if (!actor || !canAim(actor) || !usesMagic(actor)) {
+        showPickupBanner('Equipe um cajado ou manto mágico e fique em pé para conjurar.');
+        return;
+      }
+      const target = targetId ? rs.miniatures[targetId] : null;
+      flushPendingMiniMoves();
+      const payload = buildSpellShotPayload(rs, actor, spell, {
+        target,
+        charge: 1,
+      });
+      sendWs({ type: 'bow:shoot', payload });
+    },
+    [flushPendingMiniMoves, sendWs, showPickupBanner]
+  );
+
   const handleCombatRollDamage = useCallback(() => {
     sendWs({ type: 'combat:roll_damage' });
   }, [sendWs]);
@@ -7133,6 +7166,9 @@ export default function App() {
           flushPendingMiniMoves();
           sendWs({ type: 'bow:shoot', payload });
         }}
+        selectedSpell={selectedSpell}
+        onSelectSpell={setSelectedSpell}
+        magicControlRef={magicControlRef}
         onGameClick={gathering ? runInteractTarget : handleGameClick}
         onGameHudChange={setGameHudMode}
         onGameManualMove={() => {
@@ -7234,7 +7270,7 @@ export default function App() {
         );
       })()}
 
-      {!inLobby && toolMode === 'game' && selectedMiniId && roomState.miniatures[selectedMiniId] && !roomState.miniatures[selectedMiniId].isPropOnly && (
+      {!inLobby && !roomState.combat?.active && toolMode === 'game' && selectedMiniId && roomState.miniatures[selectedMiniId] && !roomState.miniatures[selectedMiniId].isPropOnly && (
         <SurvivalHud mini={roomState.miniatures[selectedMiniId]} compact={gameHudMode !== 'ready'} />
       )}
 
@@ -7351,7 +7387,7 @@ export default function App() {
       {!inLobby && gamepadStatus.connected && (toolMode !== 'game' || gameHudMode === 'ready') && (
         <div className="fixed left-4 bottom-16 z-[52] flex flex-col items-start gap-2">
           {showGamepadHelp && (
-            <div className="w-[min(20rem,calc(100vw-2rem))] max-h-[65dvh] overflow-y-auto rounded-xl border border-[#c4a363]/55 bg-[#10141c]/96 p-3 text-[11px] text-[#e8ddc2] shadow-2xl">
+            <div className="w-[min(20rem,calc(100vw-2rem))] max-h-[65dvh] overflow-y-auto rounded-xl border border-[#c4a363]/55 bg-[#10141c]/95 p-3 text-[11px] text-[#e8ddc2] shadow-2xl">
               <div className="mb-2 flex items-center justify-between border-b border-stone-700/70 pb-1.5">
                 <span className="font-semibold text-[#f0d58c]">
                   🎮 Controle ({toolMode === 'game' ? 'Modo Game' : 'Tabuleiro / Mapa'})
@@ -7404,7 +7440,7 @@ export default function App() {
             type="button"
             onClick={() => setShowGamepadHelp((v) => !v)}
             title={gamepadStatus.name}
-            className="flex items-center gap-1.5 rounded-full border border-[#c4a363]/55 bg-[#121620]/94 px-3 py-1 text-[11px] font-medium text-[#f0d58c] shadow-lg hover:border-[#f0d58c] cursor-pointer"
+            className="flex items-center gap-1.5 rounded-full border border-[#c4a363]/55 bg-[#121620]/95 px-3 py-1 text-[11px] font-medium text-[#f0d58c] shadow-lg hover:border-[#f0d58c] cursor-pointer"
           >
             <span>🎮</span>
             <span>{gamepadStatus.inputMode === 'gamepad' ? 'Controle ativo' : 'Controle pronto'}</span>
@@ -7413,44 +7449,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Indicador discreto quando o personagem está levando um copo na mão */}
       {!inLobby && <DiceRollToast recentRolls={roomState.recentRolls} />}
-
-      {!inLobby &&
-        !roomState.combat?.active &&
-        canInteractWithEnter && showNearbyActions && !visiblePortal &&
-        (!interactTarget || interactTarget.kind !== 'stand') &&
-        (() => {
-          const minis = Object.values(roomState.miniatures || {});
-          const actor =
-            (selectedMiniId && roomState.miniatures[selectedMiniId] && !roomState.miniatures[selectedMiniId].isPropOnly
-              ? roomState.miniatures[selectedMiniId]
-              : null) ||
-            minis.find((m) => !m.isPropOnly && (m.sceneId || 'scene-default') === viewSceneId && m.ownerName === userName);
-          if (!actor?.heldDrink) return null;
-          return (
-            <div className="rafael-dialogue fixed left-4 bottom-4 z-[52] flex items-center gap-2.5 px-3.5 py-2 text-xs text-[#e8ddc2]">
-              <span className="tracking-[0.02em]">
-                {actor.heldDrink.kind === 'wine' ? '🍷' : '🍺'} {actor.heldDrink.name}{' '}
-                <span className="text-[#bda36c]">({actor.heldDrink.sipsLeft ?? 1} goles)</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => handleSipHeldDrink(actor)}
-                className="rafael-btn-primary px-2.5 py-1 text-[10px] font-semibold cursor-pointer"
-              >
-                [{gamepadStatus.inputMode === 'gamepad' ? gpLabels.lb : 'G'}] Beber
-              </button>
-              <button
-                type="button"
-                onClick={() => handleUpdateMini(actor.id, { heldDrink: null })}
-                className="rafael-btn px-2 py-1 text-[10px] cursor-pointer"
-              >
-                Guardar
-              </button>
-            </div>
-          );
-        })()}
 
       {!inLobby && role === 'gm' && (selectedMiniIds.length > 1 || copiedGroup) && (
         <div className="fixed left-1/2 top-16 z-40 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-full border border-emerald-500/70 bg-[#101620]/95 px-3 py-1.5 text-xs text-stone-100 shadow-xl">
@@ -7551,6 +7550,12 @@ export default function App() {
           onToggleCinematicCamera={() => setCinematicCombatCamera((v) => !v)}
           focusTargetId={combatFocusTargetId}
           onSelectFocusTarget={setCombatFocusTargetId}
+          selectedSpell={selectedSpell}
+          onSelectSpell={setSelectedSpell}
+          onCastSpell={handleCastCombatSpell}
+          onStartManualAim={
+            toolMode === 'game' ? () => magicControlRef.current?.startAim() : undefined
+          }
           onOpenBag={(id) => setCombatBagMiniId(id)}
           onRollInitiative={handleRollInitiative}
           onRollMonstersInitiative={handleRollMonstersInitiative}
@@ -7826,7 +7831,7 @@ export default function App() {
           roomState={roomState}
           className={
             roomState.combat?.active && roomState.combat?.phase === 'turns'
-              ? '!bottom-40 sm:!bottom-44'
+              ? '!top-[66px] !bottom-auto !right-4'
               : ''
           }
           onFocusMiniature={(miniId) => {
@@ -7852,27 +7857,118 @@ export default function App() {
 
 const SurvivalHud: FC<{ mini: MiniatureData; compact: boolean }> = ({ mini, compact }) => {
   const hunger = Math.max(0, Math.min(100, mini.survival?.hunger ?? 100));
+  const hydration = Math.max(0, Math.min(100, mini.survival?.hydration ?? 100));
   const energy = Math.max(0, Math.min(100, mini.survival?.energy ?? 100));
-  const health = Math.max(0, Math.min(100, Math.round(((mini.hp || 0) / Math.max(1, mini.maxHp || 1)) * 100)));
-  const meter = (label: string, value: number, color: string, icon: string) => (
-    <div className="mb-2 last:mb-0" data-meter title={label}>
-      <div className="mb-1 flex items-center justify-between gap-3 text-[10px]" data-meter-label>
-        <span>{icon} <span className="meter-name">{label}</span></span><b>{Math.round(value)}%</b>
+  const hp = Math.max(0, mini.hp || 0);
+  const maxHp = Math.max(1, mini.maxHp || 1);
+  const health = Math.max(0, Math.min(100, Math.round((hp / maxHp) * 100)));
+
+  const ring = (
+    label: string,
+    value: number,
+    stroke: string,
+    icon: ReactNode
+  ) => {
+    const low = value <= 20;
+    const r = 17;
+    const c = 2 * Math.PI * r;
+    const offset = c * (1 - value / 100);
+    return (
+      <div className="dw-ring-item flex flex-col items-center gap-1" data-meter title={`${label}: ${Math.round(value)}%`}>
+        <div className="dw-ring-wrap relative grid h-11 w-11 place-items-center rounded-full">
+          <svg className="absolute inset-0 h-full w-full -rotate-90" viewBox="0 0 42 42" fill="none">
+            <circle cx="21" cy="21" r={r} stroke="rgba(255,244,220,0.16)" strokeWidth="3" />
+            <circle
+              cx="21"
+              cy="21"
+              r={r}
+              stroke={low ? '#fb7185' : stroke}
+              strokeWidth="3"
+              strokeLinecap="round"
+              strokeDasharray={c}
+              strokeDashoffset={offset}
+              style={{ transition: 'stroke-dashoffset 400ms ease' }}
+            />
+          </svg>
+          <span className={`relative z-10 ${low ? 'text-rose-300 animate-pulse' : 'text-[#f6e8c8]'}`}>
+            {icon}
+          </span>
+        </div>
+        <span className="dw-ring-val font-mono-tabular text-[10px] font-semibold leading-none">
+          {Math.round(value)}
+        </span>
       </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-black/55"><div className={`h-full ${color} transition-[width] duration-500`} style={{ width: `${value}%` }} /></div>
-    </div>
-  );
+    );
+  };
+
   return (
-    <div data-compact={compact} className="survival-hud pointer-events-none fixed left-4 bottom-24 z-[46] w-44 rounded-xl border border-amber-700/40 bg-[#0d1318]/90 px-3 py-2 text-stone-200 shadow-xl backdrop-blur-sm">
-      <div data-meter-title className="mb-2 flex items-center justify-between border-b border-stone-700/70 pb-1.5">
-        <span className="text-[10px] font-bold uppercase tracking-[.16em] text-amber-200">Sobrevivência</span>
-        <span className="max-w-20 truncate text-[9px] text-stone-500">{mini.name}</span>
+    <div
+      data-compact={compact}
+      className="survival-hud dw-survival-hud pointer-events-none fixed left-4 bottom-20 z-[46] flex flex-col gap-2 select-none"
+    >
+      {/* Barra fina de vida estilo Dragonwilds */}
+      <div className="dw-hp-strip w-44 px-2.5 py-1.5">
+        <div data-meter-title className="mb-1 flex items-center justify-between gap-2 text-[10px]">
+          <span className="min-w-0 truncate font-display font-semibold uppercase tracking-[0.1em] text-[#f6e6be]">
+            {mini.name}
+          </span>
+          <span className="shrink-0 font-mono-tabular font-semibold text-[#f4e8cd]">
+            {hp}/{maxHp}
+          </span>
+        </div>
+        <div className="h-2 overflow-hidden rounded-full bg-black/70 ring-1 ring-[#d9be83]/25">
+          <div
+            className="h-full transition-[width] duration-400"
+            style={{
+              width: `${health}%`,
+              background: health <= 25
+                ? 'linear-gradient(90deg, #9f1239, #fb7185)'
+                : 'linear-gradient(90deg, #b9382c, #e56b4e 65%, #f5b971)',
+            }}
+          />
+        </div>
       </div>
-      {meter('Vida', health, 'bg-rose-400', '♥')}
-      {meter('Fome', hunger, hunger <= 20 ? 'bg-rose-500' : 'bg-amber-400', '🍎')}
-      {meter('Hidratação', mini.survival?.hydration ?? 100, (mini.survival?.hydration ?? 100) <= 20 ? 'bg-rose-500' : 'bg-cyan-400', '💧')}
-      {meter('Energia', energy, energy <= 20 ? 'bg-rose-500' : 'bg-sky-400', '🌙')}
-      {(hunger <= 20 || energy <= 20 || (mini.survival?.hydration ?? 100) <= 20) && <div className="mt-1 text-[9px] leading-tight text-rose-200">{hunger <= 20 ? 'Abra a mochila e coma. ' : ''}{(mini.survival?.hydration ?? 100) <= 20 ? 'Beba algo. ' : ''}{energy <= 20 ? 'Descanse em uma cama.' : ''}</div>}
+
+      {/* Anéis circulares de sobrevivência estilo Dragonwilds */}
+      <div className="flex items-center gap-2">
+        {ring(
+          'Hidratação',
+          hydration,
+          '#5cc8f5',
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
+          </svg>
+        )}
+        {ring(
+          'Fome',
+          hunger,
+          '#e9b65c',
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2" />
+            <path d="M7 2v20" />
+            <path d="M21 15V2v0a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7" />
+          </svg>
+        )}
+        {ring(
+          'Energia',
+          energy,
+          '#8dd39e',
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+          </svg>
+        )}
+      </div>
+
+      {(hunger <= 20 || energy <= 20 || hydration <= 20) && (
+        <div
+          data-meter-alert
+          className="max-w-48 rounded border border-rose-400/40 bg-[#1c1012]/90 px-2.5 py-1 text-[10px] leading-snug text-rose-200 backdrop-blur-md"
+        >
+          {hunger <= 20 ? 'Coma algo da mochila. ' : ''}
+          {hydration <= 20 ? 'Beba água ou poção. ' : ''}
+          {energy <= 20 ? 'Descanse em uma cama.' : ''}
+        </div>
+      )}
     </div>
   );
 };

@@ -2,7 +2,7 @@ import { GameHud, type GameHudMode } from '../utils/gameHud';
 import { advanceRoll, ROLL_SECONDS, startRoll } from '../utils/rollMotion';
 import React, { useEffect, useRef, useState } from 'react';
 import { isFeminineCharacter } from '../utils/npcTts';
-import { arrowCount, BowInput, canAim, equippedBow, ELEMENTS, SPELLS, usesMagic } from '../utils/archery';
+import { arrowCount, BowInput, buildSpellShotPayload, canAim, equippedBow, ELEMENTS, SPELLS, usesMagic } from '../utils/archery';
 import { createSpellVisual } from '../engine/spellVisual';
 import { createArcheryVisual } from '../engine/archeryVisual';
 import * as THREE from 'three';
@@ -27,6 +27,7 @@ import {
   RoomState,
   RulerMeasurement,
   SceneEnvironment,
+  Spell,
   TILE_SIZE,
   TerrainKind,
   TileCell,
@@ -81,6 +82,7 @@ import { alignSeat, restoreRestPose } from '../engine/restPose';
 import { disposeRockCracks, syncMiningRock } from '../engine/miningRock';
 import { EMPTY_GAMEPAD_SNAPSHOT, readGamepadSnapshot } from '../utils/gamepad';
 import { hasBlockingGamepadUi } from '../utils/gamepadUiNav';
+import { combatBlockReason, combatMovementSummary, controlsCombatant } from '../utils/combatTurns';
 import {
   getHurricaneVortexWallTexture,
   getInteriorRoomMaterials,
@@ -218,6 +220,12 @@ interface TabletopViewportProps {
   onGameManualMove?: () => void;
   onGameHudChange?: (mode: GameHudMode) => void;
   onBowShot?: (shot: BowShot) => void;
+  selectedSpell?: Spell;
+  onSelectSpell?: (spell: Spell) => void;
+  magicControlRef?: React.MutableRefObject<{
+    startAim: () => void;
+    castForward: (spell?: Spell) => void;
+  } | null>;
   cameraCommand: { preset: CameraPreset; seq: number } | null;
   onSelectMini: (id: string | null) => void;
   onSelectMinis?: (ids: string[]) => void;
@@ -639,6 +647,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   onGameManualMove,
   onGameHudChange,
   onBowShot,
+  selectedSpell,
+  onSelectSpell,
+  magicControlRef,
   cameraCommand,
   onSelectMini,
   onSelectMinis,
@@ -695,6 +706,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     onGameManualMove,
     onGameHudChange,
     onBowShot,
+    selectedSpell,
+    onSelectSpell,
     onNpcInteract,
     onSelectMini,
     onSelectMinis,
@@ -740,6 +753,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     onGameManualMove,
     onGameHudChange,
     onBowShot,
+    selectedSpell,
+    onSelectSpell,
     onNpcInteract,
     onSelectMini,
     onSelectMinis,
@@ -3653,6 +3668,53 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     scene.add(turnHighlightGroup);
 
     // ========================================================================
+    // 🧭 Limite de Caminhada 3D no Turno de Combate (Borda Dourada no Chão)
+    // ========================================================================
+    const turnMoveBoundGroup = new THREE.Group();
+    turnMoveBoundGroup.visible = false;
+    const TURN_MOVE_SEGMENTS = 64;
+    const turnMoveLinePositions = new Float32Array(TURN_MOVE_SEGMENTS * 3);
+    const turnMoveLineGeo = new THREE.BufferGeometry();
+    turnMoveLineGeo.setAttribute('position', new THREE.BufferAttribute(turnMoveLinePositions, 3));
+    const turnMoveLineMat = new THREE.LineBasicMaterial({
+      color: 0xf3d487,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    });
+    const turnMoveLineLoop = new THREE.LineLoop(turnMoveLineGeo, turnMoveLineMat);
+    turnMoveLineLoop.renderOrder = 18;
+    turnMoveBoundGroup.add(turnMoveLineLoop);
+
+    const turnMoveFillGeo = new THREE.PlaneGeometry(1, 1);
+    turnMoveFillGeo.rotateX(-Math.PI / 2);
+    const turnMoveFillMat = new THREE.MeshBasicMaterial({
+      color: 0xe7c678,
+      transparent: true,
+      opacity: 0.065,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const turnMoveFillMesh = new THREE.Mesh(turnMoveFillGeo, turnMoveFillMat);
+    turnMoveFillMesh.renderOrder = 16;
+    turnMoveBoundGroup.add(turnMoveFillMesh);
+
+    const turnOriginRingGeo = new THREE.RingGeometry(0.24, 0.34, 24);
+    turnOriginRingGeo.rotateX(-Math.PI / 2);
+    const turnOriginRingMat = new THREE.MeshBasicMaterial({
+      color: 0xf5dfa6,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const turnOriginRingMesh = new THREE.Mesh(turnOriginRingGeo, turnOriginRingMat);
+    turnOriginRingMesh.renderOrder = 17;
+    turnMoveBoundGroup.add(turnOriginRingMesh);
+    scene.add(turnMoveBoundGroup);
+    let lastTurnMoveBoundKey = '';
+
+    // ========================================================================
     // 🎙️ Aura Sonora de Fala em Tempo Real (quando jogador/mestre fala pelo personagem)
     // ========================================================================
     const voiceAuraGroup = new THREE.Group();
@@ -5659,7 +5721,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       // compartilha o material sombreado entre objetos repetidos no mapa.
       const miniAssetStr = `${mini.assetId || ''} ${mini.remoteUrl || ''} ${mini.name || ''}`.toLowerCase();
       const isPlantProp = /(tree|pine|bush|fern|flower|plant|arvore|árvore|arbusto|samambaia|flor)/.test(miniAssetStr);
-      const canShareShadedMaterial = !mini.pickupItem;
+      const canShareShadedMaterial = true;
       const discardedTempMats = new Set<THREE.Material>();
       normalizedRoot.traverse((ch) => {
         if (!(ch as THREE.Mesh).isMesh) return;
@@ -5733,47 +5795,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
       });
       discardedTempMats.forEach((tm) => tm.dispose());
-
-      // ✨ Itens pegáveis no chão (poções, moedas, armas, escudos, tesouros):
-      // brilho vivo colorido + aura luminosa pulsando na base (estilo loot vivo de RPG)
-      if (mini.pickupItem) {
-        const lootColorHex =
-          mini.pickupItem.kind === 'potion_hp'
-            ? 0xff3b3b
-            : mini.pickupItem.kind === 'potion_mp'
-              ? 0x38bdf8
-              : mini.pickupItem.kind === 'coins'
-                ? 0xfacc15
-                : 0xf0cf82;
-        const lootEmissive = new THREE.Color(lootColorHex);
-        normalizedRoot.traverse((ch) => {
-          if (!(ch as THREE.Mesh).isMesh) return;
-          const mesh = ch as THREE.Mesh;
-          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          mats.forEach((m) => {
-            if (m instanceof THREE.MeshStandardMaterial) {
-              m.emissive = lootEmissive.clone();
-              m.emissiveIntensity = 0.28;
-              m.needsUpdate = true;
-            }
-          });
-        });
-        const auraGeo = new THREE.RingGeometry(0.18, 0.30, 24);
-        auraGeo.rotateX(-Math.PI / 2);
-        const auraMat = new THREE.MeshBasicMaterial({
-          color: lootColorHex,
-          transparent: true,
-          opacity: 0.55,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-          blending: THREE.AdditiveBlending,
-        });
-        const auraMesh = new THREE.Mesh(auraGeo, auraMat);
-        auraMesh.position.y = 0.03;
-        auraMesh.userData.__isLootAura = true;
-        auraMesh.userData.isOwnedPropAddon = true;
-        normalizedRoot.add(auraMesh);
-      }
 
       // 🪟 Janela medieval com moldura de madeira texturizada, grades e vidro âmbar quente
       if (
@@ -7158,6 +7179,17 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (effect.arrow && effect.spell) {
         magic.fire(effect, performance.now());
         audioSynth.playSpell({ x: effect.fromX, y: effect.arrow.fromY, z: effect.fromZ }, effect.spell, false);
+        if (!bow.active && effect.attackerId) {
+          const casterEntry = miniEntries.get(effect.attackerId);
+          if (casterEntry) {
+            const sdx = effect.toX - effect.fromX;
+            const sdz = effect.toZ - effect.fromZ;
+            if (Math.hypot(sdx, sdz) > 0.05) {
+              casterEntry.targetRotY = Math.atan2(sdx, sdz);
+            }
+            casterEntry.animControl?.playAttack();
+          }
+        }
         return;
       }
       if (effect.arrow) {
@@ -7461,6 +7493,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     // Raycasting & Pointer Interaction
     let pointerDownPos = { x: 0, y: 0 };
+    let pointerDownOnCanvas = false;
     let rightDownPos = { x: 0, y: 0 };
     let isPainting = false;
     let hasPaintDragged = false;
@@ -7604,6 +7637,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     let wasLT = false, wasRT = false;
     let suppressBowClick = false;
+    let stickyAim = false;
     let casting = false, previousPadDirection = 0;
     let elementIndex = 0;
     const chosenElements = new Map<string, number>();
@@ -7611,6 +7645,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (!casting || !bow.active) return;
       elementIndex = (index + ELEMENTS.length) % ELEMENTS.length;
       chosenElements.set(bow.active.id, elementIndex);
+      propsRef.current.onSelectSpell?.(ELEMENTS[elementIndex]);
       const bar = spellBar.current;
       if (!bar) return;
       bar.querySelectorAll('[data-element]').forEach((node, i) => node.setAttribute('aria-current', String(i === elementIndex)));
@@ -7648,7 +7683,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (bow.active && (casting !== usesMagic(actor) || bow.active.id !== actor.id || bow.active.scene !== (actor.sceneId || p.roomState?.activeSceneId || 'scene-default'))) return;
       return actor;
     };
-    const startAim = (pad: boolean) => {
+    const startAim = (pad: boolean, sticky = false) => {
       const actor = bowActor();
       if (!actor || bow.active || rolling || gameQuickTurnLeft > 0 ||
           gameMoveKeys.size > Number(gameMoveKeys.has('shift'))) return;
@@ -7656,12 +7691,34 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       gameCameraYaw += gameFreeLookYaw;
       gameFreeLookYaw = 0;
       gameQuickTurnLeft = 0;
+      stickyAim = !pad && sticky;
       bow.begin(actor.id, actor.sceneId || propsRef.current.roomState?.activeSceneId || 'scene-default', pad, performance.now());
+      if (stickyAim) {
+        isGameLooking = true;
+        gameLookLastX = null;
+        gameLookLastY = null;
+        renderer.domElement.style.cursor = 'none';
+      }
       gameHud.update(performance.now(), 'aiming');
       casting = usesMagic(actor);
-      if (aimSwitchHint.current) aimSwitchHint.current.textContent = pad ? '← → para trocar' : '1–4 ou roda do mouse';
+      if (aimHud.current) aimHud.current.dataset.pad = String(pad);
+      if (aimSwitchHint.current) {
+        aimSwitchHint.current.textContent = pad
+          ? '← → para trocar'
+          : stickyAim
+            ? '1–4 ou roda · Esq. lançar · Esc / Dir. sair'
+            : '1–4 ou roda do mouse';
+      }
       if (spellBar.current) spellBar.current.hidden = !casting;
-      if (casting) selectElement(chosenElements.get(actor.id) ?? (actor.modularEquipment?.regalia === 'bone' ? 3 : 0));
+      if (casting) {
+        const controlledSpell = propsRef.current.selectedSpell;
+        const controlledIdx = controlledSpell ? ELEMENTS.indexOf(controlledSpell) : -1;
+        selectElement(
+          controlledIdx >= 0
+            ? controlledIdx
+            : (chosenElements.get(actor.id) ?? (actor.modularEquipment?.regalia === 'bone' ? 3 : 0))
+        );
+      }
     };
     const stopAim = () => {
       if (bow.active && !bow.active.pad) {
@@ -7670,6 +7727,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         gameLookLastY = null;
         renderer.domElement.style.cursor = '';
       }
+      stickyAim = false;
       bow.cancel();
       casting = false;
       if (spellBar.current) spellBar.current.hidden = true;
@@ -7688,6 +7746,41 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         camera: camera.position.toArray(), direction: camera.getWorldDirection(bowDirection).toArray(),
       });
     };
+    const magicControlApi = {
+      startAim: () => {
+        if (bow.active && stickyAim) {
+          stopAim();
+          return;
+        }
+        startAim(false, true);
+      },
+      castForward: (spellOverride?: Spell) => {
+        const p = propsRef.current;
+        const rs = p.roomState;
+        if (!rs || !p.onBowShot || p.isLobby) return;
+        const actorId = gameCameraFollowId || p.selectedMiniId;
+        const actor = actorId ? rs.miniatures?.[actorId] : undefined;
+        if (!actor || !canAim(actor) || !usesMagic(actor) || !canUserControlMini(actor)) return;
+        const spell = spellOverride || p.selectedSpell || ELEMENTS[elementIndex] || 'fire';
+        const idx = ELEMENTS.indexOf(spell);
+        if (idx >= 0) {
+          elementIndex = idx;
+          chosenElements.set(actor.id, idx);
+        }
+        const useCamDir = p.toolMode === 'game';
+        const camDir = camera.getWorldDirection(bowDirection).toArray() as [number, number, number];
+        const camPos = camera.position.toArray() as [number, number, number];
+        const payload = buildSpellShotPayload(rs, actor, spell, {
+          direction: useCamDir ? camDir : undefined,
+          camera: useCamDir ? camPos : undefined,
+          charge: 0.85,
+        });
+        p.onBowShot(payload);
+      },
+    };
+    if (magicControlRef) {
+      magicControlRef.current = magicControlApi;
+    }
     // Pointer Events só sinalizam o primeiro botão pressionado e o último solto.
     const bowMouseDown = (e: MouseEvent) => {
       if (e.button !== 0 || !bow.active || bow.active.pad) return;
@@ -7696,7 +7789,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
     const bowMouseUp = (e: MouseEvent) => {
       if (bow.active && !bow.active.pad) {
-        if (e.button === 2 || !(e.buttons & 2)) stopAim();
+        if (e.button === 2 || (!stickyAim && !(e.buttons & 2))) stopAim();
         else if (e.button === 0) releaseArrow();
       }
       if (e.button === 0) suppressBowClick = false;
@@ -7704,7 +7797,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     // O mouseup pode acontecer fora da janela ou ser consumido por outro painel.
     const checkAimButtons = (e: PointerEvent) => {
       if (e.pointerType !== 'mouse') return;
-      if (bow.active && !bow.active.pad && !(e.buttons & 2)) stopAim();
+      if (bow.active && !bow.active.pad && !stickyAim && !(e.buttons & 2)) stopAim();
       if (!(e.buttons & 1)) suppressBowClick = false;
     };
     const handlePointerMove = (e: PointerEvent) => {
@@ -7857,7 +7950,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (e.button === 2) {
         rightDownPos = { x: e.clientX, y: e.clientY };
         if (propsRef.current.toolMode === 'game') {
-          startAim(false);
+          if (bow.active && stickyAim) {
+            stopAim();
+            return;
+          }
+          startAim(false, false);
           isGameLooking = true;
           gameLookLastX = e.clientX;
           gameLookLastY = e.clientY;
@@ -7875,6 +7972,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         return;
       }
       if (e.button === 0) {
+        pointerDownOnCanvas = true;
         propsRef.current.onDismissContextMenu?.();
       }
       pointerDownPos = { x: e.clientX, y: e.clientY };
@@ -7992,7 +8090,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
 
     const handlePointerUp = (e: PointerEvent) => {
-      if (suppressBowClick && e.button === 0) return;
+      const startedOnCanvas = pointerDownOnCanvas;
+      if (e.button === 0) pointerDownOnCanvas = false;
+      if ((suppressBowClick || bow.active) && e.button === 0) return;
       if (e.button === 2 && bow.active && !bow.active.pad) {
         stopAim();
         return;
@@ -8095,7 +8195,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (isSpacePanning) {
         renderer.domElement.style.cursor = 'grab';
       }
-      if (propsRef.current.isLobby || propsRef.current.playerPhotoMode || e.button !== 0) return;
+      if (propsRef.current.isLobby || propsRef.current.playerPhotoMode || e.button !== 0 || !startedOnCanvas) return;
 
       const movedDist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
       if (movedDist > 6) return; // Usuário estava apenas girando a órbita da câmera
@@ -8412,7 +8512,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         gameKey === 'arrowright';
       if (propsRef.current.toolMode === 'game' && (isGameMoveKey || gameKey === 'shift')) {
         e.preventDefault();
-        if (bow.active) stopAim();
+        if (bow.active) {
+          stopAim();
+          if (isGameMoveKey) gameHud.update(performance.now(), 'moving');
+        }
         // Giro rápido (RE5): trás + correr ao mesmo tempo vira 180° de uma vez.
         if (!e.repeat && gameQuickTurnLeft === 0) {
           const back = gameKey === 's' || gameKey === 'arrowdown';
@@ -8935,6 +9038,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const handleWindowBlur = () => {
       stopAim();
       suppressBowClick = false;
+      pointerDownOnCanvas = false;
       setSpacePanMode(false);
       cameraPanKeys.clear();
       gameMoveKeys.clear();
@@ -8949,15 +9053,20 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const handleVisibilityChange = () => {
       if (document.hidden) handleWindowBlur();
     };
+    const handleWindowContextMenu = (e: MouseEvent) => {
+      if (bow.active || isGameLooking) e.preventDefault();
+    };
     const cancelPointer = (e: PointerEvent) => {
       if (e.pointerType === 'mouse') {
         stopAim();
         suppressBowClick = false;
+        pointerDownOnCanvas = false;
         isGameLooking = false;
         renderer.domElement.style.cursor = '';
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('contextmenu', handleWindowContextMenu, true);
     window.addEventListener('pointercancel', cancelPointer, true);
     window.addEventListener('pointermove', checkAimButtons, true);
     renderer.domElement.addEventListener('pointermove', handlePointerMove);
@@ -9689,6 +9798,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             : Object.values(state?.miniatures || {}).find(
                 (mini) => !mini.isPropOnly && canUserControlMini(mini)
               );
+        // Em combate por turnos, ninguém (nem Mestre nem Jogador) anda fora da vez do personagem.
+        const combatTurnBlocked = Boolean(
+          state && actor && (combatBlockReason(state, actor, 'move') !== null || (state.combat?.active && actor.aiControlled))
+        );
+        if (combatTurnBlocked) {
+          rolling = null;
+          pendingRollId = null;
+          gameQuickTurnLeft = 0;
+          gameFootstepAccum = 0;
+        }
         let moveForward = 0;
         let turn = 0;
         let analogMoveDirX = 0;
@@ -9696,7 +9815,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         let analogSpeedRatio = 0;
         let sprinting = false;
 
-        if (hasKeyboardGameMove) {
+        if (!combatTurnBlocked && hasKeyboardGameMove) {
           if (gameMoveKeys.has('w') || gameMoveKeys.has('arrowup')) moveForward += 1;
           if (gameMoveKeys.has('s') || gameMoveKeys.has('arrowdown')) moveForward -= 1;
           if (gameMoveKeys.has('d') || gameMoveKeys.has('arrowright')) turn -= 1;
@@ -9725,7 +9844,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             if (Math.abs(gameFreeLookYaw) < 0.002) gameFreeLookYaw = 0;
             if (Math.abs(gameFreeLookPitch) < 0.002) gameFreeLookPitch = 0;
           }
-        } else {
+        } else if (!combatTurnBlocked) {
           // Controle de videogame (analógico esquerdo): movimento 360° relativo à câmera
           // Corrida estilo Fortnite: L3 (clicar analógico esquerdo) ativa e mantém enquanto anda!
           sprinting = gpSprintLatched;
@@ -9769,7 +9888,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             propsRef.current.onGameManualMove?.();
           }
         }
-        if (actor && drivenEntry && !isRestingPose) {
+        if (!combatTurnBlocked && actor && drivenEntry && !isRestingPose) {
           // O corpo gira junto com a tecla/analógico a cada quadro; o pacote para a sala
           // só sai a cada ~70-100 ms (girar por ele dava giro em degraus).
           drivenEntry.drivenRotY = gameCameraYaw;
@@ -9778,19 +9897,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
         gameMoveAccum += dt;
         gameRotSendAccum += dt;
-        if (moveForward !== 0) gameFootstepAccum += dt;
-
-        const isCombatPlayerLocked = Boolean(
-          state?.combat?.active && propsRef.current.role !== 'gm'
-        );
+        if (!combatTurnBlocked && moveForward !== 0) gameFootstepAccum += dt;
 
         if (
+          !combatTurnBlocked &&
           state &&
           actor &&
           drivenEntry &&
           !isRestingPose &&
-          !isStandingUpNow &&
-          !isCombatPlayerLocked
+          !isStandingUpNow
         ) {
           // Integração direta por frame (120 FPS nativo, sem perseguir alvo de 70ms)
           const rotationY = gameCameraYaw;
@@ -9865,6 +9980,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             // Garantia absoluta: nunca atravessa paredes nem os limites do tabuleiro
             nextX = THREE.MathUtils.clamp(nextX, minBoundX, maxBoundX);
             nextZ = THREE.MathUtils.clamp(nextZ, minBoundZ, maxBoundZ);
+            // Em combate por turnos, respeita o deslocamento máximo da vez sem "pular" e voltar
+            if (state.combat?.active && combatBlockReason(state, actor, 'move', nextX, nextZ)) {
+              nextX = curX;
+              nextZ = curZ;
+            }
           }
 
           const stepDist = Math.hypot(nextX - curX, nextZ - curZ);
@@ -9922,7 +10042,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               rotationY
             );
           }
-        } else if (state && actor && gameMoveAccum >= 0.07) {
+        } else if (!combatTurnBlocked && state && actor && gameMoveAccum >= 0.07) {
           // Fallback para levantar de cama/cadeira ou limites de movimento em combate por turnos
           const stepDt = Math.min(0.12, gameMoveAccum);
           gameMoveAccum = 0;
@@ -11114,19 +11234,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             entry.hopProgress = Math.min(1, entry.hopProgress + dt * 3.4);
           }
           const arc = Math.sin(entry.hopProgress * Math.PI) * 0.34 * Math.min(1, dist + 0.3);
-          const isPickupLoot = Boolean(roomMinisMap?.[miniId]?.pickupItem);
-          const lootHover = isPickupLoot
-            ? 0.14 + Math.sin(elapsed * 2.6 + entry.targetX * 1.7 + entry.targetZ) * 0.065
-            : 0;
           entry.group.position.y = THREE.MathUtils.damp(
             entry.group.position.y,
-            entry.targetY + arc + lootHover,
+            entry.targetY + arc,
             14,
             dt
           );
-          if (isPickupLoot && isVisible) {
-            entry.group.rotation.y += dt * 1.15;
-          }
         } else {
           let pieceArc = 0;
           if (movesLikePiece) {
@@ -12070,6 +12183,77 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         turnHighlightGroup.visible = false;
       }
 
+      // 🧭 Limite de Caminhada 3D no Turno do Jogador (área dourada até onde pode andar)
+      const moveRs = propsRef.current.roomState;
+      const moveSummary = moveRs ? combatMovementSummary(moveRs) : null;
+      const moveActor = moveSummary ? moveRs?.miniatures?.[moveSummary.miniId] : undefined;
+      const showMoveBound = Boolean(
+        moveSummary &&
+          moveSummary.moveMax > 0 &&
+          moveActor &&
+          !moveActor.aiControlled &&
+          controlsCombatant(moveActor, propsRef.current.role, propsRef.current.userName)
+      );
+      if (showMoveBound && moveSummary && moveRs) {
+        turnMoveBoundGroup.visible = true;
+        const extent = moveSummary.moveMax + 0.48;
+        const boundKey = `${moveSummary.miniId}:${moveSummary.originX}:${moveSummary.originZ}:${moveSummary.moveMax}:${moveRs.activeSceneId || ''}`;
+        if (boundKey !== lastTurnMoveBoundKey) {
+          lastTurnMoveBoundKey = boundKey;
+          const perSide = TURN_MOVE_SEGMENTS / 4;
+          const ox = moveSummary.originX;
+          const oz = moveSummary.originZ;
+          const posAttr = turnMoveLineGeo.getAttribute('position') as THREE.BufferAttribute;
+          let idx = 0;
+          for (let side = 0; side < 4; side++) {
+            for (let s = 0; s < perSide; s++) {
+              const frac = s / perSide;
+              let px = ox;
+              let pz = oz;
+              if (side === 0) {
+                px = ox - extent + frac * extent * 2;
+                pz = oz - extent;
+              } else if (side === 1) {
+                px = ox + extent;
+                pz = oz - extent + frac * extent * 2;
+              } else if (side === 2) {
+                px = ox + extent - frac * extent * 2;
+                pz = oz + extent;
+              } else {
+                px = ox - extent;
+                pz = oz + extent - frac * extent * 2;
+              }
+              const py = getSurfaceYForCoord(moveRs, Math.round(px), Math.round(pz)) + 0.08;
+              posAttr.setXYZ(idx++, px, py, pz);
+            }
+          }
+          posAttr.needsUpdate = true;
+          turnMoveLineGeo.computeBoundingSphere();
+
+          const originY = getSurfaceYForCoord(moveRs, ox, oz);
+          turnMoveFillMesh.position.set(ox, originY + 0.032, oz);
+          turnMoveFillMesh.scale.set(extent * 2, 1, extent * 2);
+          turnOriginRingMesh.position.set(ox, originY + 0.042, oz);
+        }
+        const boundPulse = 0.5 + 0.5 * Math.sin(elapsed * 3.4);
+        if (moveSummary.exhausted) {
+          turnMoveLineMat.color.setHex(0xf97316);
+          turnMoveLineMat.opacity = 0.78 + boundPulse * 0.22;
+          turnMoveFillMat.color.setHex(0xf97316);
+          turnMoveFillMat.opacity = 0.08 + boundPulse * 0.03;
+          turnOriginRingMat.color.setHex(0xfdba74);
+        } else {
+          turnMoveLineMat.color.setHex(0xf3d487);
+          turnMoveLineMat.opacity = 0.68 + boundPulse * 0.24;
+          turnMoveFillMat.color.setHex(0xe7c678);
+          turnMoveFillMat.opacity = 0.055 + boundPulse * 0.025;
+          turnOriginRingMat.color.setHex(0xf5dfa6);
+        }
+        turnOriginRingMesh.rotation.y -= dt * 1.1;
+      } else {
+        turnMoveBoundGroup.visible = false;
+      }
+
       // 🎙️ Atualizar Aura Sonora de Fala em Tempo Real (quando alguém fala pelo personagem)
       const roomUsersList = propsRef.current.roomState?.users || [];
       const speakingUser = roomUsersList.find((u) => u.speaking && u.characterId);
@@ -12502,6 +12686,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (imperativeMoveRef && imperativeMoveRef.current === applyImperativeMiniMove) {
         imperativeMoveRef.current = null;
       }
+      if (magicControlRef && magicControlRef.current === magicControlApi) {
+        magicControlRef.current = null;
+      }
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       resizeObserver.disconnect();
@@ -12511,6 +12698,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       window.removeEventListener('keyup', handleKeyUp);
       window.removeEventListener('blur', handleWindowBlur);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('contextmenu', handleWindowContextMenu, true);
       window.removeEventListener('pointercancel', cancelPointer, true);
       window.removeEventListener('pointermove', checkAimButtons, true);
       renderer.domElement.removeEventListener('pointermove', handlePointerMove);
@@ -12523,6 +12711,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       gameHud.update(Infinity, 'ready');
       magic.dispose();
       archery.dispose();
+      turnMoveLineGeo.dispose();
+      turnMoveLineMat.dispose();
+      turnMoveFillGeo.dispose();
+      turnMoveFillMat.dispose();
+      turnOriginRingGeo.dispose();
+      turnOriginRingMat.dispose();
       renderer.domElement.removeEventListener('contextmenu', handleContextMenu);
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
@@ -12839,30 +13033,37 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       />
 
       <div ref={aimHud} data-game-aim hidden className="absolute inset-0 pointer-events-none z-[55]">
-        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 drop-shadow-[0_1px_2px_black]">
-          <svg width="64" height="64" viewBox="-32 -32 64 64" fill="none" stroke="currentColor" strokeWidth="1.7">
+        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 drop-shadow-[0_0_3px_rgba(0,0,0,0.95)]">
+          <svg width="64" height="64" viewBox="-32 -32 64 64" fill="none" stroke="currentColor" strokeWidth="1.9">
+            <circle r="3.4" fill="rgba(0,0,0,0.65)" stroke="none" />
             <circle r="2" fill="currentColor" stroke="none" />
             <path d="M-16 -6 L-10 0 L-16 6 M16 -6 L10 0 L16 6 M0 -10 V-16"
+              stroke="rgba(0,0,0,0.75)" strokeWidth="3.6" strokeLinecap="round" strokeLinejoin="round"
               style={{ transform: 'scale(calc(1.45 - var(--draw) * 0.7))' }} />
-            <circle r="26" opacity="0.25" />
+            <path d="M-16 -6 L-10 0 L-16 6 M16 -6 L10 0 L16 6 M0 -10 V-16"
+              strokeLinecap="round" strokeLinejoin="round"
+              style={{ transform: 'scale(calc(1.45 - var(--draw) * 0.7))' }} />
+            <circle r="26" stroke="rgba(0,0,0,0.45)" strokeWidth="3.2" />
+            <circle r="26" opacity="0.3" />
             <circle r="26" pathLength="1" strokeDasharray="1" strokeLinecap="round"
               transform="rotate(-90)" style={{ strokeDashoffset: 'calc(1 - var(--draw))' }} />
           </svg>
         </div>
-        <div className="game-action-slot game-aim-panel absolute rounded-xl border border-amber-200/25 bg-[#0b1119]/95 px-2 py-1.5 text-center shadow-lg">
-          <div hidden data-spell-bar ref={spellBar}>
+        <div className="game-action-slot game-aim-panel absolute rounded-xl border px-2 py-1.5 text-center shadow-lg">
+          <div hidden data-spell-bar ref={spellBar} className="mb-1 border-b border-amber-200/15 pb-1">
             <div className="grid grid-cols-4 gap-1">
               {ELEMENTS.map((spell, i) => (
                 <span key={spell} data-element={spell} style={{ color: SPELLS[spell].color }}
-                  className="flex items-center justify-center gap-1 rounded-md border border-transparent py-1 opacity-75 aria-[current=true]:border-current aria-[current=true]:bg-white/10 aria-[current=true]:opacity-100">
-                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  className="flex items-center justify-center gap-1 rounded-md border border-transparent px-1 py-1 opacity-75 transition-opacity aria-[current=true]:border-current aria-[current=true]:bg-white/10 aria-[current=true]:opacity-100">
+                  <span className="game-spell-key font-mono text-[10px] opacity-70">{i + 1}</span>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
                     <path d={SPELLS[spell].icon} />
                   </svg>
                   <span className="text-xs font-semibold">{SPELLS[spell].name}</span>
                 </span>
               ))}
             </div>
-            <span ref={aimSwitchHint} className="game-aim-switch block mt-1 text-[11px] text-stone-400" />
+            <span ref={aimSwitchHint} className="game-aim-switch block mt-1 text-[11px] text-[#cbbda0]" />
           </div>
           <span ref={aimReadout} className="block text-xs font-semibold leading-5 tabular-nums" />
         </div>
