@@ -156,7 +156,7 @@ export function NpcTalkBox({ npcName, aiEnabled, relationship, lastReply, onSay,
   }, [listening, onSay]);
 
   useEffect(() => {
-    inputRef.current?.focus();
+    inputRef.current?.focus({ preventScroll: true });
   }, [npcName]);
 
   const submit = (e: FormEvent) => {
@@ -183,11 +183,14 @@ export function NpcTalkBox({ npcName, aiEnabled, relationship, lastReply, onSay,
         e.stopPropagation();
         if (e.key === 'Escape') onClose();
       }}
-      style={{ bottom: 'calc(var(--hud-dock-height, 54px) + 0.85rem)' }}
-      className="dw-dialogue fixed left-1/2 -translate-x-1/2 z-[62] w-[min(94vw,600px)] px-4 sm:px-6 pt-3.5 pb-3.5 transition-[bottom] duration-150"
+      style={{
+        bottom: 'calc(var(--hud-dock-height, 54px) + 0.85rem)',
+        maxHeight: 'calc(100dvh - var(--hud-dock-height, 54px) - 1.7rem)',
+      }}
+      className="dw-dialogue fixed overflow-y-auto overscroll-contain left-1/2 -translate-x-1/2 z-[62] w-[min(94vw,600px)] px-4 sm:px-6 pt-3.5 pb-3.5 transition-[bottom] duration-150"
     >
       {/* Ornamento dourado sutil no topo */}
-      <div className="pointer-events-none absolute -top-[5px] left-1/2 -translate-x-1/2 flex items-center gap-2">
+      <div className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 flex items-center gap-2">
         <span className="h-px w-10 bg-gradient-to-r from-transparent to-[#e8d094]/80" />
         <span className="h-2 w-2 rotate-45 border border-[#f5e2b5]/80 bg-[#1c1812] shadow-[0_0_8px_rgba(245,226,181,0.55)]" />
         <span className="h-px w-10 bg-gradient-to-l from-transparent to-[#e8d094]/80" />
@@ -230,7 +233,7 @@ export function NpcTalkBox({ npcName, aiEnabled, relationship, lastReply, onSay,
 
       {/* Fala do NPC (estilo legenda/diálogo de RPG, sem caixa pesada) */}
       {lastReply && (
-        <div className="mt-3 mb-3 border-l-2 border-[#d9be83]/60 pl-3.5 py-0.5">
+        <div className="mt-3 mb-3 max-h-[30dvh] overflow-y-auto overscroll-contain break-words border-l-2 border-[#d9be83]/60 pl-3.5 py-0.5">
           {isThinking ? (
             <div className="inline-flex items-center gap-2 text-xs text-[#e8d4a2]/90">
               <Sparkles className="h-3.5 w-3.5 animate-pulse text-[#f5dfab]" />

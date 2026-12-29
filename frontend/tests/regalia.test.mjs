@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { access } from 'node:fs/promises';
 import * as THREE from 'three';
-import { hooks, load, normalizeAndDimensionModel } from './models.mjs';
+import { hooks, hero, load, normalizeAndDimensionModel } from './models.mjs';
 
 const { assembleQuaterniusCharacter, getRaceUrl, QUATERNIUS_PRESETS, QUATERNIUS_WEAPONS, RELIC_WEAPONS } =
   await import('../src/engine/modularCharacter.ts');
@@ -57,8 +57,8 @@ for (const name of ['astral', 'crimson', 'bone', 'obsidian', 'eclipse', 'sun', '
     const { normalizedRoot } = normalizeAndDimensionModel(raw, {
       footprint: 1, scaleMultiplier: 1, showBase: false, finish: 'original',
     });
-    if (name === 'sun' || name === 'skull') {
-      assert.equal(raw.getObjectByName('Base_Hands').visible, false);
+    if (config.arms === 'ranger') {
+      assert.equal(raw.getObjectByName('Base_Hands').visible, true);
       assert.equal(raw.getObjectByName('Part_Arms').visible, true);
     }
     const panels = raw.getObjectByName('Abas');
@@ -199,5 +199,54 @@ test('aba do chapéu não salta ao acelerar, virar, frear e retomar a corrida', 
       assert.ok(tip.distanceTo(prev) < 0.035, 'salto na troca de marcha no quadro ' + frame);
     }
     prev.copy(tip);
+  }
+});
+
+test('as luvas ranger deixam as dez pontas visíveis sem duplicar a palma', async () => {
+  for (const race of ['human_male', 'elf_female']) {
+    const { visual } = await hero(race, 'ranger');
+    const hands = visual.getObjectByName('Base_Hands');
+    assert.ok(hands.visible);
+    const { index, attributes } = hands.geometry;
+    const joints = new Set();
+    // Um vértice da borda pode seguir a palma, mas nenhuma face inteira.
+    for (let i = 0; i < index.count; i += 3) {
+      const face = [i, i+1, i+2].map(j => hands.skeleton.bones[attributes.skinIndex.getX(index.getX(j))].name);
+      assert.ok(!face.every(name => name.startsWith('hand_')));
+      face.forEach(name => joints.add(name));
+    }
+    for (const side of ['l', 'r']) {
+      for (const digit of ['thumb', 'index', 'middle', 'ring', 'pinky']) {
+        assert.ok(joints.has(digit + '_03_' + side), race + ' ' + digit + ' ' + side);
+      }
+    }
+  }
+});
+
+test('cabelo e couro cabeludo seguem a cabeça ao inclinar a mira sem alterar o modelo original', async () => {
+  for (const race of ['tiefling_male', 'tiefling_female']) {
+    const url = getRaceUrl(race);
+    const base = await load(url);
+    const original = base.getObjectByName('Base_Head').geometry;
+    const raw = await assembleQuaterniusCharacter(base, { race, hair: 'hair_parted', torso: 'ranger' }, url, load);
+    const face = raw.getObjectByName('Base_Head');
+    const hair = raw.getObjectByName('Hair_SimpleParted');
+    const head = raw.getObjectByName('Head');
+    assert.notEqual(face.geometry, original);
+    assert.equal(face.skeleton, hair.skeleton);
+    const p = face.geometry.attributes.position;
+    const samples = [];
+    for (let i = 0; i < p.count; i++) {
+      if (p.getZ(i) < -.06 && p.getY(i) > (race === 'tiefling_male' ? 1.66 : 1.62)) samples.push(i);
+    }
+    assert.ok(samples.length > 10);
+    const local = i => head.worldToLocal(face.getVertexPosition(i, new THREE.Vector3()).applyMatrix4(face.matrixWorld));
+    raw.updateMatrixWorld(true);
+    const rest = samples.map(local);
+    for (const pitch of [-.82, 0, .74]) {
+      head.rotation.x = pitch;
+      raw.updateMatrixWorld(true);
+      samples.forEach((i, j) => assert.ok(local(i).distanceTo(rest[j]) < .00001));
+    }
   }
 });

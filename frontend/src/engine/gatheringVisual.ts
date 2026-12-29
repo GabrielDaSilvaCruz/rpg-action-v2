@@ -100,7 +100,8 @@ export function createGatheringVisual(makeFish: (index: number) => FishModel) {
   const bait = mesh(bobber, new THREE.TubeGeometry(new THREE.CatmullRomCurve3([
     vec().set(-0.042, 0, 0), vec().set(0, -0.032, 0), vec().set(0.03, 0.025, 0), vec().set(0.052, 0, 0),
   ]), 12, 0.012, 6, false), surface(0xef8866), 0, -0.096);
-  const fish = makeFish(0);
+  let fishIndex = 0;
+  let fish = makeFish(fishIndex);
   fishing.add(fish.group);
   const rings = [0, 1, 2].map(() => {
     const material = new THREE.MeshBasicMaterial({ color: 0xdafaff, side: THREE.DoubleSide, transparent: true, depthWrite: false });
@@ -188,6 +189,13 @@ export function createGatheringVisual(makeFish: (index: number) => FishModel) {
     const biting = phase === 'bite';
     const reeling = phase === 'reel';
     const target = actor.activityTarget!;
+    const index = target.fishIndex ?? 0;
+    if (index !== fishIndex && Number.isSafeInteger(index) && index >= 0) {
+      fishing.remove(fish.group);
+      fishIndex = index;
+      fish = makeFish(index);
+      fishing.add(fish.group);
+    }
     const cast = casting ? clamp(age / GATHER.cast, 0, 1) : preparing ? 0 : 1;
     const reelT = reeling ? clamp(age / GATHER.reel, 0, 1) : 0;
     const equip = preparing ? ease(age, 0, 380) : 1;

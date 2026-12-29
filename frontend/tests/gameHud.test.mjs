@@ -209,3 +209,37 @@ test('buildSpellShotPayload monta disparo válido no combate (alvo) e fora do co
   assert.equal(SPELL_STATS.wind.range, 27);
   assert.equal(SPELL_STATS.fire.maxDamage, 16);
 });
+
+test('findInteractTarget permite recolher ave caída e capturar peixe boiando na água', () => {
+  const actor = { id: 'hero', x: 5, z: 5, sceneId: 'vale' };
+  const fallenBird = {
+    id: 'drop-bird',
+    name: 'Arara Rubra',
+    x: 6.9,
+    z: 5,
+    sceneId: 'vale',
+    isPropOnly: true,
+    wildlifeDrop: { kind: 'bird', slot: 0, startX: 6.5, startY: 7.5, startZ: 5, droppedAt: 1000, fallMs: 900 },
+    pickupItem: { kind: 'misc', wildlifeLoot: { kind: 'bird', name: 'Arara Rubra', huntingXp: 20, lootSummary: '', items: [] } },
+  };
+  const floatingFish = {
+    id: 'drop-fish',
+    name: 'Peixe da Baía',
+    x: 5,
+    z: 7.5,
+    sceneId: 'vale',
+    isPropOnly: true,
+    wildlifeDrop: { kind: 'fish', slot: 0, startX: 5, startY: -0.1, startZ: 7.5, droppedAt: 1000, fallMs: 420 },
+    pickupItem: { kind: 'misc', wildlifeLoot: { kind: 'fish', name: 'Peixe da Baía', huntingXp: 15, fishingXp: 15, lootSummary: '', items: [] } },
+  };
+
+  // Ave caída a 1.9c é alcançável para recolher
+  const birdTarget = findInteractTarget({ actor, fallenBird }, actor, 'vale');
+  assert.equal(birdTarget?.kind, 'pickup');
+  assert.equal(birdTarget?.item.id, 'drop-bird');
+
+  // Peixe boiando a 2.5c na água é alcançável da margem/píer
+  const fishTarget = findInteractTarget({ actor, floatingFish }, actor, 'vale');
+  assert.equal(fishTarget?.kind, 'pickup');
+  assert.equal(fishTarget?.item.id, 'drop-fish');
+});

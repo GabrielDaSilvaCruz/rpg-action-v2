@@ -1,3 +1,4 @@
+import { fish as fishSpecies, selectFish } from '../engine/wildlifeModels';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Anvil,
@@ -170,7 +171,7 @@ function sellPrice(item: InventoryItem): number {
   if (item.kind === 'armor') return 22;
   if (/truta dourada/i.test(item.name)) return 30;
   if (/salm[aã]o ancestral/i.test(item.name)) return 42;
-  if (/peixe|truta|salm[aã]o/i.test(item.name)) return 12;
+  if (fishSpecies.some(([name]) => name === item.name) || /peixe|truta|salm[aã]o/i.test(item.name)) return 12;
   if (/min[eé]rio de ferro/i.test(item.name)) return 7;
   if (/couro cru/i.test(item.name)) return 5;
   if (/carne assada/i.test(item.name)) return 8;
@@ -229,6 +230,7 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
   const activeVendor = isVendorStation ? (vendor || (!station.isPropOnly ? station : null)) : null;
 
   const [page, setPage] = useState<Page>('home');
+  const hookedFish = useRef(0);
   const [fishing, setFishing] = useState(false);
   const [fishingPhase, setFishingPhase] = useState<'idle' | 'waiting' | 'bite'>('idle');
   const [striking, setStriking] = useState(false);
@@ -414,6 +416,7 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
           .map((item, index) => index === baitIndex ? { ...item, quantity: item.quantity - 1 } : item)
           .filter((item) => item.quantity > 0)
       : inventory;
+    hookedFish.current = selectFish(skillLevel(progress, 'fishingXp'), Math.random());
     setFishing(true);
     setFishingPhase('idle');
     activePoseRef.current = 'fishing';
@@ -422,7 +425,7 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
       ...(hasBait ? { inventory: nextInventory } : {}),
       ...survivalPatch(1, 2),
       activityPose: 'fishing',
-      activityTarget: target,
+      activityTarget: target && { ...target, fishIndex: hookedFish.current },
       pose: 'standing',
       activityPhase: 'bait',
       activityPhaseStartedAt: startedAt,
@@ -450,13 +453,7 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
     setFishing(false);
     setFishingPhase('idle');
     activityFinishingRef.current = true;
-    const level = skillLevel(progress, 'fishingXp');
-    const roll = Math.random();
-    const name = level >= 5 && roll < 0.12
-      ? 'Salmão Ancestral'
-      : level >= 3 && roll < 0.35
-        ? 'Truta Dourada'
-        : 'Peixe da Baía';
+    const name = fishSpecies[hookedFish.current][0];
     onUpdateMini(actor.id, {
       activityPose: 'fishing',
       activityPhase: 'reel',

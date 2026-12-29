@@ -1,26 +1,27 @@
 import * as T from 'three';
 import type { AttackEffectEvent, Spell } from '../types/vtt';
+import { createPlume, dropletGeometry, splashGeometry, spellAura, spellSurface, vortexGeometry } from './elementalEffects';
+import { spiritFlight, type SpiritFlight } from './spiritFlight';
+import { spiritGeometry, spiritMaterial } from './spellSpirits';
 import { SPELLS } from '../utils/archery';
 import { createGatheringRig } from './gatheringRig';
 
 const tau = Math.PI * 2;
 const forward = new T.Vector3(0, 0, 1);
 const v = () => new T.Vector3();
-const light = { transparent: true, depthWrite: false, blending: T.AdditiveBlending, toneMapped: false };
+const light = { transparent: true, depthWrite: false, toneMapped: false };
+// Acima do oceano/nuvens/clima (renderOrder 1..5) e abaixo de marcadores/UI 3D (15+).
+const SPELL_ORDER = 8;
 
-// Radial falloff shared by the glow around the palm and every projectile.
-function glowMap() {
-  const data = new Uint8Array(64 * 64 * 4);
-  for (let y = 0; y < 64; y++)
-    for (let x = 0; x < 64; x++) {
-      const r = Math.hypot(x - 31.5, y - 31.5) / 32;
-      data.set([255, 255, 255, 255 * Math.max(0, 1 - r) ** 2.6], (64 * y + x) * 4);
-    }
-  const map = new T.DataTexture(data, 64, 64);
-  map.magFilter = T.LinearFilter;
-  map.needsUpdate = true;
-  return map;
-}
+// Only the visual tail is stretched. Flight and the hit callback use server time.
+const impactTiming: Record<Spell, { durationMs: number; speed: number }> = {
+  fire: { durationMs: 460, speed: 1 },
+  water: { durationMs: 460, speed: 1 },
+  wind: { durationMs: 2000, speed: .38 },
+  poison: { durationMs: 1800, speed: .35 },
+};
+
+const auraColors = { fire: 0xff3800, water: 0x0067ed, wind: 0x3674be, poison: 0x8c165f };
 
 function sealGeometry() {
   const vertices: number[] = [];
@@ -50,37 +51,45 @@ function sealGeometry() {
 }
 
 export function createSpellVisual(parent: T.Group) {
-  const map = glowMap();
+  const disc = new T.CircleGeometry(1, 48);
   const gem = new T.IcosahedronGeometry(1, 2);
   const shard = new T.OctahedronGeometry(1);
   const seal = sealGeometry();
+  const quad = new T.PlaneGeometry(1, 1);
+  const dragon = spiritGeometry(false);
+  const serpent = spiritGeometry(true);
+  const vortex = vortexGeometry();
+  const splash = splashGeometry();
+  const ring = new T.RingGeometry(.94, 1, 48);
+  const drop = dropletGeometry();
+  const inverse = new T.Quaternion();
   const stamp = new T.Object3D();
   const colors = new T.Color();
 
   function energy() {
     const root = new T.Group();
-    const core = new T.Mesh(
-      gem,
-      new T.ShaderMaterial({
-        uniforms: { rim: { value: new T.Color() }, center: { value: new T.Color() } },
-        vertexShader: `
-        varying vec3 normalView;
-        void main() {
-          normalView = normalize(normalMatrix * normal);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
-        }`,
-        fragmentShader: `
-        varying vec3 normalView;
-        uniform vec3 rim, center;
-        void main() {
-          float facing = max(0.,normalize(normalView).z);
-          gl_FragColor = vec4(mix(rim * .55, center, pow(facing, 3.)), 1.);
-          #include <colorspace_fragment>
-        }`,
-      }),
-    );
+    const core = new T.Mesh(gem, spellSurface());
+    const plume = createPlume(quad);
+    const spirit = new T.Mesh(dragon, spiritMaterial());
+    spirit.renderOrder = SPELL_ORDER + 1;
+    spirit.frustumCulled = false;
+    const spine: T.Vector3[] = spirit.material.uniforms.spine.value;
+    const rights: T.Vector3[] = spirit.material.uniforms.rights.value;
+    const track = v(), axis = v(), across = v(), radial = v();
+    const swirl = new T.Mesh(vortex, new T.MeshBasicMaterial({
+      ...light, side: T.DoubleSide, vertexColors: true,
+    }));
+    swirl.material.forceSinglePass = true;
+    const crown = new T.Mesh(splash, new T.MeshBasicMaterial({
+      ...light, side: T.DoubleSide, vertexColors: true,
+    }));
+    crown.material.forceSinglePass = true;
+    const ripple = new T.Mesh(ring, new T.MeshBasicMaterial({
+      ...light, side: T.DoubleSide, color: 0x9afaff,
+    }));
+    const up = v();
     // Three tapering ribbons follow the distance already travelled, even on close hits.
-    const segments = 32;
+    const segments = spine.length-1;
     const trail = new T.BufferGeometry();
     const points = new T.BufferAttribute(new Float32Array(3 * (segments + 1) * 6), 3);
     points.setUsage(T.DynamicDrawUsage);
@@ -93,17 +102,22 @@ export function createSpellVisual(parent: T.Group) {
       }
     trail.setIndex(indices);
     const ribbons = new T.Mesh(trail, new T.MeshBasicMaterial({ ...light, side: T.DoubleSide, opacity: 0.67 }));
+    ribbons.material.forceSinglePass = true;
     ribbons.frustumCulled = false;
-    const halo = new T.Sprite(new T.SpriteMaterial({ map, ...light }));
+    const halo = new T.Mesh(disc, spellAura());
+    halo.renderOrder = SPELL_ORDER;
     const circle = new T.LineSegments(seal, new T.LineBasicMaterial({ ...light }));
-    const sparks = new T.InstancedMesh(shard, new T.MeshBasicMaterial({ ...light }), 60);
+    const sparks = new T.InstancedMesh<T.BufferGeometry, T.MeshBasicMaterial>(shard, new T.MeshBasicMaterial({ ...light }), 60);
     sparks.frustumCulled = false;
     sparks.instanceMatrix.setUsage(T.DynamicDrawUsage);
-    root.add(core, halo, circle, sparks, ribbons);
+    for (const part of [plume, swirl, crown, ripple, ribbons, circle, sparks]) {
+      part.renderOrder = SPELL_ORDER + 2;
+    }
+    root.add(core, halo, circle, sparks, ribbons, plume, swirl, crown, ripple, spirit);
     parent.add(root);
     root.visible = false;
     let previous: Spell | undefined;
-    function draw(spell: Spell, time: number, size: number, phase: 'palm' | 'flight' | 'burst', progress: number) {
+    function draw(spell: Spell, time: number, size: number, phase: 'palm' | 'flight' | 'burst', progress: number, distance = 0, path?: SpiritFlight) {
       const burst = phase === 'burst',
         flying = phase === 'flight';
       const wind = spell === 'wind',
@@ -111,14 +125,23 @@ export function createSpellVisual(parent: T.Group) {
         water = spell === 'water';
       if (spell !== previous) {
         previous = spell;
+        spirit.geometry = water ? serpent : dragon;
+        spirit.material.uniforms.water.value = water;
+        sparks.geometry = water ? drop : shard;
+        if (sparks.material.vertexColors !== water) {
+          sparks.material.vertexColors = water;
+          sparks.material.needsUpdate = true;
+        }
+        core.material.uniforms.element.value = water ? 1 : wind ? 2 : 0;
         const info = SPELLS[spell];
         core.material.uniforms.center.value.set(info.core);
         core.material.uniforms.rim.value.set(info.color);
-        ribbons.material.color.set(info.color);
-        circle.material.color.set(info.color);
-        halo.material.color.set(info.color);
+        ribbons.material.color.set(fire ? 0xffbc25 : 0xe0ffff);
+        circle.material.color.set(spell === 'poison' ? 0xff80ce : info.color);
+        halo.material.uniforms.tint.value.set(auraColors[spell]);
+        halo.material.uniforms.highlight.value.set(spell === 'poison' ? 0xff68be : info.core);
         for (let i = 0; i < sparks.count; i++) {
-          colors.set(i % 4 === 0 ? info.core : fire && i % 2 ? '#ff4522' : info.color);
+          colors.set(water ? 0xffffff : i % 4 === 0 ? info.core : fire && i % 2 ? '#ff4522' : info.color);
           sparks.setColorAt(i, colors);
         }
         sparks.instanceColor!.needsUpdate = true;
@@ -126,37 +149,150 @@ export function createSpellVisual(parent: T.Group) {
       root.visible = true;
       const fade = burst ? 1 - progress : 1;
       const pulse = size * (1 + 0.055 * Math.sin(time * 14));
-      core.scale.set(pulse, pulse, pulse * (flying ? (wind ? 2.2 : 1.25) : 1)).multiplyScalar(fade);
+      const smoke = spell === 'poison';
+      const palm = phase === 'palm';
+      const grow = T.MathUtils.smoothstep(distance, 0, 1.65);
+      const base = size * (water ? 33 : 24);
+      const length = path ? path.trailLength(distance,base) : Math.min(distance,base);
+      up.copy(T.Object3D.DEFAULT_UP).applyQuaternion(inverse.copy(root.quaternion).invert());
+      // Follow the same curve for the mesh, foam, embers and streamers.
+      const along = (back: number, out: T.Vector3) => {
+        if (!path) return out.set(0,0,-back);
+        return path.at(distance-back,out).sub(root.position).applyQuaternion(inverse);
+      };
+      spirit.visible = !!path && grow > .02 && (!burst || progress < .55);
+      if (spirit.visible && path) {
+        const scale = size * (water ? 2.42 : 2.58) * (.35 + .65*grow);
+        const offset = scale * (water ? 1.61 : 1.65) * grow;
+        const span = Math.max(.01, length - offset);
+        spirit.scale.setScalar(scale);
+        spirit.position.set(0,0,-offset);
+        for (let i=0; i<spine.length; i++) {
+          const t = i/(spine.length-1);
+          const back = T.MathUtils.lerp(Math.min(span,.36*scale),span,t)*fade;
+          const point = along(offset + back, spine[i]);
+          point.sub(spirit.position).divideScalar(scale);
+          point.lerp(track.set(0,0,-back/scale),1-T.MathUtils.smoothstep(back,0,scale*3.8));
+        }
+        // Parallel transport keeps the flowing fins from flipping at vertical bends.
+        for (let i=0; i<spine.length; i++) {
+          axis.subVectors(spine[Math.max(0,i-1)],spine[Math.min(i+1,spine.length-1)]).normalize();
+          const r = rights[i];
+          if (i) r.copy(rights[i-1]);
+          else r.set(1,0,0);
+          r.addScaledVector(axis,-r.dot(axis));
+          if (r.lengthSq()<.0001) r.set(0,1,0).cross(axis);
+          r.normalize();
+        }
+        spirit.material.uniforms.clock.value = time;
+        spirit.material.uniforms.jaw.value = path.jaw;
+        spirit.material.uniforms.fade.value = grow * (burst ? 1 - T.MathUtils.smoothstep(progress,.03,.55) : 1);
+      }
+      core.visible = !smoke && (palm || !flying || grow < 1);
+      core.renderOrder = SPELL_ORDER + 1;
+      core.material.uniforms.clock.value = time;
+      core.material.uniforms.fade.value = fade;
+      core.scale.setScalar(pulse * fade * (wind ? 1.16 : 1));
+      swirl.visible = wind;
+      // Raise the widening cone so the tip keeps skimming the original flight line.
+      const funnel = pulse * (palm ? 1.12 : burst ? 9.2 + progress*4 : 1.12 + grow*8.08);
+      swirl.scale.setScalar(funnel);
+      swirl.position.copy(up).multiplyScalar(.92*Math.max(0,funnel-pulse*4.6));
+      swirl.quaternion.copy(inverse);
+      swirl.rotateY(time*8);
+      swirl.material.opacity = .88 * (burst ? 1 - T.MathUtils.smoothstep(progress, .38, 1) : 1);
+      crown.visible = ripple.visible = water && burst;
+      if (ripple.visible) {
+        crown.quaternion.copy(inverse);
+        const radius = size*(1+progress*10);
+        crown.scale.set(radius, size*7*Math.sin(progress*Math.PI), radius);
+        crown.material.opacity = fade*.74;
+        ripple.quaternion.setFromUnitVectors(forward, up);
+        ripple.scale.setScalar(size * (1 + Math.sqrt(progress)*11));
+        ripple.material.opacity = fade*.8;
+      }
       core.rotation.set(time * 2, time * 4, 0);
-      halo.scale.setScalar(pulse * (burst ? 19 : 11));
-      halo.material.opacity = fade;
-      circle.visible = !flying || wind;
-      circle.scale.setScalar(size * (burst ? 2 + 6 * Math.sqrt(progress) : 2.25));
+      const skull = smoke && burst;
+      halo.material.uniforms.skull.value = skull;
+      halo.renderOrder = skull ? SPELL_ORDER + 3 : SPELL_ORDER;
+      halo.position.copy(up).multiplyScalar(skull ? .48+progress*1.05 : 0);
+      halo.scale.setScalar(skull ? (size+.055)*(6.6+progress*1.8) : burst ? size*12 : pulse*(palm ? 4.8 : 7));
+      halo.material.uniforms.clock.value = time;
+      halo.material.uniforms.impact.value = burst ? progress : -1;
+      circle.visible = phase === 'palm';
+      circle.scale.setScalar(size * (2.14 + .24 * progress));
       circle.rotation.z = time * (water ? -1.6 : 1.45);
       circle.material.opacity = 0.88 * fade;
-      const length = Math.min(progress, size * (wind ? 22 : 14));
-      ribbons.visible = flying;
-      if (flying)
-        for (let j = 0; j < 3; j++)
-          for (let i = 0; i <= segments; i++) {
-            const u = i / segments;
-            const a = tau * (j / 3 + u * (wind ? 1.6 : water ? 0.72 : 0.38)) + time * 6;
-            const radius = size * (1 - u) * (wind ? 2.05 : 1.04);
-            const w = radius * (0.26 + 0.14 * Math.sin(a * 3));
-            const x = radius * Math.cos(a);
-            const y = radius * Math.sin(a) + (fire ? u * u * 0.14 : 0);
-            const k = 2 * (j * (segments + 1) + i);
-            points.setXYZ(k, x + w * Math.sin(a), y - w * Math.cos(a), -u * length);
-            points.setXYZ(k + 1, x - w * Math.sin(a), y + w * Math.cos(a), -u * length);
+
+      plume.visible = fire || smoke;
+      const cloud = palm ? 1 : burst ? 1.65 + progress*1.45 : 1 + grow*(fire ? .95 : 1.5);
+      if (plume.visible) {
+        plume.material.uniforms.smoke.value = smoke;
+        plume.material.uniforms.clock.value = time;
+        plume.material.uniforms.fade.value = fade;
+        for (let i = 0; i < plume.count; i++) {
+          const seed = ((i*29 + i*i*7)%83)/83;
+          const u = (i/plume.count + time*(smoke ? .72 : 2.3))%1;
+          const a = i*2.4 + (burst ? 0 : time*.95 + u*1.6);
+          const spread = size * (burst ? (1+progress*6)*seed : .8+seed*.44) * (smoke ? 1 : 1-u*.62);
+          const width = size * cloud * (smoke ? 3.8+seed*1.9 : (2.2-u*1.5)*(.75+.48*seed)) * Math.sin(Math.PI*u)**.42;
+          stamp.position.set(spread*Math.sqrt(cloud)*Math.cos(a), spread*Math.sqrt(cloud)*Math.sin(a),
+            flying ? -u*length : (seed-.5)*size*(burst ? 12*progress : 1.8));
+          if (fire && flying) {
+            stamp.position.z = 0;
+            stamp.position.add(along((.14+.86*u)*length,track));
+            stamp.position.addScaledVector(up, width*.52);
           }
-      if (flying) points.needsUpdate = true;
+          if (smoke && flying) {
+            stamp.position.x += Math.sin(7*u-time*3)*size*u*3;
+            stamp.position.y += size*grow*(1-u)*2;
+          }
+          stamp.position.addScaledVector(up, size*(u*(flying ? (smoke ? 5 : 2.3) : smoke ? 3 : 2.4) - .5 + (burst ? progress*3 : 0)));
+          stamp.scale.set(width, width*(smoke ? 1 : 1.75 + seed*1.45), width);
+          stamp.updateMatrix();
+          plume.setMatrixAt(i,stamp.matrix);
+        }
+        plume.instanceMatrix.needsUpdate = true;
+      }
+      ribbons.material.opacity = water ? .65 : .38;
+      ribbons.visible = flying && spirit.visible;
+      if (ribbons.visible) {
+        // Sheets of foam and fire peel off the surface in the local frame of each ring.
+        for (let i=0; i<=segments; i++) {
+          const u = i/segments;
+          const center = track.copy(spine[i]).multiplyScalar(spirit.scale.x).add(spirit.position);
+          axis.subVectors(spine[Math.max(0,i-1)],spine[Math.min(i+1,segments)]).normalize();
+          across.crossVectors(axis,rights[i]);
+          const radius = spirit.scale.x * Math.sqrt(1-u) * (water ? .96 : 1.09);
+          for (let j=0; j<3; j++) {
+            const a = tau*(j/3+u*1.4)+time*2.5;
+            const wave = Math.sin(32*u-time*5+j*1.73);
+            const r = radius*(1.04+.26*wave);
+            const w = radius*(water ? .12 : .065)*Math.sin(Math.PI*u)*(.68+.32*Math.cos(53*u-time*7));
+            radial.copy(rights[i]).multiplyScalar(Math.cos(a)).addScaledVector(across,Math.sin(a));
+            const k = 2*(j*spine.length+i);
+            points.setXYZ(k,center.x+radial.x*r,center.y+radial.y*r,center.z+radial.z*r);
+            points.setXYZ(k+1,center.x+radial.x*(r+w),center.y+radial.y*(r+w),center.z+radial.z*(r+w));
+          }
+        }
+        points.needsUpdate = true;
+      }
+      sparks.visible = !smoke;
+      if (smoke) return;
       for (let i = 0; i < sparks.count; i++) {
-        const seed = (i * 0.618034) % 1;
+        const seed = ((i*73 + i*i*17) % 137) / 137;
         const u = (i / sparks.count + time * (fire ? 1.9 : 0.95)) % 1;
         const angle = i * 2.4 + time * 3;
         const radius = size * (1 + seed);
         let width = size * (0.035 + seed * 0.1);
-        if (burst) {
+        if (water && burst) {
+          // Ballistic droplets spread in world space even when aiming up or down.
+          const a = i*2.4 + seed;
+          const r = radius*(.4 + 5*progress);
+          const height = size*progress*(6 + seed*9 - progress*17);
+          stamp.position.set(r*Math.cos(a),height,r*Math.sin(a)).applyQuaternion(inverse);
+          width *= 1.85 * Math.sqrt(fade);
+        } else if (burst) {
           const z = 2 * seed - 1;
           const d = radius * (1 + Math.sqrt(progress) * 5);
           const ring = d * Math.sqrt(1 - z * z);
@@ -165,19 +301,29 @@ export function createSpellVisual(parent: T.Group) {
             ring * Math.sin(angle - time * 3) - progress ** 2 * 0.37,
             d * z,
           );
-          width *= fade * 1.65;
+          width *= fade * 2.15;
         } else if (flying) {
           const twist = u * tau * (wind ? 3 : 1.5) + time * 9 + ((i % 3) * tau) / 3;
-          const a = wind || water ? twist : angle;
-          const r = radius * (wind ? 1.4 : 1) * (1 - u * 0.85);
+          const a = wind ? twist + seed*2 : water ? twist : angle;
+          const r = radius * (1 + grow*2.4) * (1 - u * 0.85);
           stamp.position.set(r * Math.cos(a), r * Math.sin(a) + (fire ? u * 0.24 : 0), -u * length);
-          width *= 1.2 - u;
+          if (path) {
+            stamp.position.z = 0;
+            stamp.position.add(along(u*length,track));
+          }
+          if (wind) {
+            const orbit = funnel * (.27+u*u) * (.85+seed*.48);
+            stamp.position.set(orbit*Math.cos(a), (u-.32)*funnel*3, orbit*Math.sin(a))
+              .applyQuaternion(inverse).add(swirl.position);
+          }
+          width *= 1.55 - u;
         } else {
           const r = radius * (1 + u * 0.8);
           stamp.position.set(r * Math.cos(angle), r * Math.sin(angle), (u - 0.5) * size * 2);
           width *= Math.sin(u * Math.PI);
         }
-        stamp.scale.set(width, width * (fire ? 1.8 : 1), width * (flying ? (wind ? 4 : 2.5) : 1));
+        if (water && !burst) width *= 1.12;
+        stamp.scale.set(width, width * (fire || water ? 1.8 : 1), width * (flying ? (wind ? 2 : 2.5) : 1));
         stamp.updateMatrix();
         sparks.setMatrixAt(i, stamp.matrix);
       }
@@ -186,8 +332,9 @@ export function createSpellVisual(parent: T.Group) {
     function dispose() {
       parent.remove(root);
       sparks.dispose();
+      plume.dispose();
       trail.dispose();
-      for (const part of [core, halo, circle, sparks, ribbons]) part.material.dispose();
+      for (const part of [core, halo, circle, sparks, ribbons, plume, swirl, crown, ripple, spirit]) part.material.dispose();
     }
     return { root, draw, dispose };
   }
@@ -199,6 +346,7 @@ export function createSpellVisual(parent: T.Group) {
     fx: ReturnType<typeof energy>;
     start: T.Vector3;
     end: T.Vector3;
+    path?: SpiritFlight;
     landed: boolean;
   }[] = [];
   let rig: ReturnType<typeof createGatheringRig> | undefined;
@@ -258,11 +406,12 @@ export function createSpellVisual(parent: T.Group) {
       rig.left(left, lift);
       rig.right(right, lift, 0.22);
       rig.holdTool(tilt.setFromEuler(angles.set(0.28 + thrust * 0.55 - draw * 0.26, yaw, 0.12)), lift, 0);
-      palm.root.position.copy(left).addScaledVector(direction, 0.13 * scale);
+      rig.castLeft(palm.root.quaternion, left, lift, thrust);
+      palm.root.position.copy(left).addScaledVector(direction, (0.13 - .095 * thrust) * scale);
       palm.draw(
         spell,
         now / 1000,
-        (0.04 + draw * 0.041) * scale * Math.max(0.001, lift) * (1 - 0.82 * thrust),
+        (0.057 + draw * 0.062) * scale * Math.max(0.001, lift) * (1 - 0.82 * thrust),
         'palm',
         draw,
       );
@@ -275,8 +424,10 @@ export function createSpellVisual(parent: T.Group) {
           ? palm.root.position.clone()
           : v().set(effect.fromX, effect.arrow.fromY, effect.fromZ);
       const end = v().set(effect.toX, effect.arrow.toY, effect.toZ);
-      fx.root.quaternion.setFromUnitVectors(forward, end.clone().sub(start).normalize());
-      shots.push({ effect, born: now, fx, start, end, landed: false });
+      const dir = end.clone().sub(start).normalize();
+      fx.root.rotation.set(-Math.asin(dir.y), Math.atan2(dir.x, dir.z), 0, 'YXZ');
+      const path = effect.spell === 'water' || effect.spell === 'fire' ? spiritFlight(start,end,effect) : undefined;
+      shots.push({ effect, born: now, fx, start, end, path, landed: false });
     },
     step(now: number, impact: (effect: AttackEffectEvent) => void) {
       for (let i = shots.length - 1; i >= 0; i--) {
@@ -284,7 +435,10 @@ export function createSpellVisual(parent: T.Group) {
           { effect, fx, start, end } = shot;
         const { flightMs, charge, contact } = effect.arrow!;
         const age = now - shot.born;
-        const burst = (age - flightMs) / 460;
+        const spell = effect.spell!;
+        const { durationMs, speed } = impactTiming[spell];
+        const sinceHit = age - flightMs;
+        const burst = sinceHit / durationMs;
         if (burst >= 0 && !shot.landed) {
           shot.landed = true;
           if (contact) impact(effect);
@@ -294,13 +448,18 @@ export function createSpellVisual(parent: T.Group) {
           shots.splice(i, 1);
           continue;
         }
-        fx.root.position.lerpVectors(start, end, Math.min(1, age / flightMs));
+        const t = T.MathUtils.clamp(age / Math.max(1, flightMs), 0, 1);
+        const distance = shot.path ? shot.path.move(fx.root,t)
+          : start.distanceTo(fx.root.position.lerpVectors(start,end,t));
+        // Anchor the slower clock at contact so rotation and smoke never jump.
+        const visualTime = now - Math.max(0, sinceHit) * (1 - speed);
         fx.draw(
-          effect.spell!,
-          now / 1000,
-          0.068 + charge * 0.056,
+          spell,
+          visualTime / 1000,
+          0.10 + charge * 0.072,
           burst < 0 ? 'flight' : 'burst',
-          burst < 0 ? start.distanceTo(fx.root.position) : burst,
+          Math.max(0, burst),
+          distance, shot.path,
         );
       }
     },
@@ -309,7 +468,7 @@ export function createSpellVisual(parent: T.Group) {
       for (const shot of shots) shot.fx.dispose();
       shots.length = 0;
       palm.dispose();
-      for (const resource of [map, gem, shard, seal]) resource.dispose();
+      for (const resource of [disc, gem, shard, seal, quad, vortex, dragon, serpent, drop, splash, ring]) resource.dispose();
     },
   };
 }

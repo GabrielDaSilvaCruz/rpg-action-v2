@@ -150,7 +150,7 @@ export class RoomsGateway
   /** Quando o último combate terminou (NPC não puxa briga logo em seguida). */
   private combatEndedAt = new Map<string, number>();
   private bowTimers = new WeakMap<RoomEntity, Map<string, { nextShot?: number; alertUntil?: number }>>();
-  /** Cooldown de respawn para pássaros e peixes abatidos com arco (roomId:sceneId:id -> timestamp). */
+  /** Cooldown de respawn para pássaros e peixes abatidos com arco ou magia (roomId:sceneId:id -> timestamp). */
   private wildlifeRespawns = new Map<string, number>();
 
   constructor(
@@ -859,7 +859,7 @@ export class RoomsGateway
       } else {
         this.wildlifeRespawns.set(
           wKey,
-          now + (wildlifeHit.kind === 'bird' ? 28000 : 22000)
+          now + path.arrow.flightMs + (wildlifeHit.kind === 'bird' ? 28000 : 22000)
         );
       }
     }
@@ -873,91 +873,170 @@ export class RoomsGateway
     };
     this.broadcast(room.roomId, { type: 'attack:triggered', payload: { sceneId, effect } });
 
-    // Caça de pássaro no céu ou peixe na água com o arco!
+    // Ao acertar uma ave ou peixe: a ave cai do céu até o chão e o peixe sobe para boiar na água,
+    // esperando o jogador ir até lá para recolher/capturar como na realidade.
     if (wildlifeHit) {
       const hitMeta = wildlifeHit;
+      const slot = Math.max(0, Number(hitMeta.id.split(':')[1]) || 0);
       setTimeout(() => {
         const source = room.miniatures?.[actor.id];
         if (!source || source.dead || source.hp <= 0 || this.combatSceneOf(room, source) !== sceneId) return;
-        const addStack = (
-          items: any[],
-          entry: { name: string; kind: string; foodValue?: number; waterValue?: number; description?: string },
-          qty = 1
-        ) => {
-          const next = Array.isArray(items) ? items.map((it) => ({ ...it })) : [];
-          const idx = next.findIndex((it) => it && it.kind === entry.kind && it.name === entry.name);
-          if (idx >= 0) {
-            next[idx].quantity = (Number(next[idx].quantity) || 1) + qty;
-          } else {
-            next.push({
-              id: `hunt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              ...entry,
-              quantity: qty,
-            });
-          }
-          return next;
+        const board = this.combatBoardOf(room, sceneId);
+        const cols = Number(board.cols) || 20;
+        const rows = Number(board.rows) || 20;
+        const tileAt = (x: number, z: number) => board.tiles?.[`${Math.round(x)},${Math.round(z)}`];
+        const groundAt = (x: number, z: number) => {
+          const tile = tileAt(x, z);
+          if (!tile || tile.terrain === 'void') return 0;
+          return (
+            (Number(tile.elevation) || 0) * 0.45 +
+            (tile.prop === 'bridge' ? 0.28 : tile.terrain === 'water' || tile.terrain === 'lava' ? 0.06 : 0.14)
+          );
         };
 
-        let nextInventory = Array.isArray(source.inventory) ? source.inventory : [];
-        const prevProgress = (source.adventureProgress || {}) as Record<string, any>;
-        let nextProgress: Record<string, any> = { ...prevProgress };
-        let safeTargetName = hitMeta.name;
-        let lootSummary = '';
+        let landX = path.toX;
+        let landZ = path.toZ;
+        let fallMs = 420;
 
         if (hitMeta.kind === 'bird') {
-          const allowedBirds = ['Pombo da Floresta', 'Faisão Dourado', 'Falcão do Vale', 'Gaivota da Baía', 'Pássaro Silvestre'];
-          safeTargetName = allowedBirds.includes(hitMeta.name) ? hitMeta.name : 'Pássaro Silvestre';
-          nextInventory = addStack(
-            nextInventory,
-            {
-              name: 'Carne de Ave',
-              kind: 'misc',
-              foodValue: 18,
-              description: 'Carne fresca de ave caçada com arco. Asse na fogueira para preparar Ave Assada.',
-            },
-            1
-          );
-          nextInventory = addStack(
-            nextInventory,
-            {
-              name: 'Pena de Ave',
-              kind: 'misc',
-              description: 'Pena leve obtida caçando pássaros. Serve para fabricar flechas ou vender no mercado.',
-            },
-            2
-          );
-          nextProgress = {
-            ...prevProgress,
-            huntingXp: (Number(prevProgress.huntingXp) || 0) + 20,
+          const hdx = path.toX - path.fromX;
+          const hdz = path.toZ - path.fromZ;
+          const hLen = Math.hypot(hdx, hdz) || 1;
+          const clampX = (v: number) => Math.max(0.5, Math.min(cols - 1.5, v));
+          const clampZ = (v: number) => Math.max(0.5, Math.min(rows - 1.5, v));
+          const isBlockedLanding = (x: number, z: number) => {
+            const tile = tileAt(x, z);
+            if (tile?.collision && tile.terrain !== 'water') return true;
+            for (const m of Object.values(board.miniatures || {})) {
+              if (!m || !m.isPropOnly || m.collision === false || m.pickupItem) continue;
+              const hw = Math.max(0.5, Number(m.collisionWidth) || m.footprint || 1) * 0.5;
+              const hd = Math.max(0.5, Number(m.collisionDepth) || m.footprint || 1) * 0.5;
+              if (Math.abs(x - m.x) < hw && Math.abs(z - m.z) < hd) return true;
+            }
+            return false;
           };
-          lootSummary = '+1 Carne de Ave, +2 Penas de Ave · +20 XP Caça';
-        } else {
-          const allowedFish = ['Peixe da Baía', 'Truta Dourada', 'Salmão Ancestral'];
-          safeTargetName = allowedFish.includes(hitMeta.name) ? hitMeta.name : 'Peixe da Baía';
-          nextInventory = addStack(
-            nextInventory,
-            {
-              name: safeTargetName,
-              kind: 'misc',
-              foodValue: 25,
-              waterValue: 4,
-              description: 'Peixe fresco fisgado com flecha. Pode ser comido, assado na fogueira ou vendido.',
-            },
-            1
-          );
-          nextProgress = {
-            ...prevProgress,
-            huntingXp: (Number(prevProgress.huntingXp) || 0) + 15,
-            fishingXp: (Number(prevProgress.fishingXp) || 0) + 15,
-          };
-          lootSummary = `+1 ${safeTargetName} · +15 XP Caça / +15 XP Pesca`;
+
+          const driftX = clampX(path.toX + (hdx / hLen) * 0.7);
+          const driftZ = clampZ(path.toZ + (hdz / hLen) * 0.7);
+          if (!isBlockedLanding(driftX, driftZ)) {
+            landX = driftX;
+            landZ = driftZ;
+          } else if (isBlockedLanding(landX, landZ)) {
+            // Se a ave foi abatida sobre um telhado/parede, desliza para o ponto livre mais próximo na direção do caçador.
+            for (let step = 1; step <= 6; step++) {
+              const candX = clampX(path.toX - (hdx / hLen) * (step * 0.65));
+              const candZ = clampZ(path.toZ - (hdz / hLen) * (step * 0.65));
+              if (!isBlockedLanding(candX, candZ)) {
+                landX = candX;
+                landZ = candZ;
+                break;
+              }
+            }
+          }
+          const dropHeight = Math.max(0.6, path.arrow.toY - groundAt(landX, landZ));
+          fallMs = Math.max(520, Math.min(1450, Math.round(Math.sqrt((2 * dropHeight) / 9.8) * 1000)));
         }
 
-        this.broadcastMiniPatch(room, source, {
-          inventory: nextInventory,
-          adventureProgress: nextProgress,
+        const safeTargetName = hitMeta.name;
+        const dropId = `wildlife-drop-${hitMeta.kind}-${slot}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const wildlifeLoot =
+          hitMeta.kind === 'bird'
+            ? {
+                kind: 'bird' as const,
+                name: safeTargetName,
+                huntingXp: 20,
+                lootSummary: '+1 Carne de Ave, +2 Penas de Ave · +20 XP Caça',
+                items: [
+                  {
+                    name: 'Carne de Ave',
+                    kind: 'misc',
+                    quantity: 1,
+                    foodValue: 18,
+                    description: 'Carne fresca de ave. Asse na fogueira ou venda no mercado.',
+                  },
+                  {
+                    name: 'Pena de Ave',
+                    kind: 'misc',
+                    quantity: 2,
+                    description: 'Pluma leve de ave silvestre. Serve para fabricar flechas ou vender no mercado.',
+                  },
+                ],
+              }
+            : {
+                kind: 'fish' as const,
+                name: safeTargetName,
+                huntingXp: 15,
+                fishingXp: 15,
+                lootSummary: `+1 ${safeTargetName} · +15 XP Caça / +15 XP Pesca`,
+                items: [
+                  {
+                    name: safeTargetName,
+                    kind: 'misc',
+                    quantity: 1,
+                    foodValue: 25,
+                    waterValue: 4,
+                    description: 'Peixe fresco capturado na água. Pode ser assado na fogueira ou vendido.',
+                  },
+                ],
+              };
+
+        const dropMini: any = {
+          id: dropId,
+          name: safeTargetName,
+          format: 'builtin',
+          remoteUrl: `wildlife:${hitMeta.kind}:${slot}`,
+          assetName: safeTargetName,
+          color: hitMeta.kind === 'bird' ? '#f59e0b' : '#38bdf8',
+          footprint: 0.5,
+          scaleMultiplier: hitMeta.kind === 'fish' ? 1.15 : 1,
+          x: Number(landX.toFixed(3)),
+          z: Number(landZ.toFixed(3)),
+          rotationY: Math.atan2(path.toX - path.fromX, path.toZ - path.fromZ),
+          sceneId,
+          isPropOnly: true,
+          collision: false,
+          showBase: false,
+          ownerName: '__GM__',
+          wildlifeDrop: {
+            kind: hitMeta.kind,
+            slot,
+            startX: Number(path.toX.toFixed(3)),
+            startY: Number(path.arrow.toY.toFixed(3)),
+            startZ: Number(path.toZ.toFixed(3)),
+            droppedAt: Date.now(),
+            fallMs,
+          },
+          pickupItem: {
+            kind: 'misc',
+            foodValue: hitMeta.kind === 'bird' ? 18 : 25,
+            waterValue: hitMeta.kind === 'fish' ? 4 : undefined,
+            description:
+              hitMeta.kind === 'bird'
+                ? 'Ave abatida no chão. Chegue perto para recolher carne e penas.'
+                : 'Peixe boiando na superfície da água. Chegue perto para capturar.',
+            wildlifeLoot,
+          },
+        };
+
+        room.miniatures[dropId] = dropMini;
+        this.broadcast(room.roomId, {
+          type: 'mini:added',
+          payload: { mini: dropMini },
         });
         this.schedulePersistToPostgres(room.roomId);
+
+        // Limpa automaticamente do mundo após 2 minutos se ninguém recolher.
+        setTimeout(() => {
+          if (room.miniatures?.[dropId]) {
+            delete room.miniatures[dropId];
+            this.broadcast(room.roomId, {
+              type: 'mini:deleted',
+              payload: { id: dropId },
+            });
+            this.schedulePersistToPostgres(room.roomId);
+          }
+        }, 120000);
+
         if (session.ws.readyState === WebSocket.OPEN) {
           session.ws.send(
             JSON.stringify({
@@ -968,7 +1047,10 @@ export class RoomsGateway
                 damage: 0,
                 surprise: false,
                 wildlifeKind: hitMeta.kind,
-                lootSummary,
+                notice:
+                  hitMeta.kind === 'bird'
+                    ? `${safeTargetName} caiu! Vá até onde ela pousou para recolher.`
+                    : `${safeTargetName} atingido e boiando na água! Chegue perto para capturar.`,
               },
             })
           );
@@ -1016,6 +1098,99 @@ export class RoomsGateway
       }
     };
     setTimeout(() => applyHit(damage), path.arrow.flightMs);
+  }
+
+  private pickupItem(room: RoomEntity, session: ClientSession, itemMiniId?: string, actorMiniId?: string) {
+    const itemMini = itemMiniId ? room.miniatures[itemMiniId] : null;
+    if (!itemMini || !itemMini.isPropOnly || !itemMini.pickupItem) return;
+    const wildlifeLoot = itemMini.pickupItem.wildlifeLoot;
+    if (wildlifeLoot) {
+      const collector = actorMiniId ? room.miniatures[actorMiniId] : null;
+      if (
+        !collector ||
+        collector.isPropOnly ||
+        collector.dead ||
+        (typeof collector.hp === 'number' && collector.hp <= 0) ||
+        (session.user.role !== 'gm' && !this.ownsCombatant(session, collector))
+      ) {
+        return;
+      }
+      const itemScene = this.combatSceneOf(room, itemMini);
+      if (this.combatSceneOf(room, collector) !== itemScene) return;
+      const maxDist = wildlifeLoot.kind === 'fish' ? 3.5 : 2.8;
+      if (Math.hypot(collector.x - itemMini.x, collector.z - itemMini.z) > maxDist) {
+        this.sendError(
+          session,
+          wildlifeLoot.kind === 'fish'
+            ? 'Aproxime-se da água onde o peixe está boiando para capturá-lo.'
+            : 'Aproxime-se de onde a ave caiu para recolhê-la.'
+        );
+        return;
+      }
+      delete room.miniatures[itemMiniId];
+      this.broadcast(room.roomId, {
+        type: 'mini:deleted',
+        payload: { id: itemMiniId },
+      });
+      const nextInventory = Array.isArray(collector.inventory)
+        ? collector.inventory.map((it: any) => ({ ...it }))
+        : [];
+      for (const reward of wildlifeLoot.items || []) {
+        const qty = Math.max(1, Number(reward.quantity) || 1);
+        const idx = nextInventory.findIndex(
+          (it: any) => it && it.kind === reward.kind && it.name === reward.name
+        );
+        if (idx >= 0) {
+          nextInventory[idx].quantity = (Number(nextInventory[idx].quantity) || 1) + qty;
+        } else {
+          nextInventory.push({
+            id: `hunt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: reward.name,
+            kind: reward.kind || 'misc',
+            quantity: qty,
+            foodValue: reward.foodValue,
+            waterValue: reward.waterValue,
+            description: reward.description,
+          });
+        }
+      }
+      const prevProgress = (collector.adventureProgress || {}) as Record<string, any>;
+      const nextProgress: Record<string, any> = {
+        ...prevProgress,
+        huntingXp: (Number(prevProgress.huntingXp) || 0) + (Number(wildlifeLoot.huntingXp) || 0),
+        ...(wildlifeLoot.fishingXp
+          ? { fishingXp: (Number(prevProgress.fishingXp) || 0) + Number(wildlifeLoot.fishingXp) }
+          : {}),
+      };
+      this.broadcastMiniPatch(room, collector, {
+        inventory: nextInventory,
+        adventureProgress: nextProgress,
+        actionAnim: { kind: 'pickup', seq: Date.now() },
+      });
+      this.schedulePersistToPostgres(room.roomId);
+      if (session.ws.readyState === WebSocket.OPEN) {
+        session.ws.send(
+          JSON.stringify({
+            type: 'bow:impact',
+            payload: {
+              sceneId: itemScene,
+              targetName: wildlifeLoot.name || itemMini.name,
+              damage: 0,
+              surprise: false,
+              wildlifeKind: wildlifeLoot.kind,
+              lootSummary: wildlifeLoot.lootSummary,
+            },
+          })
+        );
+      }
+      return;
+    }
+    delete room.miniatures[itemMiniId];
+    this.broadcast(room.roomId, {
+      type: 'mini:deleted',
+      payload: { id: itemMiniId },
+    });
+    this.schedulePersistToPostgres(room.roomId);
   }
 
   // ---- Ataque no combate: declara (arma + alvo) -> rola acerto -> rola dano ----
@@ -1156,6 +1331,7 @@ export class RoomsGateway
       cols: Math.max(4, Math.min(32, scene?.cols || room.cols || 20)),
       rows: Math.max(4, Math.min(32, scene?.rows || room.rows || 20)),
       tiles: scene?.tiles || room.tiles || {},
+      environment: scene?.environment || (room as RoomEntity & { environment?: string }).environment,
       annotations: scene?.annotations || room.annotations || {},
       miniatures,
       scenes,
@@ -2456,16 +2632,8 @@ export class RoomsGateway
         }
 
         case 'item:pickup': {
-          const { itemMiniId } = msg.payload || {};
-          const itemMini = itemMiniId ? room.miniatures[itemMiniId] : null;
-          if (itemMini && itemMini.isPropOnly && itemMini.pickupItem) {
-            delete room.miniatures[itemMiniId];
-            this.broadcast(room.roomId, {
-              type: 'mini:deleted',
-              payload: { id: itemMiniId },
-            });
-            this.schedulePersistToPostgres(room.roomId);
-          }
+          const { itemMiniId, actorMiniId } = msg.payload || {};
+          this.pickupItem(room, session, itemMiniId, actorMiniId);
           break;
         }
 

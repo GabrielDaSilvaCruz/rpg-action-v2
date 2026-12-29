@@ -997,6 +997,7 @@ function createRisingSparksMesh(count: number, radius: number, riseHeight: numbe
   });
   const pts = new THREE.Points(geo, mat);
   pts.frustumCulled = false;
+  pts.renderOrder = 7;
   return pts;
 }
 
@@ -1023,6 +1024,7 @@ function createStylizedFlameGroup(opts: {
   });
   const mainMesh = new THREE.Mesh(geo, mainMat);
   mainMesh.scale.set(opts.radius, opts.height, opts.radius);
+  mainMesh.renderOrder = 6;
   flameGroup.add(mainMesh);
 
   // 2) Núcleo interno amarelo dourado brilhante
@@ -1035,12 +1037,14 @@ function createStylizedFlameGroup(opts: {
   const coreMesh = new THREE.Mesh(geo, coreMat);
   coreMesh.scale.set(opts.radius * 0.56, opts.height * 0.62, opts.radius * 0.56);
   coreMesh.position.y = opts.height * 0.04;
+  coreMesh.renderOrder = 7;
   flameGroup.add(coreMesh);
 
   // 3) Línguas secundárias laterais em torno da base (volume 3D real em todos os ângulos!)
   const tongues = new THREE.InstancedMesh(geo, createStylizedFlameMaterial({
     phase: opts.seed, speed: 1.7, swayScale: 1.18,
   }), opts.tongues);
+  tongues.renderOrder = 6;
   const subMesh = new THREE.Object3D();
   for (let i = 0; i < opts.tongues; i++) {
     const angle = (i / opts.tongues) * Math.PI * 2 + opts.seed * 0.4;

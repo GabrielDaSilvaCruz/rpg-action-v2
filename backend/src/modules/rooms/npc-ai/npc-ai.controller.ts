@@ -615,14 +615,21 @@ const sceneHasWaterNear = (
 
 const isFishingPropMini = (mini: MiniatureData) =>
   Boolean(mini.isPropOnly) &&
+  !mini.pickupItem &&
+  (!mini.adventureStation?.kind || mini.adventureStation.kind === 'fishing') &&
+  !isHearthMini(mini) &&
   (mini.adventureStation?.kind === 'fishing' ||
     /(vara.*pesca|pesca|pier|cesto de peixe|rede de pesca|fishing)/.test(propIdentity(mini)));
 
-const isMiningRockMini = (mini: MiniatureData, nowMs = Date.now()) => {
-  if (!mini.isPropOnly) return false;
+export const isMiningRockMini = (mini: MiniatureData, nowMs = Date.now()) => {
+  if (!mini.isPropOnly || mini.pickupItem) return false;
+  if (mini.adventureStation?.kind && mini.adventureStation.kind !== 'mining') return false;
+  if (isHearthMini(mini)) return false;
+  const idStr = propIdentity(mini);
   const isOre =
     mini.adventureStation?.kind === 'mining' ||
-    /(^|[^a-z])(veio|minerio|ferro|ouro|cristal|pedra de miner|ore|vein)([^a-z]|$)/.test(propIdentity(mini));
+    /(^|[^a-z])(veio|minerio|mineracao|mining|pedra de miner|ore|vein)([^a-z]|$)/.test(idStr) ||
+    /(q-nature-rock(?:-[12])?(?:\s|$)|rocha grande)/.test(idStr);
   if (!isOre) return false;
   const respawnsAt = Number(mini.adventureStation?.respawnsAt || 0);
   if (respawnsAt > nowMs) return false;

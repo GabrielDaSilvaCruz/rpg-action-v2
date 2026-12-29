@@ -2032,8 +2032,17 @@ export default function App() {
           }
 
           case 'bow:impact': {
-            const { sceneId, targetName, damage, surprise, spell, healed } = msg.payload;
+            const { sceneId, targetName, damage, surprise, spell, healed, notice } = msg.payload;
             if (viewSceneIdRef.current === sceneId) {
+              if (notice) {
+                showPickupBanner(notice);
+                break;
+              }
+              if (msg.payload.wildlifeKind && msg.payload.lootSummary) {
+                showPickupBanner(msg.payload.wildlifeKind === 'bird'
+                  ? targetName + ' · ' + msg.payload.lootSummary : msg.payload.lootSummary);
+                break;
+              }
               const prefix = spell ? SPELLS[spell].name + ' · ' : surprise ? 'Surpresa! ' : '';
               showPickupBanner(`${prefix}${targetName} · −${damage} PV${healed ? ' · Cura +' + healed + ' PV' : ''}`);
             }
@@ -5890,6 +5899,11 @@ export default function App() {
       if (!pickup) return;
 
       // Remove o item do chao imediatamente (local + servidor para todos na sala)
+      if (pickup.wildlifeLoot) {
+        flushPendingMiniMoves();
+        sendWs({ type: 'item:pickup', payload: { itemMiniId: item.id, actorMiniId: actor.id } });
+        return;
+      }
       setRoomState((prev) => {
         const nextMinis = { ...prev.miniatures };
         delete nextMinis[item.id];
@@ -7326,7 +7340,13 @@ export default function App() {
           }
           action={
             interactTarget.kind === 'pickup'
-              ? 'Pegar'
+              ? interactTarget.item.pickupItem?.wildlifeLoot?.kind === 'fish' ||
+                interactTarget.item.wildlifeDrop?.kind === 'fish'
+                ? 'Capturar peixe'
+                : interactTarget.item.pickupItem?.wildlifeLoot?.kind === 'bird' ||
+                    interactTarget.item.wildlifeDrop?.kind === 'bird'
+                  ? 'Recolher ave'
+                  : 'Pegar'
               : interactTarget.kind === 'skin'
                 ? 'Retirar couro e carne'
               : interactTarget.kind === 'train'

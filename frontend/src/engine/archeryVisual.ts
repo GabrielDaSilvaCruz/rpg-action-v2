@@ -181,7 +181,7 @@ export function createArcheryVisual(parent: THREE.Group) {
           shot.landed = true;
           impact(effect);
         }
-        if (age >= flightMs + (!contact ? 0 : effect.targetId ? 90 : 760)) {
+        if (age >= flightMs + (!contact ? 0 : effect.targetId || effect.wildlifeHit ? 90 : 760)) {
           parent.remove(mesh);
           shots.splice(i, 1);
         }

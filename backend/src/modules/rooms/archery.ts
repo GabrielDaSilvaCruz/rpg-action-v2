@@ -1,3 +1,4 @@
+import { resolveWildlife } from './wildlife';
 import type { MiniatureData, RoomState } from './npc-ai/npc-ai.types';
 
 export interface WildlifeTarget {
@@ -223,11 +224,11 @@ export function traceArrow(board: RoomState, actor: MiniatureData, shot: BowShot
   if (shot.spell !== undefined && !isSpell(shot.spell)) return null;
   const spell = shot.spell && spells[shot.spell];
   const range = spell ? 9 + (spell.range - 9) * charge : 5 + 13 * charge;
-  const wildlifeMaxRange = 7 + 16 * charge;
+  const wildlifeMaxRange = spell ? range : 7 + 18 * charge;
 
   // Valida alvo de fauna (pássaro no céu ou peixe na água) enviado pela mira 3D.
   let validWildlife: WildlifeTarget | null = null;
-  const wt = spell ? undefined : shot.wildlifeTarget;
+  const wt = shot.wildlifeTarget;
   if (
     wt &&
     (wt.kind === 'bird' || wt.kind === 'fish') &&
@@ -245,13 +246,13 @@ export function traceArrow(board: RoomState, actor: MiniatureData, shot: BowShot
     const proj = rx * dx + ry * dy + rz * dz;
     const perpSq = rx * rx + ry * ry + rz * rz - proj * proj;
     const perp = Math.sqrt(Math.max(0, perpSq));
-    const maxPerp = wt.kind === 'bird' ? 1.45 : 1.05;
+    const maxPerp = wt.kind === 'bird' ? .95 : .7;
     const envOk =
       wt.kind === 'fish'
-        ? wTile?.terrain === 'water' && wt.y <= wFloor + 0.45 && wt.y >= wFloor - 0.65
-        : wt.y >= wFloor + 0.4 && wt.y <= wFloor + 16;
+        ? wTile?.terrain === 'water' && wTile.prop !== 'bridge'
+        : wt.y >= wFloor + 0.4 && wt.y <= wFloor + 20;
     if (wDist >= 0.8 && wDist <= wildlifeMaxRange && proj > 0 && perp <= maxPerp && envOk) {
-      validWildlife = wt;
+      validWildlife = resolveWildlife(board,wt,!!spell) ?? null;
     }
   }
 
@@ -280,11 +281,12 @@ export function traceArrow(board: RoomState, actor: MiniatureData, shot: BowShot
     }
   }
 
-  function contact(x: number, y: number, z: number, allowWaterPenetration = false): MiniatureData | 'wall' | null {
+  function contact(x: number, y: number, z: number): MiniatureData | 'wall' | null {
     const tile = tileAt(x, z);
     const floor = ground(tile);
     const floorLimit =
-      allowWaterPenetration && tile?.terrain === 'water' ? floor - 0.35 : floor;
+      validWildlife?.kind === 'fish' && tile?.terrain === 'water' && tile.prop !== 'bridge'
+        ? validWildlife.y - .14 : floor;
     if (y <= floorLimit) return 'wall';
     if (tile?.collision && tile.terrain !== 'water') {
       const propName = typeof tile.prop === 'string' && tile.prop !== 'none' ? tile.prop : '';
@@ -328,22 +330,26 @@ export function traceArrow(board: RoomState, actor: MiniatureData, shot: BowShot
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;
     const x = actor.x + vx * t, y = fromY + vy * t + arc * t * (1 - t), z = actor.z + vz * t;
-    const nearFishTarget =
-      Boolean(validWildlife && validWildlife.kind === 'fish' && Math.hypot(x - validWildlife.x, z - validWildlife.z) <= 0.85);
-    const hit = contact(x, y, z, nearFishTarget);
+    const hit = contact(x, y, z);
     if (hit) {
+      // A volta é visual. A colisão continua sendo a primeira validada pela sala.
+      const orbit = hit !== 'wall' && (shot.spell === 'water' || shot.spell === 'fire')
+        ? { x: hit.x, z: hit.z, size: sizeOf(hit) } : undefined;
+      const travelMs = Math.max(80, Math.round(1000 * flight * t));
       return {
         fromX: actor.x, fromZ: actor.z, toX: x, toZ: z,
         arrow: {
           fromY, toY: y, arc: arc * t * t, charge, contact: true,
-          flightMs: Math.max(80, Math.round(1000 * flight * t)),
+          // Aproximação, flanco (550 ms), subida (500), pausa (300) e bote (700).
+          flightMs: orbit ? Math.max(450, travelMs) + 2050 : travelMs,
+          ...(orbit && { orbit }),
         },
         targetId: hit !== 'wall' ? hit.id : undefined,
       };
     }
     if (validWildlife) {
-      const hitRadius = validWildlife.kind === 'bird' ? 0.65 : 0.55;
-      if (Math.hypot(x - validWildlife.x, y - validWildlife.y, z - validWildlife.z) <= hitRadius || i === steps) {
+      // Check the full trajectory, including cover right in front of the animal.
+      if (i === steps) {
         return {
           fromX: actor.x, fromZ: actor.z, toX: validWildlife.x, toZ: validWildlife.z,
           arrow: {

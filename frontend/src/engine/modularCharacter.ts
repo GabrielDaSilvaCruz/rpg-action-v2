@@ -4,7 +4,7 @@ import { clone as cloneSkinnedObject } from 'three/addons/utils/SkeletonUtils.js
 import type { ModularEquipmentConfig, QuaterniusRaceId } from '../types/vtt';
 import { makeBedClip } from './bedPose';
 import { FANTASY_HEROES, LINEAGES, isRelic, lineageOf } from './heroLineages';
-import { fitShortPieces, softenPortrait, smoothBodice, tuckCalves } from './heroFinish';
+import { fitHair, fitHead, fitRangerCollar, fitShortPieces, softenPortrait, smoothBodice, tuckCalves } from './heroFinish';
 import { attachRegalia } from './regalia';
 import { attachOrnaments } from './heroOrnaments';
 import { fitPhysique } from './heroPhysique';
@@ -825,6 +825,93 @@ function applyDye(mat: THREE.MeshStandardMaterial, hex: string | undefined, laye
   mat.customProgramCacheKey = () => key + '-' + layer;
 }
 
+// Mantém apenas a pele que sai das aberturas da luva, incluindo uma
+// margem na primeira falange para fechar a emenda quando a mão dobra.
+function exposeFingertips(mesh: THREE.SkinnedMesh) {
+  const { index, attributes: { skinIndex } } = mesh.geometry;
+  if (!index) return;
+  const finger = mesh.skeleton.bones.map(b => /^(index|middle|ring|pinky|thumb)_0[234]/.test(b.name));
+  const exposed = (i: number) => finger[skinIndex.getX(index.getX(i))];
+  const faces: number[] = [];
+  for (let i = 0; i < index.count; i += 3) {
+    if (exposed(i) || exposed(i+1) || exposed(i+2)) faces.push(index.getX(i), index.getX(i+1), index.getX(i+2));
+  }
+  mesh.geometry = mesh.geometry.clone().setIndex(faces);
+}
+
+// Ajusta a luva ao repouso dos dedos do personagem antes de compartilhar
+// o esqueleto. A mudança se dissipa até o cotovelo da manga.
+function fitRangerGloves(mesh: THREE.SkinnedMesh, body: THREE.Skeleton) {
+  const kit = mesh.skeleton;
+  const wrist = kit.bones.findIndex(b => b.name === 'hand_l');
+  const targetWrist = body.bones.findIndex(b => b.name === 'hand_l');
+  if (wrist < 0 || targetWrist < 0 || kit.boneInverses[wrist].equals(body.boneInverses[targetWrist])) return;
+  const offsets = kit.bones.map((bone, i) => {
+    if (!/^(hand|thumb|index|middle|ring|pinky|lowerarm)_/.test(bone.name)) return;
+    const j = body.bones.findIndex(b => b.name === bone.name);
+    if (j < 0) return;
+    return body.boneInverses[j].clone().invert().multiply(kit.boneInverses[i]);
+  });
+  const { position, skinIndex, skinWeight } = mesh.geometry.attributes;
+  const geometry = mesh.geometry.clone();
+  const point = new THREE.Vector3(), delta = new THREE.Vector3(), fitted = new THREE.Vector3();
+  for (let i = 0; i < position.count; i++) {
+    point.fromBufferAttribute(position, i);
+    fitted.copy(point);
+    for (let j = 0; j < 4; j++) {
+      const weight = skinWeight.getComponent(i, j);
+      const transform = offsets[skinIndex.getComponent(i, j)];
+      if (weight && transform) {
+        delta.copy(point).applyMatrix4(transform).sub(point);
+        fitted.addScaledVector(delta, weight);
+      }
+    }
+    geometry.attributes.position.setXYZ(i, fitted.x, fitted.y, fitted.z);
+  }
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+  mesh.geometry = geometry;
+}
+
+// A mistura linear dos ossos encurta o raio do cotovelo quando o braço
+// dobra. Recupere o raio no espaço local, sem mover o punho ou a arma.
+function preserveElbows(mesh: THREE.SkinnedMesh) {
+  const center = (side: string) => {
+    const i = mesh.skeleton.bones.findIndex(b => b.name === 'lowerarm_' + side);
+    if (i < 0) return;
+    return new THREE.Vector3().setFromMatrixPosition(mesh.skeleton.boneInverses[i].clone().invert())
+      .applyMatrix4(mesh.bindMatrix.clone().invert());
+  };
+  const left = center('l'), right = center('r');
+  if (!left || !right) return;
+  for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+    const previous = mat.onBeforeCompile;
+    const key = mat.customProgramCacheKey();
+    mat.onBeforeCompile = (shader, renderer) => {
+      previous.call(mat, shader, renderer);
+      shader.uniforms.leftElbow = { value: left };
+      shader.uniforms.rightElbow = { value: right };
+      shader.vertexShader = 'uniform vec3 leftElbow, rightElbow;\n' + shader.vertexShader.replace(
+        '#include <skinning_vertex>', `
+        #include <skinning_vertex>
+        #ifdef USE_SKINNING
+          vec3 joint = position.x > 0.0 ? leftElbow : rightElbow;
+          vec3 offset = position - joint;
+          float influence = 1.0 - smoothstep(0.035, 0.105, abs(offset.x));
+          if (influence > 0.0) {
+            mat4 blend = boneMatX * skinWeight.x + boneMatY * skinWeight.y
+                       + boneMatZ * skinWeight.z + boneMatW * skinWeight.w;
+            vec3 bent = mat3(bindMatrixInverse) * mat3(blend) * mat3(bindMatrix) * offset;
+            float restore = length(offset) / max(0.0001, length(bent));
+            transformed += bent * influence * clamp(restore - 1.0, 0.0, 0.48);
+          }
+        #endif`
+      );
+    };
+    mat.customProgramCacheKey = () => key + '-elbows';
+  }
+}
+
 // Rest-space coordinates follow the skin through all animation clips.
 function trimCoveredSkin(mat: THREE.MeshStandardMaterial, part: 'arms' | 'legs') {
   const previous = mat.onBeforeCompile;
@@ -1055,8 +1142,8 @@ export async function assembleQuaterniusCharacter(
   }
   const genderPrefix = raceMeta.gender;
   const lineage = lineageOf(race);
-  // These sleeve meshes include fingers. Showing the base hands doubles the surface.
-  const hasGloves = config.arms === (genderPrefix === 'male' ? 'ranger' : 'peasant');
+  // As luvas ranger deixam as pontas expostas. Só a manga peasant feminina inclui os dedos inteiros.
+  const includesHands = genderPrefix === 'female' && config.arms === 'peasant';
   const shortSleeves = config.arms === 'peasant' && genderPrefix === 'male';
 
   const charRoot = cloneSkinnedObject(baseRawObj);
@@ -1126,9 +1213,11 @@ export async function assembleQuaterniusCharacter(
   charRoot.traverse((ch) => {
     if (!(ch as THREE.Mesh).isMesh) return;
     const n = ch.name;
+    if (n === 'Base_Head' && ch instanceof THREE.SkinnedMesh) fitHead(ch, config.torso === 'ranger');
     if (n === 'Base_Torso' && hasTorso) ch.visible = false;
     if (n === 'Base_Arms' && hasArms && !shortSleeves) ch.visible = false;
-    if (n === 'Base_Hands' && hasGloves) ch.visible = false;
+    if (n === 'Base_Hands' && config.arms === 'ranger' && ch instanceof THREE.SkinnedMesh) exposeFingertips(ch);
+    if (n === 'Base_Hands' && includesHands) ch.visible = false;
     if (n === 'Base_Legs' && hasLegs && hasBoots) ch.visible = false;
     if (n === 'Base_Feet' && hasBoots) ch.visible = false;
     // Esconde cabelo embutido do elfo/orc quando usa capuz ou cabelo modular
@@ -1183,6 +1272,8 @@ export async function assembleQuaterniusCharacter(
         }
       }
       if (isRelic(config.regalia)) finishRelicPart(partMesh, config.regalia);
+      if (genderPrefix === 'male' && kitStyle === 'ranger' && partMesh.name === 'Part_Body') fitRangerCollar(partMesh);
+      if (body && kitStyle === 'ranger' && partMesh.name === 'Part_Arms') fitRangerGloves(partMesh, body);
       rebindSkinnedMeshToTarget(partMesh, targetBoneByName, meshContainer, body);
     });
   };
@@ -1196,7 +1287,10 @@ export async function assembleQuaterniusCharacter(
   const attachHair = (raw: THREE.Object3D) => {
     raw.traverse((ch) => {
       if (ch instanceof THREE.SkinnedMesh) {
-        rebindSkinnedMeshToTarget(ch.clone(false), targetBoneByName, meshContainer, body);
+        const hair = ch.clone(false);
+        const face = charRoot.getObjectByName('Base_Head');
+        if (face instanceof THREE.SkinnedMesh) fitHair(hair, face);
+        rebindSkinnedMeshToTarget(hair, targetBoneByName, meshContainer, body);
       }
     });
   };
@@ -1345,6 +1439,11 @@ export async function assembleQuaterniusCharacter(
     mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
   });
 
+  charRoot.traverse(part => {
+    if (part instanceof THREE.SkinnedMesh && part.visible && /^(Base|Part)_Arms$/.test(part.name)) {
+      preserveElbows(part);
+    }
+  });
   attachOrnaments(charRoot, targetBoneByName, config);
   attachRegalia(charRoot, targetBoneByName, config);
   return charRoot;

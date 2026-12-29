@@ -249,6 +249,22 @@ export interface PickupItemData {
   modelUrl?: string;
   /** Descricao curta do item */
   description?: string;
+  /** Recompensa autoritativa ao recolher ave abatida ou peixe boiando na água. */
+  wildlifeLoot?: {
+    kind: 'bird' | 'fish';
+    name: string;
+    huntingXp: number;
+    fishingXp?: number;
+    lootSummary: string;
+    items: Array<{
+      name: string;
+      kind: PickupItemKind;
+      quantity: number;
+      foodValue?: number;
+      waterValue?: number;
+      description?: string;
+    }>;
+  };
 }
 
 export interface InventoryItem {
@@ -288,6 +304,7 @@ export interface AdventureStationData {
 }
 
 export interface GatheringTarget {
+  fishIndex?: number;
   stationId: string;
   /** Centro da célula de água ou da rocha, no espaço do cenário. */
   x: number;
@@ -407,6 +424,16 @@ export interface MiniatureData {
   } | null;
   /** Quando preenchido num prop no chao, permite ao personagem pegar o item apertando Enter. */
   pickupItem?: PickupItemData | null;
+  /** Metadados visuais de queda (ave abatida) ou boia na superfície (peixe atingido). */
+  wildlifeDrop?: {
+    kind: 'bird' | 'fish';
+    slot: number;
+    startX: number;
+    startY: number;
+    startZ: number;
+    droppedAt: number;
+    fallMs: number;
+  } | null;
   /** Mochila / inventario de itens coletados pelo personagem. */
   inventory?: InventoryItem[];
   /** Moedas de ouro coletadas pelo personagem. */
@@ -493,7 +520,9 @@ export interface BowShot {
 
 export interface AttackEffectEvent {
   spell?: Spell;
-  arrow?: { fromY: number; toY: number; arc: number; flightMs: number; charge: number; contact: boolean };
+  arrow?: { fromY: number; toY: number; arc: number; flightMs: number; charge: number; contact: boolean;
+    orbit?: { x: number; z: number; size: number };
+  };
   wildlifeHit?: { id: string; kind: 'bird' | 'fish'; name: string };
   id: string;
   fromX: number;
@@ -919,6 +948,7 @@ export type ServerMessage =
         surprise: boolean;
         wildlifeKind?: 'bird' | 'fish';
         lootSummary?: string;
+        notice?: string;
       };
     }
   | { type: 'attack:triggered'; payload: { effect: AttackEffectEvent; sceneId?: string } }

@@ -1,7 +1,11 @@
+import { swim, swimRoute, type Swimmer } from '../engine/wildlifeMotion';
+import { wildlifeModels } from '../engine/wildlifeModels';
+import { wildlifeHunt } from '../engine/wildlifeHunt';
 import { GameHud, type GameHudMode } from '../utils/gameHud';
 import { advanceRoll, ROLL_SECONDS, startRoll } from '../utils/rollMotion';
 import React, { useEffect, useRef, useState } from 'react';
 import { isFeminineCharacter } from '../utils/npcTts';
+import { createAimPointer } from '../engine/aimPointer';
 import { arrowCount, BowInput, buildSpellShotPayload, canAim, equippedBow, ELEMENTS, SPELLS, usesMagic } from '../utils/archery';
 import { createSpellVisual } from '../engine/spellVisual';
 import { createArcheryVisual } from '../engine/archeryVisual';
@@ -304,6 +308,19 @@ interface MiniVisualEntry {
   pieceAxisKey?: string;
   lastTargetAt?: number;
   lastPosX?: number;
+  wildlifeDropVis?: {
+    kind: 'bird' | 'fish';
+    root: THREE.Group;
+    wingL?: THREE.Mesh;
+    wingR?: THREE.Mesh;
+    tailPivot?: THREE.Group;
+    startX: number;
+    startY: number;
+    startZ: number;
+    startedAt: number;
+    fallMs: number;
+    inWater: boolean;
+  };
   lastPosZ?: number;
   running?: boolean;
   /** Postura de alerta (clip de combate) ate este instante, apos atacar/ser atacado. */
@@ -2803,43 +2820,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       return tex;
     };
 
-    // Textura pintada de asa de pássaro com penas primárias e pontas contrastantes
-    const createBirdWingTexture = (base: string, mid: string, tip: string) => {
-      const canvas = document.createElement('canvas');
-      canvas.width = 128;
-      canvas.height = 64;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.clearRect(0, 0, 128, 64);
-        const grad = ctx.createLinearGradient(0, 32, 126, 32);
-        grad.addColorStop(0.0, base);
-        grad.addColorStop(0.58, mid);
-        grad.addColorStop(1.0, tip);
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.moveTo(2, 20);
-        ctx.bezierCurveTo(38, 6, 94, 10, 124, 24);
-        ctx.bezierCurveTo(116, 42, 86, 56, 48, 54);
-        ctx.bezierCurveTo(26, 52, 10, 44, 2, 42);
-        ctx.closePath();
-        ctx.fill();
-        // Traços suaves de penas
-        ctx.strokeStyle = 'rgba(20, 20, 26, 0.24)';
-        ctx.lineWidth = 2;
-        for (let f = 1; f <= 5; f++) {
-          const fx = 22 + f * 18;
-          ctx.beginPath();
-          ctx.moveTo(fx - 10, 22);
-          ctx.quadraticCurveTo(fx, 34, fx + 6, 48);
-          ctx.stroke();
-        }
-      }
-      const tex = new THREE.CanvasTexture(canvas);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      wildlifeDisposables.push(tex);
-      return tex;
-    };
-
     // Geometrias com pivô na borda interna (x=0) para bater asas naturalmente a partir do corpo!
     const makePivotedWingPlane = (sign: 1 | -1, w: number, h: number) => {
       const geo = new THREE.PlaneGeometry(w, h);
@@ -2883,148 +2863,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       return mat;
     });
 
-    const birdBodyGeo = new THREE.SphereGeometry(0.068, 10, 8);
-    birdBodyGeo.scale(0.86, 0.78, 1.75);
-    const birdHeadGeo = new THREE.SphereGeometry(0.048, 8, 8);
-    const birdBeakGeo = new THREE.ConeGeometry(0.016, 0.058, 5);
-    birdBeakGeo.rotateX(Math.PI / 2);
-    const birdTailGeo = new THREE.BoxGeometry(0.095, 0.012, 0.11);
-    const birdWingLGeo = makePivotedWingPlane(-1, 0.28, 0.135);
-    const birdWingRGeo = makePivotedWingPlane(1, 0.28, 0.135);
-    const birdBeakMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.45 });
-    wildlifeDisposables.push(birdBodyGeo, birdHeadGeo, birdBeakGeo, birdTailGeo, birdBeakMat);
-
-    const birdSpecs: Array<{ body: number; belly: number; wBase: string; wMid: string; wTip: string }> = [
-      { body: 0xf8fafc, belly: 0xe2e8f0, wBase: '#f8fafc', wMid: '#cbd5e1', wTip: '#334155' }, // Gaivota Costeira
-      { body: 0x3b82f6, belly: 0x93c5fd, wBase: '#60a5fa', wMid: '#2563eb', wTip: '#1e3a8a' }, // Pássaro Azul-Real
-      { body: 0x92400e, belly: 0xf97316, wBase: '#b45309', wMid: '#78350f', wTip: '#29150b' }, // Pisco Peito-Laranja
-      { body: 0xd6b88e, belly: 0xfef3c7, wBase: '#e7cfa6', wMid: '#a16207', wTip: '#451a03' }, // Pardal Dourado
-    ];
-    const birdMatPacks = birdSpecs.map((spec) => {
-      const bodyMat = new THREE.MeshStandardMaterial({ color: spec.body, roughness: 0.72 });
-      const headMat = new THREE.MeshStandardMaterial({ color: spec.belly, roughness: 0.72 });
-      const wingMat = new THREE.MeshStandardMaterial({
-        map: createBirdWingTexture(spec.wBase, spec.wMid, spec.wTip),
-        alphaTest: 0.35,
-        side: THREE.DoubleSide,
-        roughness: 0.68,
-      });
-      wildlifeDisposables.push(bodyMat, headMat, wingMat);
-      return { bodyMat, headMat, wingMat };
-    });
-
-    // Silhuetas alongadas, com focinho, flanco arredondado e cauda bifurcada.
-    // As cores separam dorso, faixa lateral e barriga para evitar o aspecto de esfera com nadadeiras.
-    const fishProfiles = [
-      { dorsal: 0x22404d, flank: 0xee873e, belly: 0xffdf9a, fullness: 1.0 },
-      { dorsal: 0x286b72, flank: 0x56aaa4, belly: 0xb9d7c7, fullness: 0.88 },
-      { dorsal: 0x62533d, flank: 0xa7794b, belly: 0xe1c99c, fullness: 1.08 },
-      { dorsal: 0x426c83, flank: 0x8bb8bd, belly: 0xdce0cb, fullness: 0.82 },
-      { dorsal: 0x52623b, flank: 0x9a984c, belly: 0xd5c995, fullness: 0.96 },
-    ];
-    const buildFishBodyGeo = (profile: typeof fishProfiles[number]) => {
-      const positions: number[] = [];
-      const colors: number[] = [];
-      const indices: number[] = [];
-      const rings = [
-        { z: -0.31, rx: 0, ry: 0 }, { z: -0.28, rx: 0.025, ry: 0.03 }, { z: -0.215, rx: 0.05, ry: 0.064 },
-        { z: -0.12, rx: 0.108, ry: 0.094 }, { z: 0.015, rx: 0.112, ry: 0.099 },
-        { z: 0.13, rx: 0.084, ry: 0.073 }, { z: 0.205, rx: 0.052, ry: 0.047 },
-        { z: 0.255, rx: 0.018, ry: 0.022 }, { z: 0.265, rx: 0, ry: 0 },
-      ];
-      const radialSegments = 14;
-      const dorsalColor = new THREE.Color(profile.dorsal);
-      const flankColor = new THREE.Color(profile.flank);
-      const bellyColor = new THREE.Color(profile.belly);
-      for (let ri = 0; ri < rings.length; ri += 1) {
-        const ring = rings[ri];
-        for (let side = 0; side < radialSegments; side += 1) {
-          const angle = (side / radialSegments) * Math.PI * 2;
-          const cosA = Math.cos(angle);
-          const sinA = Math.sin(angle);
-          positions.push(cosA * ring.rx * profile.fullness, sinA * ring.ry * profile.fullness, ring.z);
-          const color = sinA > 0.34
-            ? flankColor.clone().lerp(dorsalColor, (sinA - 0.34) * 0.9)
-            : sinA < -0.28
-              ? flankColor.clone().lerp(bellyColor, (-sinA - 0.28) * 0.95)
-              : flankColor;
-          const stripe = ri === 3 || ri === 5 ? 1 - Math.max(0, sinA + 0.2) * 0.33 : 1;
-          colors.push(color.r * stripe, color.g * stripe, color.b * stripe);
-          if (ri < rings.length - 1) {
-            const a = ri * radialSegments + side;
-            const b = ri * radialSegments + ((side + 1) % radialSegments);
-            const c = (ri + 1) * radialSegments + ((side + 1) % radialSegments);
-            const d = (ri + 1) * radialSegments + side;
-            indices.push(a, b, d, b, c, d);
-          }
-        }
-      }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-      geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-      geo.setIndex(indices);
-      geo.computeVertexNormals();
-      return geo;
-    };
-    const fishTailShape = new THREE.Shape();
-    fishTailShape.moveTo(0, 0.032);
-    fishTailShape.quadraticCurveTo(-0.065, 0.115, -0.175, 0.145);
-    fishTailShape.quadraticCurveTo(-0.15, 0.064, -0.098, 0);
-    fishTailShape.quadraticCurveTo(-0.15, -0.055, -0.175, -0.128);
-    fishTailShape.quadraticCurveTo(-0.075, -0.096, 0, -0.032);
-    fishTailShape.closePath();
-    const fishTailGeo = new THREE.ShapeGeometry(fishTailShape, 8);
-    const fishFinShape = new THREE.Shape();
-    fishFinShape.moveTo(-0.075, 0.02);
-    fishFinShape.quadraticCurveTo(-0.01, 0.12, 0.075, 0.095);
-    fishFinShape.quadraticCurveTo(0.035, 0.025, 0.09, -0.09);
-    fishFinShape.quadraticCurveTo(-0.015, -0.045, -0.075, 0.02);
-    const fishDorsalGeo = new THREE.ShapeGeometry(fishFinShape, 5);
-    fishDorsalGeo.rotateY(Math.PI / 2);
-    const fishPectoralGeo = new THREE.ShapeGeometry(fishFinShape, 5);
-    const fishEyeGeo = new THREE.SphereGeometry(0.019, 10, 8);
-    const fishEyeMat = new THREE.MeshStandardMaterial({ color: 0xffe8a7, roughness: 0.36 });
-    const fishPupilGeo = new THREE.SphereGeometry(0.010, 8, 6);
-    const fishPupilMat = new THREE.MeshStandardMaterial({ color: 0x17252b, roughness: 0.28 });
-    const fishMatPacks = fishProfiles.map((profile) => {
-      const bodyGeo = buildFishBodyGeo(profile);
-      const bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.56, metalness: 0.02 });
-      const finMat = new THREE.MeshStandardMaterial({ color: profile.flank, roughness: 0.62, side: THREE.DoubleSide });
-      wildlifeDisposables.push(bodyGeo, bodyMat, finMat);
-      return { bodyGeo, bodyMat, finMat };
-    });
-    wildlifeDisposables.push(fishTailGeo, fishDorsalGeo, fishPectoralGeo, fishEyeGeo, fishEyeMat, fishPupilGeo, fishPupilMat);
-
-    const createFish = (i: number) => {
-      const fishPack = fishMatPacks[i % fishMatPacks.length];
-      const group = new THREE.Group();
-      const body = new THREE.Mesh(fishPack.bodyGeo, fishPack.bodyMat);
-      const tailPivot = new THREE.Group();
-      tailPivot.position.z = -0.275;
-      const tail = new THREE.Mesh(fishTailGeo, fishPack.finMat);
-      tail.rotation.y = -Math.PI / 2;
-      tailPivot.add(tail);
-      const dorsal = new THREE.Mesh(fishDorsalGeo, fishPack.finMat);
-      dorsal.position.set(0, 0.076, -0.035);
-      const finL = new THREE.Mesh(fishPectoralGeo, fishPack.finMat);
-      const finR = new THREE.Mesh(fishPectoralGeo, fishPack.finMat);
-      finL.position.set(-0.092, -0.006, 0.045);
-      finL.rotation.z = -0.62;
-      finL.rotation.y = 0.72;
-      finR.position.set(0.092, -0.006, 0.045);
-      finR.rotation.z = 0.62;
-      finR.rotation.y = -0.72;
-      const eyeL = new THREE.Mesh(fishEyeGeo, fishEyeMat);
-      const eyeR = new THREE.Mesh(fishEyeGeo, fishEyeMat);
-      const pupilL = new THREE.Mesh(fishPupilGeo, fishPupilMat);
-      const pupilR = new THREE.Mesh(fishPupilGeo, fishPupilMat);
-      eyeL.position.set(-0.047, 0.038, 0.177);
-      eyeR.position.set(0.047, 0.038, 0.177);
-      pupilL.position.set(-0.061, 0.04, 0.184);
-      pupilR.position.set(0.061, 0.04, 0.184);
-      group.add(body, tailPivot, dorsal, finL, finR, eyeL, eyeR, pupilL, pupilR);
-      return { group, tailPivot, finL, finR };
-    };
+    const wildlife = wildlifeModels();
+    const hunt = wildlifeHunt();
+    wildlifeDisposables.push(wildlife);
+    const createFish = wildlife.fish;
 
     interface AmbientButterfly {
       group: THREE.Group;
@@ -3065,39 +2907,26 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       blinkSpeed: number;
       baseScale: number;
     }
-    interface AmbientFish {
-      group: THREE.Group;
-      tailPivot: THREE.Group;
-      finL: THREE.Mesh;
-      finR: THREE.Mesh;
-      cx: number;
-      cy: number;
-      cz: number;
-      radiusX: number;
-      radiusZ: number;
-      speed: number;
-      phase: number;
-    }
     const ambientButterflies: AmbientButterfly[] = [];
     const ambientBirds: AmbientBird[] = [];
     const ambientFireflies: AmbientFirefly[] = [];
-    const ambientFish: AmbientFish[] = [];
+    const ambientFish: Swimmer[] = [];
     let lastWildlifeSig = '';
 
     const rebuildAmbientWildlife = (state: RoomState) => {
       const minis = Object.values(state.miniatures || {});
       const treeAnchors: Array<{ x: number; y: number; z: number; count: number }> = [];
       const birdAnchors: Array<{ x: number; y: number; z: number }> = [];
-      const sigParts: string[] = [`${state.cols || boardCols}x${state.rows || boardRows}`];
+      const sigParts: string[] = [state.activeSceneId || '', `${state.cols || boardCols}x${state.rows || boardRows}`];
       const curCols = state.cols || boardCols;
       const curRows = state.rows || boardRows;
-      const waterCells: Array<{ x: number; z: number; y: number }> = [];
+      const waterCells: Array<{ x: number; z: number }> = [];
       let waterHash = 0;
       for (let x = 0; x < curCols; x += 1) {
         for (let z = 0; z < curRows; z += 1) {
           const tile = state.tiles?.[tileKey(x, z)];
-          if (tile?.terrain !== 'water') continue;
-          waterCells.push({ x, z, y: getTileSurfaceY(tile) });
+          if (tile?.terrain !== 'water' || tile.prop === 'bridge') continue;
+          waterCells.push({ x, z });
           waterHash = (waterHash * 31 + x * 37 + z * 17 + (tile.elevation || 0)) | 0;
         }
       }
@@ -3111,7 +2940,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           sigParts.push(`bf:${m.id}:${Math.round(m.x)},${Math.round(m.z)}`);
         } else if (m.assetId === 'ambient-birds' || /pássaro|passaro|bird/.test(idStr)) {
           const sy = getSurfaceYForCoord(state, m.x, m.z);
-          birdAnchors.push({ x: m.x, y: sy + 4.4, z: m.z });
+          birdAnchors.push({ x: m.x, y: sy + 7.2, z: m.z });
           sigParts.push(`bd:${m.id}:${Math.round(m.x)},${Math.round(m.z)}`);
         } else if (/(tree|pine|bush_flowers|flowers|arvore|árvore|flor)/.test(idStr)) {
           const sy = getSurfaceYForCoord(state, m.x, m.z);
@@ -3182,72 +3011,44 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       // Pássaros esculpidos planando e batendo asas suavemente acima das copas e da baía
-      const totalBirds = Math.min(6, 4 + birdAnchors.length);
-      for (let i = 0; i < totalBirds; i++) {
-        const customAnchor = birdAnchors.length > 0 && i >= 4 ? birdAnchors[(i - 4) % birdAnchors.length] : null;
-        const pack = birdMatPacks[i % birdMatPacks.length];
-        const group = new THREE.Group();
-        const body = new THREE.Mesh(birdBodyGeo, pack.bodyMat);
-        const head = new THREE.Mesh(birdHeadGeo, pack.headMat);
-        head.position.set(0, 0.025, 0.115);
-        const beak = new THREE.Mesh(birdBeakGeo, birdBeakMat);
-        beak.position.set(0, 0.018, 0.175);
-        const tail = new THREE.Mesh(birdTailGeo, pack.bodyMat);
-        tail.position.set(0, 0.006, -0.145);
-        tail.rotation.x = 0.12;
-        const wingL = new THREE.Mesh(birdWingLGeo, pack.wingMat);
-        const wingR = new THREE.Mesh(birdWingRGeo, pack.wingMat);
-        wingL.position.set(-0.04, 0.015, 0.01);
-        wingR.position.set(0.04, 0.015, 0.01);
-        group.add(body, head, beak, tail, wingL, wingR);
-        const sc = 0.85 + ((i * 0.23) % 0.42);
-        group.scale.setScalar(sc);
+      const totalBirds = Math.min(10, 8 + birdAnchors.length);
+      for (let i=0; i<totalBirds; i++) {
+        const anchor = birdAnchors[i-8];
+        const {group,wingL,wingR} = wildlife.bird(i);
+        const cx = anchor ? anchor.x : (curCols-1)*(.28+(i*.37)%.48);
+        const cz = anchor ? anchor.z : (curRows-1)*(.28+(i*.53)%.48);
         dayWildlifeGroup.add(group);
         ambientBirds.push({
-          group,
-          wingL,
-          wingR,
-          cx: customAnchor ? customAnchor.x : curCols * (0.28 + ((i * 0.37) % 0.48)),
-          cy: customAnchor ? customAnchor.y + (i % 3) * 0.8 : 4.8 + (i % 5) * 0.9,
-          cz: customAnchor ? customAnchor.z : curRows * (0.28 + ((i * 0.53) % 0.48)),
-          radiusX: customAnchor ? 2.5 + (i % 3) * 0.9 : 4.5 + (i % 4) * 2.0,
-          radiusZ: customAnchor ? 2.2 + (i % 2) * 0.8 : 4.0 + ((i + 2) % 4) * 1.8,
-          speed: 0.22 + (i % 4) * 0.05,
-          phase: i * 1.43,
-          dir: i % 2 === 0 ? 1 : -1,
+          group,wingL,wingR,cx,cz,
+          cy: anchor ? anchor.y+i%3*1.1 : getSurfaceYForCoord(state,cx,cz)+6.2+i%5*1.15,
+          radiusX: anchor ? 2.5+i%3*.9 : Math.min(4.5+i%4*2,curCols*.26),
+          radiusZ: anchor ? 2.2+i%2*.8 : Math.min(4+(i+2)%4*1.8,curRows*.26),
+          speed: (.18+i%4*.044)*1.18, phase: i*1.43, dir: i%2===0 ? 1 : -1,
         });
       }
 
       // Peixes 3D pequenos nadam em qualquer faixa de água pintada pelo Mestre.
       // A amostra privilegia a margem, onde ficam visíveis sem ocupar o lago todo.
       if (waterCells.length > 0) {
-        const isWaterAt = (x: number, z: number) => state.tiles?.[tileKey(x, z)]?.terrain === 'water';
+        const isWaterAt = (x: number, z: number) => {
+          const tile=state.tiles?.[tileKey(x,z)];
+          return tile?.terrain === 'water' && tile.prop !== 'bridge';
+        };
         const shoreline = waterCells.filter((cell) =>
           [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => !isWaterAt(cell.x + dx, cell.z + dz))
         );
         const pool = shoreline.length > 0 ? shoreline : waterCells;
-        const fishCount = Math.min(12, Math.max(1, Math.ceil(waterCells.length / 5)));
-        const waterLevel = Math.min(...waterCells.map((cell) => cell.y + 0.032));
+        const fishCount = Math.min(12, Math.max(1, Math.ceil(waterCells.length / 4)));
         for (let i = 0; i < fishCount; i += 1) {
           const cell = pool[Math.floor(((i + 0.5) * pool.length) / fishCount) % pool.length];
-          const { group, tailPivot, finL, finR } = createFish(i);
-          group.scale.setScalar(1.02 + (i % 4) * 0.12);
-          waterLifeGroup.add(group);
-          ambientFish.push({
-            group,
-            tailPivot,
-            finL,
-            finR,
-            cx: cell.x + Math.sin(i * 4.1) * 0.12,
-            cy: waterLevel - 0.16 - (i % 3) * 0.025,
-            cz: cell.z + Math.cos(i * 2.8) * 0.12,
-            radiusX: 0.08 + (i % 3) * 0.025,
-            radiusZ: 0.07 + (i % 2) * 0.035,
-            speed: 0.34 + (i % 4) * 0.055,
-            phase: i * 2.13,
-          });
+          const model = createFish(i);
+          model.group.scale.setScalar(1.02 + (i % 4) * 0.12);
+          waterLifeGroup.add(model.group);
+          ambientFish.push({ ...model, route: swimRoute(cell.x,cell.z,i,isWaterAt) });
         }
       }
+
+      hunt.reset(state.activeSceneId || 'scene-default',ambientBirds,ambientFish);
 
       // ✨ Vagalumes noturnos delicados com núcleo dourado nítido e pulso suave
       let fSeed = 1;
@@ -6093,8 +5894,54 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       if (mini.format === 'builtin' && !isGiantDragon) {
+        const wildlifeMatch = (mini.remoteUrl || '').match(/^wildlife:(bird|fish):(\d+)$/i);
         const procMatch = (mini.remoteUrl || '').match(/^proc:([a-z0-9_-]+)$/i);
-        if (procMatch) {
+        if (wildlifeMatch) {
+          const wKind = wildlifeMatch[1].toLowerCase() as 'bird' | 'fish';
+          const wSlot = Number(wildlifeMatch[2]) || 0;
+          const drop = mini.wildlifeDrop;
+          const created = wKind === 'bird' ? wildlife.bird(wSlot) : wildlife.fish(wSlot);
+          const builtGroup = created.group;
+          builtGroup.scale.multiplyScalar(mini.scaleMultiplier || 1);
+          builtGroup.traverse((child) => {
+            child.userData.miniId = mini.id;
+          });
+          containerGroup.add(builtGroup);
+          const landTile = propsRef.current.roomState?.tiles?.[tileKey(Math.round(mini.x), Math.round(mini.z))];
+          const inWater = landTile?.terrain === 'water' && landTile.prop !== 'bridge';
+          const elapsedSinceDrop = drop ? Math.max(0, Date.now() - drop.droppedAt) : 9999;
+          const fallMs = drop?.fallMs ?? (wKind === 'bird' ? 850 : 420);
+          const startX = drop?.startX ?? mini.x;
+          const startY =
+            drop?.startY ??
+            (wKind === 'fish'
+              ? oceanSurfaceY - 0.16
+              : getSurfaceYForCoord(propsRef.current.roomState, mini.x, mini.z) + 0.08);
+          const startZ = drop?.startZ ?? mini.z;
+          if (elapsedSinceDrop < fallMs) {
+            containerGroup.position.set(startX, startY, startZ);
+          }
+          const builtEntry = miniEntries.get(mini.id);
+          if (builtEntry) {
+            builtEntry.animVisual = builtGroup;
+            builtEntry.animControl = undefined;
+            builtEntry.loadingQueued = false;
+            builtEntry.lodLevel = 'high';
+            builtEntry.wildlifeDropVis = {
+              kind: wKind,
+              root: builtGroup,
+              wingL: 'wingL' in created ? created.wingL : undefined,
+              wingR: 'wingR' in created ? created.wingR : undefined,
+              tailPivot: 'tailPivot' in created ? created.tailPivot : undefined,
+              startX,
+              startY,
+              startZ,
+              startedAt: performance.now() - elapsedSinceDrop,
+              fallMs,
+              inWater,
+            };
+          }
+        } else if (procMatch) {
           const propKind = procMatch[1] as PropKind;
           const built = createTerrainProp(propKind, textures);
           const builtGroup = built.group;
@@ -7176,6 +7023,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
 
     const triggerAttackVisual = (effect: AttackEffectEvent) => {
+      hunt.reserve(effect,performance.now());
       if (effect.arrow && effect.spell) {
         magic.fire(effect, performance.now());
         audioSynth.playSpell({ x: effect.fromX, y: effect.arrow.fromY, z: effect.fromZ }, effect.spell, false);
@@ -7282,6 +7130,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const orb = new THREE.Mesh(orbGeo, orbMat);
       orb.position.copy(start);
       orb.visible = dist > 2.6;
+      orb.renderOrder = 10;
       group.add(orb);
       disposables.push(orbGeo, orbMat);
 
@@ -7295,6 +7144,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const fireball = new THREE.Mesh(fbGeo, fireballMat);
       fireball.visible = isDragonAttack;
       fireball.position.copy(end);
+      fireball.renderOrder = 10;
       fireball.userData.isDragonFlame = isDragonAttack;
       group.add(fireball);
       disposables.push(fbGeo, fireballMat);
@@ -7309,6 +7159,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       ring.visible = isDragonAttack;
       ring.position.copy(end);
       ring.rotation.x = -Math.PI / 2;
+      ring.renderOrder = 10;
       group.add(ring);
       disposables.push(ringGeo, ringMat);
 
@@ -7330,6 +7181,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const ember = new THREE.Mesh(emberGeo, emberMat);
           ember.position.copy(end);
           ember.visible = false;
+          ember.renderOrder = 10;
           group.add(ember);
           sparks.push({
             mesh: ember,
@@ -7683,6 +7535,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (bow.active && (casting !== usesMagic(actor) || bow.active.id !== actor.id || bow.active.scene !== (actor.sceneId || p.roomState?.activeSceneId || 'scene-default'))) return;
       return actor;
     };
+    const aimPointer = createAimPointer(renderer.domElement, () => stopAim());
     const startAim = (pad: boolean, sticky = false) => {
       const actor = bowActor();
       if (!actor || bow.active || rolling || gameQuickTurnLeft > 0 ||
@@ -7692,6 +7545,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       gameFreeLookYaw = 0;
       gameQuickTurnLeft = 0;
       stickyAim = !pad && sticky;
+      if (!pad) aimPointer.request();
       bow.begin(actor.id, actor.sceneId || propsRef.current.roomState?.activeSceneId || 'scene-default', pad, performance.now());
       if (stickyAim) {
         isGameLooking = true;
@@ -7721,6 +7575,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
     };
     const stopAim = () => {
+      aimPointer.release();
       if (bow.active && !bow.active.pad) {
         isGameLooking = false;
         gameLookLastX = null;
@@ -7735,6 +7590,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       archery.restore(true);
       if (aimHud.current) aimHud.current.hidden = true;
     };
+    const aimWildlife = (actor: MiniatureData, charge: number, spell?: Spell) => {
+      const state = propsRef.current.roomState;
+      if (!state) return;
+      const size = (actor.footprint || 1)*(actor.scaleMultiplier || 1);
+      const fromY = getSurfaceYForCoord(state,actor.x,actor.z)+size*(actor.pose==='crouching' ? .81 : 1.16);
+      return hunt.aim(camera.position,camera.getWorldDirection(bowDirection),actor,fromY,charge,spell);
+    };
     const releaseArrow = () => {
       const actor = bowActor();
       if (!actor || !bow.active) return stopAim();
@@ -7743,6 +7605,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       propsRef.current.onBowShot?.({
         attackerId: actor.id, sceneId: bow.active.scene, charge,
         spell: casting ? ELEMENTS[elementIndex] : undefined,
+        wildlifeTarget: aimWildlife(actor,charge,casting ? ELEMENTS[elementIndex] : undefined),
         camera: camera.position.toArray(), direction: camera.getWorldDirection(bowDirection).toArray(),
       });
     };
@@ -7775,6 +7638,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           camera: useCamDir ? camPos : undefined,
           charge: 0.85,
         });
+        if (useCamDir) payload.wildlifeTarget = aimWildlife(actor,payload.charge,spell);
         p.onBowShot(payload);
       },
     };
@@ -7800,23 +7664,31 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (bow.active && !bow.active.pad && !stickyAim && !(e.buttons & 2)) stopAim();
       if (!(e.buttons & 1)) suppressBowClick = false;
     };
+    const rotateGameCamera = (deltaX: number, deltaY: number) => {
+      if (bow.active) gameCameraYaw -= deltaX * 0.0034;
+      else gameFreeLookYaw -= deltaX * 0.0065;
+      gameFreeLookPitch = THREE.MathUtils.clamp(
+        gameFreeLookPitch + deltaY * (bow.active ? 0.0019 : 0.004),
+        bow.active ? -0.82 : -0.42,
+        bow.active ? 0.74 : 0.58
+      );
+    };
+    const handleLockedLook = (e: MouseEvent) => {
+      if (aimPointer.locked() && isGameLooking && bow.active && !bow.active.pad) {
+        rotateGameCamera(e.movementX, e.movementY);
+      }
+    };
     const handlePointerMove = (e: PointerEvent) => {
       if (propsRef.current.isLobby) return;
       // Modo Game: segurar botão direito permite olhar livremente ao redor do personagem;
       // ao voltar a andar (W/A/S/D), a câmera retorna suavemente para trás do personagem.
       if (propsRef.current.toolMode === 'game' && !propsRef.current.playerPhotoMode) {
-        if (isGameLooking) {
+        if (isGameLooking && !aimPointer.locked()) {
           const deltaX = e.clientX - (gameLookLastX ?? e.clientX);
           const deltaY = e.clientY - (gameLookLastY ?? e.clientY);
           gameLookLastX = e.clientX;
           gameLookLastY = e.clientY;
-          if (bow.active) gameCameraYaw -= deltaX * 0.0034;
-          else gameFreeLookYaw -= deltaX * 0.0065;
-          gameFreeLookPitch = THREE.MathUtils.clamp(
-            gameFreeLookPitch + deltaY * (bow.active ? 0.0024 : 0.004),
-            bow.active ? -0.82 : -0.42,
-            bow.active ? 0.74 : 0.58
-          );
+          rotateGameCamera(deltaX, deltaY);
         }
         return;
       }
@@ -7959,9 +7831,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           gameLookLastX = e.clientX;
           gameLookLastY = e.clientY;
           renderer.domElement.style.cursor = bow.active ? 'none' : 'grabbing';
-          if (document.pointerLockElement === renderer.domElement) {
-            document.exitPointerLock?.();
-          }
           return;
         }
         if (propsRef.current.followCameraMode === 'first-person') {
@@ -9069,6 +8938,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     window.addEventListener('contextmenu', handleWindowContextMenu, true);
     window.addEventListener('pointercancel', cancelPointer, true);
     window.addEventListener('pointermove', checkAimButtons, true);
+    renderer.domElement.addEventListener('mousemove', handleLockedLook);
     renderer.domElement.addEventListener('pointermove', handlePointerMove);
     renderer.domElement.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('keydown', handleAimKey, true);
@@ -9477,6 +9347,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const isTwilightEnv = curEnv === 'sunset';
       const isDayOutdoor =
         curEnv === 'sunny' || curEnv === 'sunset' || curEnv === 'fog' || curEnv === 'snow';
+      // The same bird follows the same path for spectators joining mid-flight.
+      const wildlifeTime = Date.now()/1000;
       dayWildlifeGroup.visible = isDayOutdoor;
       nightFirefliesGroup.visible = isNightEnv || isTwilightEnv;
 
@@ -9500,39 +9372,29 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
         for (let i = 0; i < ambientBirds.length; i++) {
           const bd = ambientBirds[i];
-          const t = (elapsed * bd.speed + bd.phase) * bd.dir;
+          const t = (wildlifeTime * bd.speed + bd.phase) * bd.dir;
           const nx = bd.cx + Math.cos(t) * bd.radiusX;
           const nz = bd.cz + Math.sin(t) * bd.radiusZ;
-          const ny = bd.cy + Math.sin(elapsed * 0.8 + bd.phase) * 0.42;
+          const ny = bd.cy + Math.sin(wildlifeTime * 0.8 + bd.phase) * 0.42;
           const vx = -Math.sin(t) * bd.radiusX * bd.dir;
           const vz = Math.cos(t) * bd.radiusZ * bd.dir;
-          const vy = Math.cos(elapsed * 0.8 + bd.phase) * 0.42 * 0.8;
+          const vy = Math.cos(wildlifeTime * 0.8 + bd.phase) * 0.42 * 0.8;
           bd.group.position.set(nx, ny, nz);
           bd.group.rotation.y = Math.atan2(vx, vz);
           bd.group.rotation.x = THREE.MathUtils.clamp(-vy * 0.35, -0.22, 0.22);
           bd.group.rotation.z = -0.24 * bd.dir;
           // Ciclo natural: bate asas por ~2s e plana suave com leve arco nas asas
           const glideCycle = Math.sin(elapsed * 1.15 + bd.phase);
-          const wingAngle = glideCycle > 0.05
-            ? Math.sin(elapsed * 9.2 + bd.phase) * 0.62
+          const wingAngle = i===6 ? Math.sin(elapsed*29)*.88 : glideCycle > 0.05
+            ? Math.sin(elapsed * 10.3 + bd.phase) * 0.62
             : 0.14;
           bd.wingL.rotation.z = -wingAngle;
           bd.wingR.rotation.z = wingAngle;
         }
       }
 
-      for (const fish of ambientFish) {
-        const t = elapsed * fish.speed + fish.phase;
-        const x = fish.cx + Math.cos(t) * fish.radiusX;
-        const z = fish.cz + Math.sin(t) * fish.radiusZ;
-        const vx = -Math.sin(t) * fish.radiusX * fish.speed;
-        const vz = Math.cos(t) * fish.radiusZ * fish.speed;
-        fish.group.position.set(x, fish.cy + Math.sin(t * 1.7) * 0.025, z);
-        fish.group.rotation.y = Math.atan2(vx, vz);
-        fish.tailPivot.rotation.y = Math.sin(elapsed * 8.5 + fish.phase) * 0.48;
-        fish.finL.rotation.x = Math.sin(elapsed * 5.8 + fish.phase) * 0.16;
-        fish.finR.rotation.x = -fish.finL.rotation.x;
-      }
+      for (const fish of ambientFish) swim(fish,wildlifeTime,oceanSurfaceY);
+      hunt.update(performance.now());
 
       // À noite / pôr do sol: vagalumes delicados piscando como pequenas lanternas douradas
       if (isNightEnv || isTwilightEnv) {
@@ -11230,16 +11092,54 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
 
         if (!entry.isCharacter) {
-          if (entry.hopProgress < 1) {
-            entry.hopProgress = Math.min(1, entry.hopProgress + dt * 3.4);
+          const wDrop = entry.wildlifeDropVis;
+          if (wDrop) {
+            const age = Math.max(0, animLoopStart - wDrop.startedAt);
+            const u = Math.min(1, age / Math.max(1, wDrop.fallMs));
+            if (wDrop.kind === 'bird') {
+              const restY = wDrop.inWater ? oceanSurfaceY + 0.04 : entry.targetY + 0.075;
+              if (u < 1) {
+                entry.group.position.x = THREE.MathUtils.lerp(wDrop.startX, entry.targetX, u);
+                entry.group.position.z = THREE.MathUtils.lerp(wDrop.startZ, entry.targetZ, u);
+                entry.group.position.y = THREE.MathUtils.lerp(wDrop.startY, restY, u * u);
+                wDrop.root.rotation.x = u * 2.25;
+                wDrop.root.rotation.z = u * 4.55;
+                const limpFlap = (1 - u) * Math.sin(elapsed * 22 + wDrop.startX) * 0.45;
+                if (wDrop.wingL) wDrop.wingL.rotation.z = -0.35 - limpFlap;
+                if (wDrop.wingR) wDrop.wingR.rotation.z = 0.35 + limpFlap;
+              } else {
+                const bob = wDrop.inWater ? Math.sin(elapsed * 2.1 + entry.targetX) * 0.022 : 0;
+                entry.group.position.y = restY + bob;
+                wDrop.root.rotation.x = 0.22;
+                wDrop.root.rotation.z = 1.42;
+                if (wDrop.wingL) wDrop.wingL.rotation.z = -0.45;
+                if (wDrop.wingR) wDrop.wingR.rotation.z = 0.55;
+              }
+            } else {
+              const surfaceY = oceanSurfaceY + 0.015;
+              const rise = 1 - Math.pow(1 - u, 3);
+              const waveBob = Math.sin(elapsed * 2.4 + entry.targetX * 1.3 + entry.targetZ) * 0.022;
+              const waveRoll = Math.sin(elapsed * 1.85 + entry.targetZ * 1.7) * 0.14;
+              entry.group.position.y =
+                THREE.MathUtils.lerp(wDrop.startY, surfaceY, rise) + waveBob * rise;
+              wDrop.root.rotation.x = 0.06 * rise;
+              wDrop.root.rotation.z = rise * (Math.PI * 0.52) + waveRoll * rise;
+              if (wDrop.tailPivot) {
+                wDrop.tailPivot.rotation.y = Math.sin(elapsed * 1.5 + entry.targetX) * 0.06;
+              }
+            }
+          } else {
+            if (entry.hopProgress < 1) {
+              entry.hopProgress = Math.min(1, entry.hopProgress + dt * 3.4);
+            }
+            const arc = Math.sin(entry.hopProgress * Math.PI) * 0.34 * Math.min(1, dist + 0.3);
+            entry.group.position.y = THREE.MathUtils.damp(
+              entry.group.position.y,
+              entry.targetY + arc,
+              14,
+              dt
+            );
           }
-          const arc = Math.sin(entry.hopProgress * Math.PI) * 0.34 * Math.min(1, dist + 0.3);
-          entry.group.position.y = THREE.MathUtils.damp(
-            entry.group.position.y,
-            entry.targetY + arc,
-            14,
-            dt
-          );
         } else {
           let pieceArc = 0;
           if (movesLikePiece) {
@@ -11557,6 +11457,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           );
         }
       });
+      fishingWater.value.set(-100, -100);
       if (bow.active) {
         const actor = roomMinisMap?.[bow.active.id];
         const entry = miniEntries.get(bow.active.id);
@@ -11582,12 +11483,18 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           if (aimHud.current && aimReadout.current) {
             const hud = aimHud.current;
             hud.hidden = false;
-            hud.style.color = spell ? SPELLS[spell].color : !count ? '#ff947b' : charge === 1 ? '#ffd16a' : 'white';
             hud.style.setProperty('--draw', String(charge));
             const button = bow.active.pad ? 'RT / R2' : 'botão esquerdo';
             const status = releaseAge < 0.7 ? 'Recarregando…' : bow.drawStart === null
               ? 'Segure o ' + button : (spell ? 'Solte para lançar' : 'Solte para atirar') + ' · ' + Math.round(charge * 100) + '%';
-            const label = spell ? SPELLS[spell].hint + ' · ' + status :
+            const animal = aimWildlife(actor,charge,spell);
+            const distant = !animal && charge < 1 && (count || spell) ? aimWildlife(actor,1,spell) : undefined;
+            if (animal?.kind === 'fish') fishingWater.value.set(animal.x,animal.z);
+            const locked = Boolean(animal && (spell || count));
+            hud.style.color = locked ? '#76ffba' : spell ? SPELLS[spell].color : !count ? '#ff947b' : charge === 1 ? '#ffd16a' : 'white';
+            const label = distant ? distant.name + ' · Carregue mais para alcançar' :
+              animal && locked ? animal.name + ' · ' + status :
+              spell ? SPELLS[spell].hint + ' · ' + status :
               count ? `${count} ${count === 1 ? 'flecha' : 'flechas'} · ${status}` : 'Sem flechas · Fabrique na mochila';
             if (aimReadout.current.textContent !== label) aimReadout.current.textContent = label;
           }
@@ -12580,7 +12487,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
       }
 
-      fishingWater.value.set(-100, -100);
       for (const [id, tool] of activityToolEntries) {
         const actor = roomMinisMap?.[id];
         if (actor?.activityPose && actor.activityTarget && miniEntries.has(id)) continue;
@@ -12701,6 +12607,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       window.removeEventListener('contextmenu', handleWindowContextMenu, true);
       window.removeEventListener('pointercancel', cancelPointer, true);
       window.removeEventListener('pointermove', checkAimButtons, true);
+      renderer.domElement.removeEventListener('mousemove', handleLockedLook);
       renderer.domElement.removeEventListener('pointermove', handlePointerMove);
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('keydown', handleAimKey, true);
@@ -12708,6 +12615,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       renderer.domElement.removeEventListener('mousedown', bowMouseDown);
       window.removeEventListener('mouseup', bowMouseUp, true);
       stopAim();
+      aimPointer.dispose();
       gameHud.update(Infinity, 'ready');
       magic.dispose();
       archery.dispose();

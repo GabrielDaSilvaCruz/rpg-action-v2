@@ -727,7 +727,9 @@ export function findInteractTarget(
   for (const item of all) {
     if (!item.isPropOnly || !item.pickupItem || !inScene(item)) continue;
     const distance = Math.hypot(item.x - actor.x, item.z - actor.z);
-    if (distance > PICKUP_RANGE || distance >= bestDist) continue;
+    const wildlifeKind = item.pickupItem.wildlifeLoot?.kind || item.wildlifeDrop?.kind;
+    const range = wildlifeKind === 'fish' ? 2.8 : wildlifeKind === 'bird' ? 2.15 : PICKUP_RANGE;
+    if (distance > range || distance >= bestDist) continue;
     best = { kind: 'pickup', actor, item };
     bestDist = distance;
   }

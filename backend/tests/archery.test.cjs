@@ -84,8 +84,9 @@ function game(t) {
   gateway.broadcast = (_, event) => events.push(event);
   gateway.schedulePersistToPostgres = () => {};
   const shoot = (patch = {}) => gateway.shootBow(board, session, { ...shot, ...patch });
+  const pickup = (itemMiniId, actorMiniId = actor.id) => gateway.pickupItem(board, session, itemMiniId, actorMiniId);
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 });
-  return { actor, monster, board, session, events, shoot };
+  return { actor, monster, board, session, events, shoot, pickup };
 }
 
 test('o servidor cobra uma flecha por disparo, inclusive se errar, e mantém a caça por 45 s', t => {
@@ -156,6 +157,10 @@ test('somente conjuradores lançam os quatro elementos, com validação da mira,
   shoot({ spell: 'water' });
   t.mock.timers.tick(1000);
   shoot({ spell: 'wind' });
+  assert.equal(monster.hp, 24);
+  t.mock.timers.tick(1499);
+  assert.equal(monster.hp, 24);
+  t.mock.timers.tick(1);
   assert.equal(board.combat.turn.attacks, 1);
   assert.equal(actor.inventory[0].quantity, 2);
   assert.equal(monster.hp, 8);
@@ -172,7 +177,10 @@ test('água cura somente após contato e respeita o máximo de vida', t => {
   assert.equal(actor.hp, 35);
   shoot({ spell: 'water' });
   assert.equal(monster.hp, 24);
-  t.mock.timers.tick(900);
+  t.mock.timers.tick(2499);
+  assert.equal(monster.hp, 24);
+  assert.equal(actor.hp, 35);
+  t.mock.timers.tick(1);
   assert.equal(monster.hp, 14);
   assert.equal(actor.hp, 37);
 });
@@ -210,4 +218,124 @@ test('vento viaja em linha reta, mais rápido e longe, mas não atravessa parede
   const straight = { ...shot, direction: [0,0,1] };
   assert.ok(traceArrow(board, actor, { ...straight, spell: 'wind' }).toZ >
     traceArrow(board, actor, { ...straight, spell: 'fire' }).toZ + 7);
+});
+
+test('só fogo e água recebem tempo para circular uma criatura, nunca uma parede', () => {
+  const { board, actor, monster, shot } = hunt();
+  for (const spell of ['fire', 'water', 'wind', 'poison']) {
+    const { arrow } = traceArrow(board, actor, { ...shot, spell });
+    if (spell === 'fire' || spell === 'water') {
+      assert.deepEqual(arrow.orbit, { x: monster.x, z: monster.z, size: 1 });
+      assert.equal(arrow.flightMs, 2500);
+    } else assert.equal(arrow.orbit, undefined);
+  }
+  board.tiles['5,9'] = { elevation: 3 };
+  const wall = traceArrow(board, actor, { ...shot, spell: 'water' });
+  assert.equal(wall.arrow.orbit, undefined);
+  assert.ok(wall.arrow.flightMs < 300);
+});
+
+function wildlifeShot(board, actor, kind, spell) {
+  board.cols = board.rows = 20;
+  board.tiles['5,9'] = { terrain:'water', elevation:0 };
+  if (spell) actor.modularEquipment = { rightHandWeapon: 'staff_astral' };
+  const camera = [actor.x,.81,actor.z];
+  const point = kind === 'fish' ? [5,-.065,9] : [19*.28+4.5,6.2,19*.28];
+  const ray = point.map((v,i)=>v-camera[i]);
+  return {
+    sceneId:'forest', attackerId:actor.id, charge:1, camera, spell,
+    direction:ray.map(v=>v/Math.hypot(...ray)),
+    wildlifeTarget:{ kind, id:kind+':0', name:'Nome enviado pelo cliente', x:point[0],y:point[1],z:point[2] },
+  };
+}
+
+for (const spell of [undefined,'fire','water','wind','poison']) for (const kind of ['bird','fish']) {
+  test(`${spell||'flecha'} derruba ${kind} no impacto e só recompensa ao ir até lá recolher`,t=>{
+    const {actor,board,shoot,pickup,events}=game(t);
+    const input=wildlifeShot(board,actor,kind,spell);
+    shoot(input);
+    const effect=events.find(e=>e.type==='attack:triggered').payload.effect;
+    assert.equal(effect.wildlifeHit.name,kind==='bird'?'Arara Rubra':'Peixe da Baía');
+    assert.equal(actor.inventory[0].quantity,spell?2:1);
+    t.mock.timers.tick(effect.arrow.flightMs-1);
+    assert.equal(Object.keys(board.miniatures).filter(k=>k.startsWith('wildlife-drop-')).length,0);
+    t.mock.timers.tick(1);
+    // No impacto: nasce a ave caída no chão ou o peixe boiando na água, sem teleportar loot.
+    const dropKey=Object.keys(board.miniatures).find(k=>k.startsWith('wildlife-drop-'));
+    assert.ok(dropKey);
+    const drop=board.miniatures[dropKey];
+    assert.equal(drop.remoteUrl,`wildlife:${kind}:0`);
+    assert.equal(drop.wildlifeDrop.kind,kind);
+    assert.equal(actor.inventory.length,1);
+    // Tentar pegar de longe é bloqueado.
+    pickup(dropKey);
+    assert.ok(board.miniatures[dropKey]);
+    assert.equal(actor.inventory.length,1);
+    // Ao se aproximar e coletar, recebe o loot e o XP reais.
+    const prevX=actor.x, prevZ=actor.z;
+    actor.x=drop.x; actor.z=drop.z;
+    pickup(dropKey);
+    assert.equal(board.miniatures[dropKey],undefined);
+    const qty=name=>actor.inventory.find(it=>it.name===name)?.quantity;
+    assert.equal(actor.adventureProgress.huntingXp,kind==='bird'?20:15);
+    if(kind==='bird'){
+      assert.equal(qty('Pena de Ave'),2);
+      assert.equal(qty('Carne de Ave'),1);
+    } else {
+      assert.equal(qty('Peixe da Baía'),1);
+      assert.equal(actor.adventureProgress.fishingXp,15);
+    }
+    // Volta ao ponto de disparo e confirma cooldown de respawn.
+    actor.x=prevX; actor.z=prevZ;
+    t.mock.timers.tick(800);
+    shoot(input);
+    t.mock.timers.tick(1000);
+    assert.equal(Object.keys(board.miniatures).filter(k=>k.startsWith('wildlife-drop-')).length,0);
+    if(spell) {
+      t.mock.timers.tick(28000);
+      shoot(input);
+      t.mock.timers.tick(1000);
+      const dropKey2=Object.keys(board.miniatures).find(k=>k.startsWith('wildlife-drop-'));
+      assert.ok(dropKey2);
+      actor.x=board.miniatures[dropKey2].x;
+      actor.z=board.miniatures[dropKey2].z;
+      pickup(dropKey2);
+      assert.equal(qty(kind==='bird'?'Carne de Ave':'Peixe da Baía'),2);
+    }
+  });
+}
+
+test('a fauna respeita obstáculos, habitat, alcance e identidade da sala',()=>{
+  const {board,actor}=hunt();
+  const shot=wildlifeShot(board,actor,'fish','water');
+  const trace=()=>traceArrow(board,actor,shot)?.wildlifeHit;
+  assert.ok(trace());
+  board.tiles['5,6']={terrain:'grass',collision:true};
+  assert.equal(trace(),undefined);
+  delete board.tiles['5,6'];
+  shot.wildlifeTarget.id='fish:99';
+  assert.equal(trace(),undefined);
+  shot.wildlifeTarget.id='fish:0';
+  board.tiles={};
+  assert.equal(trace(),undefined);
+  const bird=wildlifeShot(board,actor,'bird','wind');
+  board.environment='interior-wood';
+  assert.equal(traceArrow(board,actor,bird)?.wildlifeHit,undefined);
+  board.environment='sunny';
+  assert.equal(traceArrow(board,actor,{...bird,direction:[0,1,0]})?.wildlifeHit,undefined);
+  actor.x=0; actor.z=19;
+  const far=wildlifeShot(board,actor,'bird','poison');
+  assert.equal(traceArrow(board,actor,{...far,charge:0})?.wildlifeHit,undefined);
+  assert.ok(traceArrow(board,actor,{...far,spell:'wind'})?.wildlifeHit);
+});
+
+test('a magia acerta a superfície junto à margem mas uma parede ainda protege o peixe',()=>{
+  const {board,actor}=hunt();
+  const input=wildlifeShot(board,actor,'fish','fire');
+  for (let z=4;z<9;z++) board.tiles['5,'+z]={terrain:'grass',elevation:0};
+  const splash=traceArrow(board,actor,input);
+  assert.equal(splash.wildlifeHit?.id,'fish:0');
+  assert.equal(splash.arrow.toY,.092);
+  board.tiles['5,8'].collision=true;
+  assert.equal(traceArrow(board,actor,input).wildlifeHit,undefined);
 });

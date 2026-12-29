@@ -197,3 +197,98 @@ export function smoothBodice(root: T.Object3D, trousers: boolean) {
   torso.geometry = fit;
   torso.boundingBox = torso.boundingSphere = null;
 }
+
+// O cabelo é rígido no osso da cabeça. A pele sob ele precisa seguir o
+// mesmo osso, inclusive quando o pescoço se dobra durante a mira.
+const headFits = new WeakMap<T.BufferGeometry, Map<string, T.BufferGeometry>>();
+export function fitHead(mesh: T.SkinnedMesh, ranger: boolean) {
+  const rig = mesh.skeleton;
+  const head = rig.bones.findIndex(b => b.name === 'Head');
+  const neck = rig.bones.findIndex(b => b.name === 'neck_01');
+  if (head < 0 || neck < 0) return;
+  const source = mesh.geometry;
+  let variants = headFits.get(source);
+  if (!variants) headFits.set(source, variants = new Map());
+  const key = head + '/' + neck + '/' + ranger;
+  const cached = variants.get(key);
+  if (cached) {
+    mesh.geometry = cached;
+    return;
+  }
+  const fit = source.clone();
+  const { position: p, skinIndex, skinWeight } = fit.attributes;
+  const pivot = new T.Vector3().setFromMatrixPosition(rig.boneInverses[head].clone().invert());
+  const base = new T.Vector3().setFromMatrixPosition(rig.boneInverses[neck].clone().invert());
+  for (let i = 0; i < p.count; i++) {
+    const y = p.getY(i);
+    if (y >= pivot.y + .042) {
+      skinIndex.setXYZW(i, head, 0, 0, 0);
+      skinWeight.setXYZW(i, 1, 0, 0, 0);
+    }
+    // A base da nuca termina dentro da gola e afunila só na parte coberta.
+    if (ranger && y < pivot.y) {
+      const tuck = 1 - T.MathUtils.smoothstep(y, base.y, pivot.y);
+      p.setXYZ(i, p.getX(i) * (1 - .38*tuck), y - .025*tuck,
+        T.MathUtils.lerp(p.getZ(i), base.z, .48*tuck));
+    }
+  }
+  fit.computeBoundingBox();
+  fit.computeBoundingSphere();
+  variants.set(key, fit);
+  mesh.geometry = fit;
+}
+
+// O colarinho masculino original é mais estreito que a nuca humana.
+const collars = new WeakMap<T.BufferGeometry, T.BufferGeometry>();
+export function fitRangerCollar(mesh: T.SkinnedMesh) {
+  const source = mesh.geometry;
+  let fit = collars.get(source);
+  if (!fit) {
+    fit = source.clone();
+    const p = fit.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+      const amount = T.MathUtils.smoothstep(y, 1.49, 1.575)
+        * (1 - T.MathUtils.smoothstep(Math.abs(x), .065, .12))
+        * T.MathUtils.smoothstep(-z, .01, .078);
+      p.setXYZ(i, x * (1 + .14*amount), y, z - .03*amount);
+    }
+    fit.computeBoundingBox();
+    fit.computeBoundingSphere();
+    collars.set(source, fit);
+  }
+  mesh.geometry = fit;
+}
+
+// Os penteados modulares foram desenhados sobre dois crânios humanos.
+// Usa o topo e o fundo da calota, sem incluir orelhas ou a base da nuca.
+const hairFits = new WeakMap<T.BufferGeometry, WeakMap<T.BufferGeometry, T.BufferGeometry>>();
+export function fitHair(hair: T.SkinnedMesh, face: T.SkinnedMesh) {
+  if (!/^Hair_/i.test(hair.name) || /beard/i.test(hair.name)) return;
+  const source = hair.geometry;
+  let variants = hairFits.get(source);
+  if (!variants) hairFits.set(source, variants = new WeakMap());
+  const cached = variants.get(face.geometry);
+  if (cached) {
+    hair.geometry = cached;
+    return;
+  }
+  const head = hair.skeleton.bones.findIndex(b => b.name === 'Head');
+  if (head < 0) return;
+  const male = hair.skeleton.boneInverses[head].clone().invert().elements[13] > 1.58;
+  const p = face.geometry.attributes.position;
+  let crown = -Infinity, back = Infinity;
+  for (let i = 0; i < p.count; i++) {
+    if (Math.abs(p.getX(i)) < .06) crown = Math.max(crown, p.getY(i));
+  }
+  for (let i = 0; i < p.count; i++) {
+    if (p.getY(i) > crown - .105 && Math.abs(p.getX(i)) < .06) back = Math.min(back, p.getZ(i));
+  }
+  if (!Number.isFinite(back)) return;
+  const dy = crown - (male ? 1.810 : 1.767);
+  const dz = back - (male ? -.106 : -.113);
+  const margin = Math.abs(dy) > .01 || Math.abs(dz) > .01 ? 1.085 : 1.015;
+  const fit = source.clone().scale(margin, 1, margin).translate(0, dy, dz - .002);
+  variants.set(face.geometry, fit);
+  hair.geometry = fit;
+}

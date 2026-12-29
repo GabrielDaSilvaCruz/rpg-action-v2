@@ -46,7 +46,7 @@ function shape(p: THREE.Vector3, female: boolean, strength: number, base: Physiq
       + (z + 0.025) * (0.13 * f.thigh * thigh - 0.06 * f.waist * waist)
     );
     p.y += strength * (0.012 * f.bust * bust + 0.01 * f.hip * seat);
-    const slim = 1 - 0.12 * f.arm * strength * arm;
+    const slim = 1 - 0.04 * f.arm * strength * arm;
     p.y = 1.405 + (p.y - 1.405) * slim;
     p.z = -0.062 + (p.z + 0.062) * slim;
   } else {

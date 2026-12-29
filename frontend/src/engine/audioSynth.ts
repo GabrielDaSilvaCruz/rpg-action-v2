@@ -86,6 +86,7 @@ class AudioSynth {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private reverbInput: GainNode | null = null;
+  private sprayBuffer: AudioBuffer | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private voiceBuffers = new Map<string, AudioBuffer>();
   private voiceLoading = new Map<string, Promise<AudioBuffer | null>>();
@@ -685,26 +686,81 @@ class AudioSynth {
     this.noiseBurst(ctx, chain, now, { type: 'bandpass', freq: 3400, q: 1.3, gain: 0.1, attack: 0.003, duration: 0.12 });
   }
 
+  // Muitas bolhas pequenas em um só buffer. A altura aumenta enquanto cada
+  // bolha encolhe. O ponto inicial varia a cada lançamento.
+  private getSprayBuffer(ctx: AudioContext) {
+    if (this.sprayBuffer) return this.sprayBuffer;
+    const rate = ctx.sampleRate;
+    const buffer = ctx.createBuffer(1, rate, rate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < 380; i++) {
+      const start = Math.floor(Math.random() * rate);
+      const freq = 290 + 3200 * Math.random() ** 2;
+      const duration = Math.floor(rate * (.012 + 14 / freq));
+      const sweep = Math.random() * .35;
+      const amplitude = .018 + .085 * Math.random() ** 2;
+      for (let j = 0; j < duration; j++) {
+        const u = j / duration;
+        const envelope = Math.min(1, u * 16) * (1 - u) ** 4;
+        const phase = 2 * Math.PI * freq * j / rate * (1 + sweep * u);
+        data[(start + j) % rate] += amplitude * envelope * Math.sin(phase);
+      }
+    }
+    this.sprayBuffer = buffer;
+    return buffer;
+  }
+
   public playSpell(position: SoundPosition, spell: import('../types/vtt').Spell, impact: boolean) {
     const ctx = this.ensureContext();
     if (!ctx) return;
-    const chain = this.createVoiceChain(ctx, position, { reverb: 0.34 });
+    const chain = this.createVoiceChain(ctx, position, { reverb: spell === 'wind' ? .26 : .12 });
     if (!chain) return;
     const now = ctx.currentTime;
-    const freq = { fire: 720, water: 1450, wind: 3300, poison: 1950 }[spell];
-    this.noiseBurst(ctx, chain, now, {
-      type: 'bandpass', freq: impact ? freq * .55 : freq, q: spell === 'wind' ? 3 : .85,
-      gain: impact ? .24 : .16, attack: impact ? .004 : .045, duration: impact ? .32 : .22,
-    });
-    const osc = ctx.createOscillator(), gain = ctx.createGain();
-    osc.frequency.setValueAtTime(impact ? 180 : freq * .15, now);
-    osc.frequency.exponentialRampToValueAtTime(impact ? 46 : freq * .52, now + .19);
-    gain.gain.setValueAtTime(.001, now);
-    gain.gain.exponentialRampToValueAtTime(.085, now + .019);
-    gain.gain.exponentialRampToValueAtTime(.001, now + .25);
-    osc.connect(gain).connect(chain);
-    osc.start(now);
-    osc.stop(now + .26);
+    // Uma envoltória contínua por camada evita estalos entre rajadas.
+    const layer = (delay: number, type: BiquadFilterType, from: number, peak: number, end: number,
+      volume: number, attack: number, duration: number, q = .8, spray = false) => {
+      const source = ctx.createBufferSource();
+      source.buffer = spray ? this.getSprayBuffer(ctx) : this.getNoiseBuffer(ctx);
+      source.loop = true;
+      const filter = ctx.createBiquadFilter();
+      filter.type = type;
+      filter.Q.value = q;
+      const gain = ctx.createGain();
+      const at = now + delay;
+      filter.frequency.setValueAtTime(from, at);
+      filter.frequency.exponentialRampToValueAtTime(peak, at + attack);
+      filter.frequency.exponentialRampToValueAtTime(end, at + duration * .88);
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(volume, at + attack);
+      for (let i = 1; i <= 6; i++) {
+        const u = i / 7;
+        const swell = .72 + .38 * Math.random();
+        gain.gain.linearRampToValueAtTime(volume * swell * (1 - u) ** 2, at + attack + u * (duration - attack));
+      }
+      gain.gain.linearRampToValueAtTime(0, at + duration);
+      source.connect(filter).connect(gain).connect(chain);
+      source.start(at, Math.random() * (1 - duration));
+      source.stop(at + duration + .005);
+    };
+    const attack = impact ? .018 : .095;
+    if (spell === 'fire') {
+      // Combustão contínua com um sopro grave, sem cliques agudos.
+      layer(0, 'lowpass', 180, impact ? 900 : 580, 105, .58, attack, .78);
+      layer(.02, 'bandpass', 420, 1260, 260, .125, attack + .03, .61);
+      layer(.08, 'bandpass', 140, 310, 95, .39, .12, .76, 1.6);
+    } else if (spell === 'water') {
+      layer(0, 'bandpass', 260, impact ? 780 : 1200, 240, .28, attack, .54);
+      layer(.01, 'highpass', 5300, 2400, 7600, .055, attack + .018, .46);
+      layer(.025, 'lowpass', 1250, 5300, 1700, impact ? 1.15 : .88, attack + .012, .84, .65, true);
+    } else if (spell === 'wind') {
+      layer(0, 'bandpass', 180, impact ? 860 : 1380, 130, .34, attack * 1.55, .82);
+      layer(.045, 'bandpass', 550, 2150, 380, .26, attack + .12, .74, 5);
+      layer(.16, 'bandpass', 350, 840, 1850, .17, .14, .57, 3);
+    } else {
+      layer(0, 'highpass', 5400, impact ? 2650 : 3800, 7400, .064, attack, .82);
+      layer(.03, 'bandpass', 1440, 3050, 540, .15, attack + .04, .68, 3);
+      layer(.08, 'lowpass', 780, 1450, 380, .68, .08, .77, 1.2, true);
+    }
   }
 
   public playMiniDrop(position?: SoundPosition) {

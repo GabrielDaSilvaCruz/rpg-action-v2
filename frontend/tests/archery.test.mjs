@@ -181,9 +181,273 @@ test('os quatro feitiços acompanham a mão, restauram a pose e terminam no pont
     magic.step(300, hit);
     assert.ok(projectile.position.distanceTo(new THREE.Vector3(10,1.3,8)) < .001);
     magic.step(800, hit);
+    assert.equal(scene.children.length, spell === 'wind' || spell === 'poison' ? 2 : 1);
+    magic.step(2300, hit);
     assert.equal(hits, 1);
     assert.equal(scene.children.length, 1);
   }
   magic.dispose();
   assert.equal(scene.children.length, 0);
+});
+
+test('os cotovelos da elfa usam centros de rotação distintos no traje de corrida', async () => {
+  const { visual, ctl } = await hero('elf_female');
+  const arms = visual.getObjectByName('Part_Arms');
+  const shader = { uniforms: {}, vertexShader: '#include <skinning_vertex>', fragmentShader: '' };
+  arms.material.onBeforeCompile(shader, {});
+  const { leftElbow, rightElbow } = shader.uniforms;
+  assert.ok(leftElbow.value.x > 0 && rightElbow.value.x < 0);
+  ctl.setWalking(true);
+  ctl.setRunning(true);
+  ctl.setLocomotionSpeed(4.6);
+  const point = new THREE.Vector3();
+  for (let frame = 0; frame < 60; frame++) {
+    ctl.stepMixer(1/60);
+    visual.updateMatrixWorld(true);
+    for (const [side, joint] of [['l', leftElbow], ['r', rightElbow]]) {
+      const bone = visual.getObjectByName('lowerarm_' + side);
+      const inverse = arms.skeleton.boneInverses[arms.skeleton.bones.indexOf(bone)];
+      point.copy(joint.value).applyMatrix4(arms.bindMatrix).applyMatrix4(inverse).applyMatrix4(bone.matrixWorld);
+      assert.ok(point.distanceTo(bone.getWorldPosition(new THREE.Vector3())) < .0001);
+    }
+  }
+});
+
+test('magias têm silhuetas diferentes e partículas finitas durante o impacto', () => {
+  const scene = new THREE.Group();
+  const magic = createSpellVisual(scene);
+  for (const spell of ELEMENTS) {
+    magic.fire({ spell, fromX: 0, fromZ: 0, toX: 4, toZ: 3,
+      arrow: { fromY: 2, toY: 0, charge: 1, contact: true, flightMs: 300 } }, 0);
+    magic.step(450, () => {});
+    const parts = scene.children[1].children.filter(p => p.visible);
+    const shapes = parts.map(p => p.geometry.type);
+    assert.equal(shapes.includes('CylinderGeometry'), spell === 'water');
+    assert.equal(shapes.includes('PlaneGeometry'), spell === 'fire' || spell === 'poison');
+    assert.equal(shapes.includes('IcosahedronGeometry'), spell !== 'poison');
+    assert.equal(parts.some(p => p.geometry.type === 'BufferGeometry' && p.material.isMeshBasicMaterial), spell === 'wind');
+    for (const part of parts) {
+      if (part.isInstancedMesh) assert.ok(part.instanceMatrix.array.every(Number.isFinite));
+    }
+    magic.step(2300, () => assert.fail('impacto repetido'));
+  }
+  magic.dispose();
+});
+
+test('ao lançar, a palma se volta para a mira e os dedos abrem sem alterar a pose seguinte', async () => {
+  const { body, visual, ctl } = await hero('elf_female');
+  ctl.setRunning(true);
+  ctl.stepMixer(.1);
+  const scene = new THREE.Group();
+  const magic = createSpellVisual(scene);
+  const hand = visual.getObjectByName('hand_l');
+  const saved = [];
+  hand.traverse(b => saved.push([b, b.quaternion.clone()]));
+  const dir = new THREE.Vector3(-.7, .4, .5).normalize();
+  magic.pose('hero', visual, body.position, dir, 'fire', false, 1, 1, 0, .02, 1700);
+  const normal = new THREE.Vector3(1,0,0).transformDirection(hand.matrixWorld);
+  assert.ok(normal.dot(dir) > .999);
+  for (const digit of ['thumb', 'index', 'middle', 'ring', 'pinky']) {
+    assert.ok(visual.getObjectByName(digit + '_02_l').quaternion.angleTo(new THREE.Quaternion()) < .001);
+  }
+  const origin = hand.localToWorld(new THREE.Vector3(0,.085,.015)).addScaledVector(dir,.035);
+  magic.fire({ spell: 'fire', attackerId: 'hero', toX: 2, toZ: 4,
+    arrow: { fromY: 1, toY: 1, charge: 1, contact: true, flightMs: 300 } }, 1700);
+  magic.step(1700, () => {});
+  assert.ok(scene.children[1].position.distanceTo(origin) < .001);
+  magic.restore(true);
+  for (const [bone, q] of saved) assert.ok(bone.quaternion.equals(q));
+  magic.dispose();
+});
+
+test('espíritos crescem no voo e o funil fica vertical mesmo em disparos inclinados', () => {
+  const scene = new THREE.Group();
+  const magic = createSpellVisual(scene);
+  const shapes = new Set();
+  for (const spell of ELEMENTS) {
+    for (const distance of [.2, 8]) {
+      magic.fire({ spell, fromX: 0, fromZ: 0, toX: 0, toZ: -distance,
+        arrow: { fromY: 3, toY: 3 - distance*.6, charge: 1, contact: true, flightMs: 300 } }, 0);
+      magic.step(200, () => {});
+      const shot = scene.children[1];
+      const parts = shot.children.filter(p => p.visible);
+      const spirit = parts.find(p => p.geometry.attributes.mark);
+      assert.equal(!!spirit, spell === 'water' || spell === 'fire');
+      if (spirit) {
+        shapes.add(spirit.geometry);
+        assert.ok(spirit.geometry.attributes.position.array.every(Number.isFinite));
+        const rings = spirit.material.uniforms.spine.value;
+        assert.ok(rings.every(v => Number.isFinite(v.length())));
+        const span = rings.at(-1).length()*spirit.scale.x;
+        assert.ok(distance < 1 ? span < .2 : span > 2 && span < 6);
+      }
+      if (spell === 'wind') {
+        const funnel = parts.find(p => p.geometry.type === 'BufferGeometry' && p.geometry.attributes.color);
+        const rotation = funnel.getWorldQuaternion(new THREE.Quaternion());
+        assert.ok(new THREE.Vector3(0,1,0).applyQuaternion(rotation).y > .999);
+      }
+      magic.step(2300, () => {});
+      assert.equal(scene.children.length, 1);
+    }
+  }
+  assert.equal(shapes.size, 2);
+  magic.dispose();
+});
+
+test('serpente e dragão passam atrás do alvo, abrem a boca na subida e mordem em diagonal', () => {
+  for (const spell of ['fire','water']) {
+    const scene = new THREE.Group();
+    const magic = createSpellVisual(scene);
+    magic.fire({ spell, targetId: 'npc', fromX: 0, fromZ: -7, toX: 0, toZ: -.34,
+      arrow: { fromY: 1, toY: 1, charge: 1, flightMs: 2500, contact: true, orbit: { x: 0, z: 0, size: 1 } } },0);
+    const root = scene.children[1];
+    const spirit = root.children.find(p => p.geometry.attributes.mark);
+    let hits = 0, previousJaw = 0;
+    const hit = () => hits++;
+    const previous = new THREE.Quaternion();
+    const gaze = new THREE.Vector3();
+    const peak = new THREE.Vector3();
+    for (let t=0; t<2500; t+=5) {
+      magic.step(t,hit);
+      const {x,y,z} = root.position;
+      const jaw = spirit.material.uniforms.jaw.value;
+      if (t) assert.ok(previous.angleTo(root.quaternion)<.5, 'virada brusca em ' + t);
+      previous.copy(root.quaternion);
+      gaze.set(0,0,1).applyQuaternion(root.quaternion);
+      if (t<=1000) assert.equal(jaw,0);
+      if (t===1000) assert.ok(z>1 && y<2, 'passou por trás antes de subir');
+      if (t>1000 && t<1500) assert.ok(jaw>previousJaw && jaw<1);
+      if (t>=1500 && t<=1800) {
+        assert.equal(jaw,1);
+        assert.ok(gaze.z<-.9 && y>3 && z>1, 'rosto virado para o jogador');
+        peak.copy(root.position);
+      }
+      if (t===2150) {
+        assert.ok(y>1 && y<peak.y && z<peak.z && z>0);
+        assert.ok(Math.abs(x)<Math.abs(peak.x));
+      }
+      if (t===2400) assert.ok(gaze.y<-.4 && gaze.z<-.4 && jaw<1);
+      previousJaw = jaw;
+    }
+    assert.equal(hits,0);
+    magic.step(2500,hit);
+    assert.equal(spirit.material.uniforms.jaw.value,0);
+    assert.ok(root.position.distanceTo(new THREE.Vector3(0,1,-.34)) < .0001);
+    magic.step(2550,hit);
+    assert.equal(hits,1);
+    magic.dispose();
+  }
+});
+
+test('as voltas dos espíritos acompanham o tamanho do alvo mesmo com pouca carga', () => {
+  const scene = new THREE.Group();
+  const magic = createSpellVisual(scene);
+  for (const spell of ['fire', 'water']) {
+    for (const size of [.5, 2]) {
+      magic.fire({ spell, targetId: 'npc', fromX: -8, fromZ: 0, toX: -.34, toZ: 0,
+        arrow: { fromY: 1, toY: 1, charge: .1, flightMs: 2500, contact: true, orbit: { x: 0, z: 0, size } } },0);
+      magic.step(1600, () => {});
+      const spirit = scene.children[1].children.find(p => p.geometry.attributes.mark);
+      const { spine, rights } = spirit.material.uniforms;
+      const rings = spine.value.map(point => spirit.localToWorld(point.clone()));
+      const side = spell === 'water' ? -1 : 1;
+      const bends = [];
+      for (const p of rings) {
+        if (Math.abs(p.z) < .6) continue;
+        const direction = Math.sign(p.z)*side;
+        if (bends.at(-1) !== direction) bends.push(direction);
+      }
+      assert.deepEqual(bends, [-1,1,-1,1]);
+      assert.ok(rights.value.every(r => Math.abs(r.length()-1) < .001));
+      assert.ok(rings.every(p => Number.isFinite(p.length()) && p.x > -1));
+      magic.step(3000, () => {});
+    }
+  }
+  magic.dispose();
+});
+
+test('furacão cresce em voo e só o impacto do veneno revela a caveira', () => {
+  const scene = new THREE.Group();
+  const magic = createSpellVisual(scene);
+  for (const spell of ELEMENTS) {
+    for (const contact of [true,false]) {
+      magic.fire({ spell, fromX: 0, fromZ: 0, toX: 0, toZ: -8,
+        arrow: { fromY: 1, toY: 1, charge: 1, contact, flightMs: 300 } },0);
+      magic.step(200, () => {});
+      const shot = scene.children[1];
+      const halo = shot.children.find(p => p.material.uniforms?.skull);
+      assert.equal(halo.material.uniforms.skull.value,false);
+      if (spell === 'wind') {
+        const funnel = shot.children.find(p => p.visible && p.geometry.type === 'BufferGeometry' && p.material.vertexColors);
+        shot.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(funnel);
+        assert.ok(box.max.y-box.min.y>4);
+        assert.ok(box.min.y>-.2 && box.min.y<.5);
+      }
+      magic.step(440, () => {});
+      assert.equal(halo.material.uniforms.skull.value,contact && spell === 'poison');
+      if (!contact) assert.equal(scene.children.length,1);
+      magic.step(2300, () => {});
+    }
+  }
+  magic.dispose();
+});
+
+test('furacão e caveira desaceleram no contato e somem sem repetir o golpe', () => {
+  const scene = new THREE.Group();
+  const magic = createSpellVisual(scene);
+  for (const [spell, duration] of [['wind', 2000], ['poison', 1800]]) {
+    const born = 12000, flightMs = 300, contactAt = born + flightMs;
+    magic.fire({ spell, fromX: 0, fromZ: 0, toX: 3, toZ: 0,
+      arrow: { fromY: 1, toY: 1, charge: 1, contact: true, flightMs } }, born);
+    const shot = scene.children[1];
+    const { clock, impact, skull } = shot.children.find(p => p.material.uniforms?.skull).material.uniforms;
+    let hits = 0;
+    const count = () => hits++;
+    magic.step(contactAt - 1, count);
+    assert.equal(hits, 0);
+    magic.step(contactAt, count);
+    assert.equal(hits, 1);
+    assert.equal(clock.value, contactAt / 1000);
+    assert.equal(impact.value, 0);
+    magic.step(contactAt + duration/2, count);
+    assert.equal(impact.value, .5);
+    assert.equal(skull.value, spell === 'poison');
+    const elapsed = clock.value - contactAt / 1000;
+    assert.ok(elapsed > 0 && elapsed < duration / 4000);
+    if (spell === 'wind') {
+      const funnel = shot.children.find(p => p.visible && p.material.vertexColors);
+      assert.ok(funnel.material.opacity > .6);
+    }
+    magic.step(contactAt + duration - 1, count);
+    assert.equal(shot.parent, scene);
+    magic.step(contactAt + duration, count);
+    assert.equal(shot.parent, null);
+    assert.equal(hits, 1);
+  }
+  magic.dispose();
+});
+
+test('efeitos de magia renderizam acima da água e nuvens sem serem recortados pelo fundo', () => {
+  const scene = new THREE.Group();
+  const magic = createSpellVisual(scene);
+  magic.fire(
+    {
+      spell: 'fire',
+      fromX: 0,
+      fromZ: 0,
+      toX: 4,
+      toZ: 0,
+      arrow: { fromY: 1.2, toY: 1.2, charge: 1, contact: true, flightMs: 250 },
+    },
+    1000
+  );
+  magic.step(1120, () => {});
+  const shot = scene.children[1];
+  const [core, halo, circle, sparks, ribbons, plume, swirl, crown, ripple, spirit] = shot.children;
+  for (const part of [core, halo, circle, sparks, ribbons, plume, swirl, crown, ripple, spirit]) {
+    assert.ok(part.renderOrder > 2, `esperava renderOrder > 2 acima de água/nuvens, veio ${part.renderOrder}`);
+  }
+  assert.ok(halo.renderOrder < core.renderOrder && core.renderOrder < plume.renderOrder);
+  magic.dispose();
 });

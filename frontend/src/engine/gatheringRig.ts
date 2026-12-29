@@ -34,16 +34,35 @@ export function createGatheringRig(model: Joint) {
     const finger = /^(index|middle|ring|pinky)0([123])([rl])$/.exec(name);
     if (finger) fingers.push({ bone, angle: [0, 0.88, 1.18, 0.78][Number(finger[2])], left: finger[3] === 'l' });
   }
+  // Quaternius: a palma esquerda aponta para +X, dedos para +Y e polegar para +Z.
+  const openHand: { bone: Joint; target: THREE.Quaternion }[] = [];
+  if (left?.hand.name === 'hand_l') {
+    for (const [digit, spread] of Object.entries({ index: .21, middle: .05, ring: -.11, pinky: -.29, thumb: 0 })) {
+      for (let i = 1; i <= 3; i++) {
+        const bone = bones.get(digit + '0' + i + 'l');
+        if (!bone) continue;
+        const target = new THREE.Quaternion();
+        if (i === 1) {
+          // Base do polegar em repouso no esqueleto Quaternius.
+          if (digit === 'thumb') target.set(-.2445, -.9436, -.2161, .0569).normalize();
+          else target.setFromEuler(new THREE.Euler(spread, Math.PI / 2, 0, 'XYZ'));
+        }
+        openHand.push({ bone, target });
+      }
+    }
+  }
+  const palmBasis = new THREE.Quaternion().setFromAxisAngle(v().set(0, 1, 0), -Math.PI / 2);
   const spine = bones.get('spine02') ?? bones.get('spine1') ?? bones.get('spine') ?? bones.get('rig2');
   const head = bones.get('head') ?? bones.get('rig4');
-  const saved = [spine, head, right?.upper, right?.lower, left?.upper, left?.lower, ...fingers.map(f => f.bone)]
+  const saved = [spine, head, right?.upper, right?.lower, left?.upper, left?.lower, left?.hand, ...openHand.filter(f => f.bone.name.startsWith('thumb')).map(f => f.bone),
+    ...fingers.map(f => f.bone)]
     .filter((joint): joint is Joint => !!joint)
     .map(joint => ({ joint, q: joint.quaternion.clone() }));
   const parentQ = new THREE.Quaternion();
   const turnQ = new THREE.Quaternion();
   const startUpper = new THREE.Quaternion(), startLower = new THREE.Quaternion();
   const fingerAngles = new THREE.Euler(0, 0, 0, 'YXZ');
-  const shaft = v();
+  const shaft = v(), forwardAxis = v().set(0, 0, 1);
   const shoulder = v(), elbow = v(), wrist = v(), axis = v(), pole = v(), hinge = v();
   const from = v(), to = v(), lateral = v(), up = v().set(0, 1, 0);
   let applied = false;
@@ -147,6 +166,20 @@ export function createGatheringRig(model: Joint) {
     },
     left(goal: THREE.Vector3, blend: number) {
       solve(left, goal, 1, blend);
+    },
+    castLeft(aim: THREE.Quaternion, out: THREE.Vector3, lift: number, release: number) {
+      if (!left || !openHand.length || lift <= 0) return;
+      shaft.copy(lateral).negate();
+      alignThumb(left, lift);
+      // Um pouco de flexão enquanto carrega. Ao lançar, a palma fica de frente para o alvo.
+      left.hand.parent!.getWorldQuaternion(parentQ);
+      turnQ.copy(parentQ).invert().multiply(aim).multiply(palmBasis);
+      turnQ.multiply(parentQ.setFromAxisAngle(forwardAxis, -.38 * (1 - release)));
+      left.hand.quaternion.slerp(turnQ, lift);
+      for (const { bone, target } of openHand) {
+        bone.quaternion.slerp(target, lift * (.76 + .24 * release));
+      }
+      grip(left, out);
     },
     holdTool(rotation: THREE.Quaternion, main: number, support: number) {
       shaft.set(0, 1, 0).applyQuaternion(rotation);
