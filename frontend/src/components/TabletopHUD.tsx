@@ -267,6 +267,7 @@ interface TabletopHUDProps {
     miniId: string;
     miniName: string;
   } | null;
+  portalActionKey?: string;
   onConfirmPortalTeleport?: () => void;
   onCancelPortalTeleport?: () => void;
   portalPickState?: {
@@ -576,6 +577,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   onExportActor,
   onImportActor,
   activePortalPrompt,
+  portalActionKey,
   onConfirmPortalTeleport,
   onCancelPortalTeleport,
   portalPickState = null,
@@ -591,6 +593,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   onGatherAllToScene,
 }) => {
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  const topBarRef = useRef<HTMLDivElement | null>(null);
+  const bottomDockRef = useRef<HTMLDivElement | null>(null);
+  const quickActivityBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [quickActivityPos, setQuickActivityPos] = useState<{ left: number; bottom: number } | null>(null);
+  const prevToolModeRef = useRef(toolMode);
   const inActiveCombatTurns = Boolean(
     roomState?.combat?.active && roomState?.combat?.phase === 'turns'
   );
@@ -599,12 +606,87 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       setDockCollapsed(true);
     }
   }, [inActiveCombatTurns]);
+  useEffect(() => {
+    if (toolMode === 'game' && prevToolModeRef.current !== 'game') {
+      setDockCollapsed(true);
+    }
+    prevToolModeRef.current = toolMode;
+  }, [toolMode]);
   const [showAddMapModal, setShowAddMapModal] = useState(false);
   const [showMapSelectorModal, setShowMapSelectorModal] = useState(false);
   const [showEnvironmentModal, setShowEnvironmentModal] = useState(false);
   const [showTerrainModal, setShowTerrainModal] = useState(false);
   const [showCatalogModal, setShowCatalogModal] = useState(false);
   const [quickActivityOpen, setQuickActivityOpen] = useState(false);
+
+  // Publica altura real do topo e do painel inferior para alinhar SurvivalHud,
+  // botão de interação, mira e VoiceVideoDock sem sobreposições em qualquer tela.
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    const syncMetrics = () => {
+      const topRect = topBarRef.current?.getBoundingClientRect();
+      const dockRect = bottomDockRef.current?.getBoundingClientRect();
+      if (topRect) {
+        root.style.setProperty('--hud-top-height', `${Math.ceil(topRect.bottom)}px`);
+      }
+      if (dockRect) {
+        const dockHeight = Math.max(0, Math.ceil(window.innerHeight - dockRect.top));
+        root.style.setProperty('--hud-dock-height', `${dockHeight}px`);
+      }
+      root.dataset.hudDockOpen = dockCollapsed ? 'false' : 'true';
+    };
+    syncMetrics();
+    const rafId = window.requestAnimationFrame(syncMetrics);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncMetrics) : null;
+    if (ro) {
+      if (topBarRef.current) ro.observe(topBarRef.current);
+      if (bottomDockRef.current) ro.observe(bottomDockRef.current);
+    }
+    window.addEventListener('resize', syncMetrics);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener('resize', syncMetrics);
+      root.style.removeProperty('--hud-top-height');
+      root.style.removeProperty('--hud-dock-height');
+      delete root.dataset.hudDockOpen;
+    };
+  }, [dockCollapsed, role, toolMode, gmTab]);
+
+  // Posiciona o menu "Locais" em portal acima do botão (evita recorte do overflow do dock).
+  useEffect(() => {
+    if (!quickActivityOpen) {
+      setQuickActivityPos(null);
+      return;
+    }
+    const updatePos = () => {
+      const rect = quickActivityBtnRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const menuWidth = 224;
+      const left = Math.max(8, Math.min(window.innerWidth - menuWidth - 8, rect.left));
+      const bottom = Math.max(8, window.innerHeight - rect.top + 8);
+      setQuickActivityPos({ left, bottom });
+    };
+    updatePos();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setQuickActivityOpen(false);
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (quickActivityBtnRef.current?.contains(target)) return;
+      if ((target as HTMLElement | null)?.closest?.('[data-quick-activity-menu="true"]')) return;
+      setQuickActivityOpen(false);
+    };
+    window.addEventListener('resize', updatePos);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('resize', updatePos);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [quickActivityOpen, dockCollapsed]);
   const [showSceneObjectsModal, setShowSceneObjectsModal] = useState(false);
   const [showMusicLibraryModal, setShowMusicLibraryModal] = useState(false);
   const [showAdjustSizeModal, setShowAdjustSizeModal] = useState(false);
@@ -2231,8 +2313,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   return (
     <>
       <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-2 sm:p-4">
-      {/* Top Perimeter Bar - Responsive Single-Line Ergonomic Header */}
-      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-1">
+      {/* Top Perimeter Bar - Responsive Ergonomic Header */}
+      <div ref={topBarRef} className="flex flex-wrap items-start justify-between gap-1.5 sm:gap-2 px-1">
         {/* Top-Left: Room, Role, Online & Mute + Multi-Map Bar diretamente abaixo com o mesmo design */}
         <div className="flex max-w-full flex-col gap-1 items-start">
           <div className="pointer-events-auto flex max-w-full items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none px-2.5 py-1.5 bg-[#12161e]/95 border border-stone-700/60 rounded-xl shadow-lg">
@@ -2269,15 +2351,15 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               <span className="hidden sm:inline">{role === 'gm' ? 'Mestre' : 'Jogador'}</span>
             </button>
 
-            {/* GM Layer Filter (Filtro de Camadas do Mestre) */}
-            {role === 'gm' && onSetGmLayer && (
-              <div className="flex items-center p-0.5 bg-[#0b0e14] border border-stone-800 rounded-md text-[11px] ml-0.5">
-                <span className="text-[10px] text-stone-500 font-medium px-1 hidden md:inline">Camada:</span>
+            {/* GM Layer Filter (oculto no Modo Game, onde a seleção tática fica inativa) */}
+            {role === 'gm' && onSetGmLayer && toolMode !== 'game' && (
+              <div className="flex shrink-0 items-center p-0.5 bg-[#0b0e14] border border-stone-800 rounded-md text-[11px] ml-0.5 whitespace-nowrap">
+                <span className="text-[10px] text-stone-500 font-medium px-1 hidden xl:inline">Camada:</span>
                 <button
                   type="button"
                   onClick={() => onSetGmLayer('all')}
                   title="Camada Todas: Seleciona qualquer miniatura ou prop no tabuleiro"
-                  className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                  className={`whitespace-nowrap px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
                     gmLayer === 'all'
                       ? 'bg-amber-600 text-stone-950 font-bold'
                       : 'text-stone-400 hover:text-stone-200'
@@ -2289,7 +2371,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   type="button"
                   onClick={() => onSetGmLayer('characters')}
                   title="Camada Personagens: Seleciona APENAS Heróis e Monstros (ignora árvores, muros e móveis)"
-                  className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                  className={`whitespace-nowrap px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
                     gmLayer === 'characters'
                       ? 'bg-sky-600 text-white font-bold'
                       : 'text-stone-400 hover:text-stone-200'
@@ -2301,7 +2383,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   type="button"
                   onClick={() => onSetGmLayer('props')}
                   title="Camada Cenário: Seleciona APENAS Objetos e Props de Cenário (ignora personagens)"
-                  className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                  className={`whitespace-nowrap px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
                     gmLayer === 'props'
                       ? 'bg-emerald-600 text-stone-950 font-bold'
                       : 'text-stone-400 hover:text-stone-200'
@@ -2315,7 +2397,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                   onClick={() => onSetShowCollisionAreas(!showCollisionAreas)}
                   aria-pressed={showCollisionAreas}
                   title="Mostrar ou ocultar os blocos invisíveis de colisão (apenas o Mestre vê)"
-                  className={`flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                  className={`whitespace-nowrap flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
                     showCollisionAreas
                       ? 'bg-rose-600 text-white font-bold'
                       : 'text-stone-400 hover:text-stone-200'
@@ -2469,7 +2551,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
         />
 
         {/* Top-Right: Camera Presets & Compact Smart Dice Roller */}
-        <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
+        <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 max-w-full ml-auto">
           {/* Alternância principal: mesa tática ou exploração livre */}
           <div className="flex items-center p-0.5 bg-[#12161e]/95 border border-stone-700/60 rounded-xl shadow-sm text-xs">
             <button
@@ -2957,14 +3039,31 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       </div>
 
       {/* Collapsible Unified Bottom Control Dock */}
-      <div className="flex flex-col items-center w-full pointer-events-none">
+      <div
+        ref={bottomDockRef}
+        className={`flex flex-col w-full pointer-events-none ${
+          dockCollapsed ? 'items-start md:items-center' : 'items-center'
+        }`}
+      >
         <button
           type="button"
           onClick={() => setDockCollapsed((v) => !v)}
           className="pointer-events-auto mb-1.5 flex items-center gap-1.5 px-3 py-1 bg-[#12161e]/95 border border-stone-700/70 rounded-t-lg text-xs text-stone-300 hover:text-amber-400 transition-colors cursor-pointer"
         >
           {dockCollapsed ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          <span>{dockCollapsed ? 'Mostrar Painel (H)' : 'Ocultar Painel (H)'}</span>
+          <span>
+            {dockCollapsed ? (
+              <>
+                <span className="sm:hidden">Painel</span>
+                <span className="hidden sm:inline">Mostrar Painel (H)</span>
+              </>
+            ) : (
+              <>
+                <span className="sm:hidden">Ocultar</span>
+                <span className="hidden sm:inline">Ocultar Painel (H)</span>
+              </>
+            )}
+          </span>
         </button>
 
         {!dockCollapsed && (
@@ -2973,7 +3072,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
               <div>
                 {/* GM Top Mode & Tab Strip */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-stone-800">
-                  <div className="flex items-center gap-1 p-0.5 bg-[#0b0e14] rounded-lg border border-stone-800">
+                  <div className="flex flex-wrap items-center gap-1 p-0.5 bg-[#0b0e14] rounded-lg border border-stone-800 max-w-full">
                     <button
                       type="button"
                       onClick={() => onSetToolMode('interact')}
@@ -3059,6 +3158,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                     </button>
                     <div className="relative">
                       <button
+                        ref={quickActivityBtnRef}
                         type="button"
                         onClick={() => setQuickActivityOpen((open) => !open)}
                         title="Colocar rapidamente uma loja, forja, pesca, mineração, pomar ou fogueira"
@@ -3067,21 +3167,26 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                         <MapPin className="w-3.5 h-3.5" />
                         <span>Locais</span>
                       </button>
-                      {quickActivityOpen && (
-                        <div className="absolute bottom-full left-0 z-[120] mb-2 grid w-56 grid-cols-2 gap-1 rounded-xl border border-emerald-700/50 bg-[#101620]/98 p-2 shadow-2xl">
+                      {quickActivityOpen && quickActivityPos && typeof document !== 'undefined' && createPortal(
+                        <div
+                          data-quick-activity-menu="true"
+                          style={{ left: quickActivityPos.left, bottom: quickActivityPos.bottom }}
+                          className="pointer-events-auto fixed z-[140] grid w-56 grid-cols-2 gap-1 rounded-xl border border-emerald-700/50 bg-[#101620]/98 p-2 shadow-2xl"
+                        >
                           <div className="col-span-2 px-1 pb-1 text-[10px] text-stone-400">Criar um ponto funcional perto do cursor</div>
                           {QUICK_ACTIVITY_STATIONS.map((station) => (
                             <button
                               key={station.kind}
                               type="button"
                               onClick={() => spawnQuickActivity(station.assetId, station.kind, station.name)}
-                              className="flex items-center gap-2 rounded-lg border border-stone-700/70 bg-[#171e28] px-2 py-2 text-left text-xs text-stone-200 hover:border-emerald-500/50 hover:bg-emerald-950/50"
+                              className="flex items-center gap-2 rounded-lg border border-stone-700/70 bg-[#171e28] px-2 py-2 text-left text-xs text-stone-200 hover:border-emerald-500/50 hover:bg-emerald-950/50 cursor-pointer"
                             >
                               <span>{station.emoji}</span>
                               <span>{station.label}</span>
                             </button>
                           ))}
-                        </div>
+                        </div>,
+                        document.body
                       )}
                     </div>
 
@@ -5474,6 +5579,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
             'Porta'
           }
           action="Entrar"
+          primaryKey={portalActionKey}
           onActivate={onConfirmPortalTeleport}
         />
       )}
@@ -6119,13 +6225,13 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
                 <p className="font-semibold text-violet-200">Magias no Modo Game</p>
                 <p>Use um mago ou equipe um cajado. Se tiver um arco equipado, guarde-o na mochila.</p>
                 <p>Segure o botão direito para mirar. Escolha com a roda do mouse ou com as teclas <strong>1–4</strong>.</p>
-                <p>Segure o esquerdo para carregar e solte para lançar. Soltar o direito primeiro cancela.</p>
+                <p>Segure o esquerdo para carregar e solte para lançar. Solte o direito, mova-se ou pressione Esc para cancelar.</p>
                 <p>1 Fogo · Dano intenso. 2 Água · Cura você ao acertar. 3 Vento · Maior alcance. 4 Veneno · Dano por três segundos.</p>
               </div>
               <div className="rounded-xl border border-amber-800/50 bg-[#0b0e14] p-3 space-y-1">
                 <p className="font-semibold text-amber-200">Arco e caça no Modo Game</p>
                 <p>Abra a mochila com <strong>I</strong> para equipar o arco e fabricar flechas.</p>
-                <p>Segure o botão direito para mirar. Puxe o esquerdo e solte para disparar. Solte o direito primeiro para cancelar.</p>
+                <p>Segure o botão direito para mirar. Puxe o esquerdo e solte para disparar. Solte o direito, mova-se ou pressione Esc para cancelar.</p>
                 <p>Agache com <strong>C</strong> e acerte por trás para causar dano dobrado antes do combate.</p>
                 <p>Chegue perto do monstro abatido e pressione <strong>Enter</strong> para recolher carne e couro.</p>
               </div>

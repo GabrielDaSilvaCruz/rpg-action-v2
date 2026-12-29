@@ -355,3 +355,80 @@ span.rounded-full:not(.w-1\.5):not(.w-2):not(.w-2\.5):not(.w-3):not(.h-1\.5):not
 .combat-finish-banner {
   animation: e33-banner-reveal 3.2s ease-out both;
 }
+
+/* A mira e a interação ocupam o mesmo espaço, abaixo do centro da câmera. */
+.game-action-slot {
+  left: 50%;
+  top: calc(50% + clamp(44px, 13dvh, 130px));
+  transform: translateX(-50%);
+  width: min(23rem, 94vw);
+}
+
+.game-action-button {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  max-width: 100%;
+  min-height: 46px;
+  padding: 0.42rem 1rem 0.42rem 0.55rem;
+  color: #fff1d1;
+  background: rgb(12 18 24 / 94%);
+  border: 1px solid rgb(215 178 102 / 65%);
+  border-radius: 0.75rem;
+  box-shadow: 0 3px 14px #0006;
+}
+
+.game-action-button kbd {
+  flex-shrink: 0;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid #f3d597;
+  border-bottom-width: 3px;
+  border-radius: 0.35rem;
+  background: #f2d59a;
+  border-bottom-color: #bc9558;
+  color: #221b13;
+  font: 700 12px var(--font-mono);
+}
+
+.game-action-button:hover {
+  background: #232b30;
+  border-color: #f2d59a;
+}
+
+.game-aim-panel {
+  width: min(20rem, 94vw);
+}
+
+@media (max-height: 430px) {
+  .game-aim-switch { display: none; }
+  .game-action-slot { top: calc(50% + 36px); }
+}
+
+@media (max-width: 360px) {
+  .game-aim-panel [data-element] { flex-direction: column; gap: 0; }
+}
+
+.survival-hud[data-compact="true"] {
+  width: 7rem;
+  padding: 0.45rem;
+}
+.survival-hud[data-compact="true"] [data-meter-title],
+.survival-hud[data-compact="true"] .meter-name { display: none; }
+.survival-hud[data-compact="true"] [data-meter] {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-bottom: 0;
+}
+.survival-hud[data-compact="true"] [data-meter-label] {
+  width: 2.95rem;
+  gap: 0;
+  margin: 0;
+}
+.survival-hud[data-compact="true"] [data-meter] > :last-child { flex: 1; }
+
+@media (max-width: 740px), (max-height: 500px) {
+  .survival-hud { top: 4.5rem; bottom: auto; left: 0.5rem; }
+}

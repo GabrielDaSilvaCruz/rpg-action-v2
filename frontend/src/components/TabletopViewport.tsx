@@ -1,3 +1,4 @@
+import { GameHud, type GameHudMode } from '../utils/gameHud';
 import { advanceRoll, ROLL_SECONDS, startRoll } from '../utils/rollMotion';
 import React, { useEffect, useRef, useState } from 'react';
 import { isFeminineCharacter } from '../utils/npcTts';
@@ -5,7 +6,8 @@ import { arrowCount, BowInput, canAim, equippedBow, ELEMENTS, SPELLS, usesMagic 
 import { createSpellVisual } from '../engine/spellVisual';
 import { createArcheryVisual } from '../engine/archeryVisual';
 import * as THREE from 'three';
-import { buildGroveTree, buildHorizon, type TreeSite } from '../engine/landscape';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { buildGroveTree, buildHorizon, buildRidgePine, buildWildflowers, type TreeSite } from '../engine/landscape';
 import { shadeLeaves, shadeProp, cloneWithShaders } from '../engine/surfaceFinish';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -49,6 +51,7 @@ import {
   createContactShadow,
   createMiniBase,
   createTerrainProp,
+  disposeTerrainProp,
   updateStylizedFlameTime,
 } from '../engine/proceduralModels';
 import {
@@ -213,6 +216,7 @@ interface TabletopViewportProps {
   onGameClick?: (click: { miniId?: string; x: number; z: number }) => void;
   /** Cancela uma ordem por clique quando o jogador assume o controle por WASD. */
   onGameManualMove?: () => void;
+  onGameHudChange?: (mode: GameHudMode) => void;
   onBowShot?: (shot: BowShot) => void;
   cameraCommand: { preset: CameraPreset; seq: number } | null;
   onSelectMini: (id: string | null) => void;
@@ -272,6 +276,7 @@ interface MiniVisualEntry {
   conversationPartnerId?: string;
   /** Velocidade visual suavizada (casas/s) para escolher andar x correr. */
   speedSmooth?: number;
+  idleAnimElapsed?: number;
   /** Ritmo dos passos recebidos (casas/s): o visual anda a velocidade constante. */
   moveSpeed?: number;
   /** Velocidade real de quem este cliente está pilotando no modo Game (sem estimar). */
@@ -309,6 +314,7 @@ interface MiniVisualEntry {
   roofHidden?: boolean;
   doorHidden?: boolean;
   isCeilingMounted?: boolean;
+  propShadowSize?: number;
   behindSince?: number;
   unloadedOutOfView?: boolean;
   loadingQueued?: boolean;
@@ -497,6 +503,14 @@ function createYugiohCornerFrame(size = 1.0, color = 0xfbbf24): THREE.Group {
   return group;
 }
 
+// Evita criar dez malhas e três materiais para cada peça nunca selecionada.
+function createSelectionSlot(size: number, color: number) {
+  const slot = new THREE.Group();
+  slot.visible = false;
+  slot.userData = { isSelectionRing: true, size, color };
+  return slot;
+}
+
 function setYugiohFrameColor(group: THREE.Group, colorHex: number) {
   group.traverse((c) => {
     if (c instanceof THREE.Mesh && c.material && 'color' in c.material) {
@@ -623,6 +637,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   onTriggerAttack,
   onGameClick,
   onGameManualMove,
+  onGameHudChange,
   onBowShot,
   cameraCommand,
   onSelectMini,
@@ -646,6 +661,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const aimHud = useRef<HTMLDivElement | null>(null);
   const spellBar = useRef<HTMLDivElement | null>(null);
+  const aimSwitchHint = useRef<HTMLSpanElement | null>(null);
   const aimReadout = useRef<HTMLSpanElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const [renderKey, setRenderKey] = useState(0);
@@ -677,6 +693,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     onTriggerAttack,
     onGameClick,
     onGameManualMove,
+    onGameHudChange,
     onBowShot,
     onNpcInteract,
     onSelectMini,
@@ -721,6 +738,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     onTriggerAttack,
     onGameClick,
     onGameManualMove,
+    onGameHudChange,
     onBowShot,
     onNpcInteract,
     onSelectMini,
@@ -759,6 +777,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     focusOnAction: (attackerId: string, targetId: string) => void;
     capturePhoto: () => void;
   } | null>(null);
+
+  useEffect(() => {
+    if (toolMode === 'game' && !isLobby) audioSynth.preloadFootsteps();
+  }, [toolMode, isLobby]);
 
   // Initialize Three.js WebGL scene once
   useEffect(() => {
@@ -918,8 +940,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     // Pool estável de PointLights para tochas/braseiros: evita alternar `.visible`
     // no frustum culling (que mudava NUM_POINT_LIGHTS e recompilava shaders ao girar a câmera).
-    // 4 luzes dinâmicas simultâneas cortam pela metade o custo de fragment shader em GPUs integradas.
-    const MAX_TILE_LIGHT_POOL = isIntegratedGpu ? 4 : 6;
+    const MAX_TILE_LIGHT_POOL = isSoftwareGl ? 2 : isIntegratedGpu ? 3 : 6;
     const tileLightPool: THREE.PointLight[] = [];
     const activeTileLightCandidates: Array<{
       ls: {
@@ -935,15 +956,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       distSq: number;
       idx: number;
     }> = [];
-    const syncTileLightPoolSize = () => {
-      let needed = 0;
-      tileEntries.forEach((t) => {
-        if (t.tileLightSource) needed += 1;
-      });
-      miniEntries.forEach((m) => {
-        if (m.ceilingLightSource) needed += 1;
-      });
-      const targetCount = Math.min(MAX_TILE_LIGHT_POOL, needed);
+    // Dimensionar antes do primeiro desenho. Contar modelos à medida que
+    // carregam recompila todos os materiais a cada nova tocha ou lustre.
+    let hasTileLight = false;
+    const syncTileLightPoolSize = (state: RoomState) => {
+      const needed = hasTileLight || Object.values(state.miniatures).some(m =>
+        /^proc:(wall_torch|brazier|fireplace|crystal)$|props\/chandelier\.glb/.test(m.remoteUrl || '') ||
+        m.assetId === 'cat:q-tavern-chandelier'
+      );
+      const targetCount = needed ? MAX_TILE_LIGHT_POOL : 0;
       while (tileLightPool.length < targetCount) {
         const light = new THREE.PointLight(0xff8c32, 0, 6, 1.8);
         light.visible = true;
@@ -2205,22 +2226,23 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
       geo.setAttribute('aTip', new THREE.Float32BufferAttribute(tips, 1));
       geo.setIndex(indices);
-      // MeshStandardMaterial precisa das normais para iluminar cada lâmina;
+      // O material precisa das normais para iluminar cada lâmina;
       // sem elas, os tufos 3D ficam pretos apesar da cor verde dos vértices.
       geo.computeVertexNormals();
       return geo;
     };
 
     const grassTuftGeo = createStylizedGrassTuftGeo();
+    const flowerGeo = buildWildflowers();
     const grassUniforms = {
       uTime: { value: 0 },
     };
-    const grassMaterial = new THREE.MeshStandardMaterial({
+    const grassMaterial = new THREE.MeshLambertMaterial({
       vertexColors: true,
       side: THREE.DoubleSide,
-      roughness: 0.94,
-      metalness: 0,
     });
+    // Backlit blades still transmit some light through the leaf.
+    grassMaterial.emissive.setHex(0x122716);
     grassMaterial.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = grassUniforms.uTime;
       shader.vertexShader =
@@ -2398,6 +2420,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         );
     };
 
+    let flowerField: THREE.InstancedMesh | null = null;
     let grassFieldMesh: THREE.InstancedMesh | null = null;
     let sandDetailsMesh: THREE.InstancedMesh | null = null;
     let oceanSurfaceMesh: THREE.Mesh | null = null;
@@ -2407,6 +2430,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const _grassColor = new THREE.Color();
 
     const rebuildStylizedGrass = (state: RoomState) => {
+      if (flowerField) {
+        tilesRoot.remove(flowerField);
+        flowerField.dispose();
+        flowerField = null;
+      }
       if (grassFieldMesh) {
         tilesRoot.remove(grassFieldMesh);
         grassFieldMesh.dispose();
@@ -2457,6 +2485,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const tuftsPerTile = gridSub * gridSub;
         const totalInstances = grassCoords.length * tuftsPerTile;
         const inst = new THREE.InstancedMesh(grassTuftGeo, grassMaterial, totalInstances);
+        const flowers = new THREE.InstancedMesh(flowerGeo, grassMaterial, grassCoords.length);
+        flowers.count = 0;
         inst.frustumCulled = false;
         inst.receiveShadow = false;
         inst.castShadow = false;
@@ -2464,6 +2494,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         let idx = 0;
         const cellStep = 1 / gridSub;
         for (const gc of grassCoords) {
+          const patch = 0.5 + 0.5 * Math.sin(gc.x * 0.73 + gc.z * 0.42) * Math.cos(gc.z * 0.94);
+          const bloom = !isSoftwareGl &&
+            Math.sin(gc.x * 34.77 + gc.z * 20.54) + patch > 0.64;
           for (let sx = 0; sx < gridSub; sx++) {
             for (let sz = 0; sz < gridSub; sz++) {
               const t = sx * gridSub + sz;
@@ -2506,15 +2539,22 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               _grassDummy.updateMatrix();
               inst.setMatrixAt(idx, _grassDummy.matrix);
 
-              const tint = 0.84 + r3 * 0.30;
-              _grassColor.setRGB(tint * 0.8, tint * 0.96, tint * 0.66);
+              const tint = 0.76 + r3 * 0.33;
+              _grassColor.setRGB(tint * (0.45 + patch * 0.62), tint * 0.88, tint * (1.18 - patch * 0.60));
               inst.setColorAt(idx, _grassColor);
+              if (bloom && t === (gc.x * 7 + gc.z * 5) % tuftsPerTile) {
+                flowers.setMatrixAt(flowers.count++, _grassDummy.matrix);
+              }
               idx += 1;
             }
           }
         }
         inst.instanceMatrix.needsUpdate = true;
         if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        if (flowers.count) {
+          flowerField = flowers;
+          tilesRoot.add(flowers);
+        }
         grassFieldMesh = inst;
         tilesRoot.add(inst);
       }
@@ -3244,6 +3284,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const archery = createArcheryVisual(attackEffectsRoot);
     const magic = createSpellVisual(attackEffectsRoot);
     const bow = new BowInput();
+    const gameHud = new GameHud(mode => propsRef.current.onGameHudChange?.(mode));
     const bowDirection = new THREE.Vector3();
     const attackAimGeo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(0, 0, 0),
@@ -3816,8 +3857,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             `#include <map_fragment>
             float macroWaveA = sin(vTileWorldPos.x * 0.42 + vTileWorldPos.z * 0.31) * cos(vTileWorldPos.z * 0.37 - vTileWorldPos.x * 0.23);
             float macroWaveB = sin(vTileWorldPos.x * 1.15 - vTileWorldPos.z * 0.92);
-            float macroShade = 1.0 + macroWaveA * 0.09 + macroWaveB * 0.04;
-            diffuseColor.rgb *= macroShade;`
+            float sunPatch = 0.52 + macroWaveA * 0.36 + macroWaveB * 0.12;
+            diffuseColor.rgb *= mix(vec3(0.62, 0.75, 0.91), vec3(1.12, 1.04, 0.93), sunPatch);`
           );
       };
       m.customProgramCacheKey = () => 'world-uv-tile-triplanar-v2';
@@ -3826,6 +3867,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     const gameTerrainMaterials = Object.fromEntries(
       Object.entries(terrainMaterials).map(([k, m]) => [k, makeWorldUvMaterial(m)])
     ) as Record<TerrainKind, THREE.MeshStandardMaterial>;
+
+    gameTerrainMaterials.grass.color.setHex(0xafc6c9);
+    gameTerrainMaterials.cobble.color.setHex(0xddd8cd);
 
     // ⛰️ Rampas suaves em degraus de terreno natural (grama, areia, neve) para evitar visual quadrado estilo Minecraft
     const terrainSlopesRoot = new THREE.Group();
@@ -3966,7 +4010,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     outerWorldGroup.visible = false;
     scene.add(outerWorldGroup);
 
-    const groveGeos = [buildGroveTree(false), buildGroveTree(true)];
+    const groveGeos = [buildGroveTree(false), buildGroveTree(true), buildRidgePine()];
     const groveMat = new THREE.MeshLambertMaterial({ vertexColors: true });
     const bluffMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.96 });
     groveMat.onBeforeCompile = shader => {
@@ -4629,17 +4673,25 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       bluffs.userData.__disposeOuterGeo = true;
       outerWorldGroup.add(bluffs);
 
-      const plantGrove = (spots: TreeSite[]) => {
-        const groups: TreeSite[][] = [[], []];
+      const plantGrove = (spots: TreeSite[], distant = false) => {
+        const groups: TreeSite[][] = [[], [], []];
         for (const spot of spots) {
           const pine = spot.sc < 0.5 || spot.shade < (env === 'snow' ? 0.86 : 0.51);
-          groups[Number(pine)].push(spot);
+          groups[distant ? 2 : Number(pine)].push(spot);
         }
         groups.forEach((group, kind) => {
-          for (const quad of splitByQuadrant(group)) {
-            if (!quad.length) continue;
-            const inst = new THREE.InstancedMesh(groveGeos[kind], groveMat, quad.length);
-            quad.forEach((spot, i) => {
+          // Os quadrantes englobavam a câmera e enviavam quase todo o
+          // bosque à GPU. Lotes locais permitem descartar as árvores fora da vista.
+          const patches = new Map<string, TreeSite[]>();
+          for (const spot of group) {
+            const key = distant ? 'ridge' : Math.floor(spot.x / 16) + ',' + Math.floor(spot.z / 16);
+            const patch = patches.get(key);
+            if (patch) patch.push(spot);
+            else patches.set(key, [spot]);
+          }
+          for (const patch of patches.values()) {
+            const inst = new THREE.InstancedMesh(groveGeos[kind], groveMat, patch.length);
+            patch.forEach((spot, i) => {
               const t = (spot.shade * 13) % 1;
               _grassDummy.position.set(spot.x, spot.y, spot.z);
               _grassDummy.rotation.set(0, t * Math.PI * 2, 0);
@@ -4770,7 +4822,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         outerWorldGroup.add(shadows);
       }
       const closeTrees = nearGrove.slice(0, 10);
-      plantGrove([...horizon.trees, ...nearGrove.slice(closeTrees.length)]);
+      plantGrove(horizon.trees, true);
+      plantGrove(nearGrove.slice(closeTrees.length));
       const trees = [sceneTreeUrls[0] || '/models/quaternius/nature/tree_2.glb',
         sceneTreeUrls[1] || '/models/quaternius/nature/pine_1.glb'];
       trees.forEach((url, i) => {
@@ -4890,6 +4943,37 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     let lastTileBatchSig = '';
     const collisionOverlayEntries = new Map<string, THREE.Mesh>();
     const miniEntries = new Map<string, MiniVisualEntry>();
+    // Sombras de contato dos objetos seguem a edição e o recorte da câmera
+    // em uma chamada. As dos personagens ainda acompanham saltos e assentos.
+    const propShadowMat = rootShadowMat.clone();
+    propShadowMat.opacity = 0.58;
+    let propShadows: THREE.InstancedMesh | undefined;
+    const shadowMatrix = new THREE.Matrix4();
+    const syncPropShadows = () => {
+      if (!miniEntries.size && !propShadows) return;
+      if (!propShadows || propShadows.instanceMatrix.count < miniEntries.size) {
+        propShadows?.removeFromParent();
+        propShadows?.dispose();
+        const capacity = THREE.MathUtils.ceilPowerOfTwo(Math.max(32, miniEntries.size));
+        propShadows = new THREE.InstancedMesh(rootShadowGeo, propShadowMat, capacity);
+        propShadows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        propShadows.frustumCulled = false;
+        propShadows.raycast = () => {};
+        scene.add(propShadows);
+      }
+      const batch = propShadows;
+      batch.count = 0;
+      miniEntries.forEach(entry => {
+        if (!entry.group.visible || !entry.propShadowSize) return;
+        const size = entry.propShadowSize * (entry.camFade ?? 1) * (entry.fadeOpacity ?? 1);
+        const p = entry.group.position;
+        shadowMatrix.makeScale(size, 1, size).setPosition(p.x, p.y + 0.008, p.z);
+        batch.setMatrixAt(batch.count++, shadowMatrix);
+      });
+      batch.visible = batch.count > 0;
+      if (batch.visible) batch.instanceMatrix.needsUpdate = true;
+    };
+
     let activeNpcInteraction: {
       npcId: string;
       playerId: string;
@@ -4935,7 +5019,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           items: Array<{ x: number; y: number; z: number; sy: number }>;
         }
       >();
-      const sigParts: string[] = [];
+      const sigParts: string[] = [String(state.cols), String(state.rows)];
       let totalTiles = 0;
 
       for (const [key, cell] of Object.entries(state.tiles)) {
@@ -4994,6 +5078,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const existing = tileEntries.get(key);
           if (!existing || existing.signature !== propSig) {
             if (existing) {
+              disposeTerrainProp(existing.group);
               tilesRoot.remove(existing.group);
               tileEntries.delete(key);
             }
@@ -5046,6 +5131,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       for (const [key, entry] of tileEntries.entries()) {
         if (!seenProps.has(key)) {
+          disposeTerrainProp(entry.group);
           tilesRoot.remove(entry.group);
           tileEntries.delete(key);
         }
@@ -5108,11 +5194,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           tileBatchGroup.add(inst);
           tileBatchedMeshes.push(inst);
         });
+        // A edição de objetos e colisões não muda o relevo nem a vegetação.
+        rebuildStylizedGrass(state);
+        rebuildTerrainSlopes(state);
       }
 
-      syncTileLightPoolSize();
-      rebuildStylizedGrass(state);
-      rebuildTerrainSlopes(state);
+      hasTileLight = false;
+      tileEntries.forEach(t => { if (t.tileLightSource) hasTileLight = true; });
+      syncTileLightPoolSize(state);
       rebuildOuterWorld(state);
       rebuildTileRaycastTargets();
       tilesCullDirty = true;
@@ -5319,14 +5408,20 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       return false;
     };
 
+    const glowingGroups = new WeakSet<THREE.Object3D>();
     const applyMeshSelectionGlow = (
       root: THREE.Object3D,
       active: boolean,
       hexColor = 0xfbbf24,
       intensity = 0.48
     ) => {
+      if (active) glowingGroups.add(root);
+      else if (!glowingGroups.delete(root)) return;
       root.traverse((obj) => {
         if (!(obj instanceof THREE.Mesh) || isInsideSelectionRing(obj)) return;
+        // Shaders de chama compartilham o relógio da cena. Cloná-los ao
+        // selecionar um braseiro faria o fogo parar de se mover.
+        if (!Array.isArray(obj.material) && !('emissive' in obj.material)) return;
         if (active && !obj.userData.__glowMaterialCloned) {
           obj.material = cloneWithShaders(obj.material);
           obj.userData.__glowMaterialCloned = true;
@@ -5392,8 +5487,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           woodFrameMat: THREE.MeshStandardMaterial;
           glassMat: THREE.MeshStandardMaterial;
           glassGeo: THREE.ShapeGeometry;
-          archTrimGeo: THREE.RingGeometry;
-          partGeos: Record<string, THREE.BoxGeometry>;
+          frameGeo: THREE.BufferGeometry;
         }
       | null = null;
     const getSharedWindowAssets = () => {
@@ -5421,14 +5515,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         side: THREE.DoubleSide,
       });
       glassMat.userData.__sharedMaterial = true;
-      const archTrimGeo = new THREE.RingGeometry(0.55, 0.66, 18, 1, 0, Math.PI);
-      const partGeos = {
-        sill: new THREE.BoxGeometry(1.44, 0.11, 0.38),
-        jamb: new THREE.BoxGeometry(0.09, 1.18, 0.26),
-        vbar: new THREE.BoxGeometry(0.065, 1.72, 0.12),
-        hbar: new THREE.BoxGeometry(1.22, 0.06, 0.12),
-      };
-      sharedWindowAssets = { woodFrameMat, glassMat, glassGeo, archTrimGeo, partGeos };
+      // Uma moldura compartilhada por todas as janelas, com o vidro separado.
+      const frameGeo = mergeGeometries([
+        new THREE.BoxGeometry(1.44, 0.11, 0.38).translate(0, 0.91, 0),
+        ...[-0.59, 0.59].map(x => new THREE.BoxGeometry(0.09, 1.18, 0.26).translate(x, 1.48, 0)),
+        new THREE.BoxGeometry(0.065, 1.72, 0.12).translate(0, 1.78, 0),
+        ...[1.46, 2.02].map(y => new THREE.BoxGeometry(1.22, 0.06, 0.12).translate(0, y, 0)),
+        ...[-0.08, 0.08].map(z => new THREE.RingGeometry(0.55, 0.66, 18, 1, 0, Math.PI).translate(0, 2.04, z)),
+      ]);
+      sharedWindowAssets = { woodFrameMat, glassMat, glassGeo, frameGeo };
       return sharedWindowAssets;
     };
     let sharedDoorGlassAssets:
@@ -5691,24 +5786,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         glassMesh.position.z = 0.0;
         winGroup.add(glassMesh);
 
-        const addFramePart = (geo: THREE.BoxGeometry, x: number, y: number, z = 0) => {
-          const m = new THREE.Mesh(geo, winAssets.woodFrameMat);
-          m.position.set(x, y, z);
-          winGroup.add(m);
-        };
-        // Peitoril de madeira + batentes laterais + cruzeta medieval
-        addFramePart(winAssets.partGeos.sill, 0, 0.91, 0);
-        addFramePart(winAssets.partGeos.jamb, -0.59, 1.48, 0);
-        addFramePart(winAssets.partGeos.jamb, 0.59, 1.48, 0);
-        addFramePart(winAssets.partGeos.vbar, 0, 1.78, 0);
-        addFramePart(winAssets.partGeos.hbar, 0, 1.46, 0);
-        addFramePart(winAssets.partGeos.hbar, 0, 2.02, 0);
-
-        for (const zOff of [-0.08, 0.08]) {
-          const archTrim = new THREE.Mesh(winAssets.archTrimGeo, winAssets.woodFrameMat);
-          archTrim.position.set(0, 2.04, zOff);
-          winGroup.add(archTrim);
-        }
+        winGroup.add(new THREE.Mesh(winAssets.frameGeo, winAssets.woodFrameMat));
         normalizedRoot.add(winGroup);
       }
 
@@ -5802,7 +5880,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           distance: 12.5,
           decay: 1.5,
         };
-        syncTileLightPoolSize();
       } else {
         entry.ceilingLightSource = undefined;
       }
@@ -5851,7 +5928,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         if (previousVisual) entry.group.remove(previousVisual);
 
         const isCurrentlySelected =
-          propsRef.current.role === 'gm' &&
+          propsRef.current.role === 'gm' && propsRef.current.toolMode !== 'game' &&
           (propsRef.current.selectedMiniId === mini.id ||
             (propsRef.current.selectedMiniIds || []).includes(mini.id));
         if (isCurrentlySelected) {
@@ -5870,6 +5947,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       includeRing: boolean,
       inheritedOwned = false
     ) => {
+      if (root.userData.isTerrainProp) return disposeTerrainProp(root);
       if (root.userData.isSelectionRing && !includeRing) return;
       const ownedHere =
         inheritedOwned ||
@@ -5921,7 +5999,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           entry.group.remove(ch);
         }
       }
-      const hadCeilingLight = Boolean(entry.ceilingLightSource);
       entry.animVisual = undefined;
       entry.animControl = undefined;
       entry.weaponHolster = undefined;
@@ -5938,8 +6015,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       entry.camOccBoxKey = undefined;
       entry.loadingQueued = false;
       entry.unloadedOutOfView = true;
+      entry.propShadowSize = undefined;
       entry.group.visible = false;
-      if (hadCeilingLight) syncTileLightPoolSize();
     };
 
     const buildMiniGroup = async (
@@ -5970,10 +6047,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
       }
 
-      const shadow = createContactShadow(textures.contactShadowMap, visualFootprint);
-      shadow.userData.isShadow = true;
-      shadow.raycast = () => {};
-      containerGroup.add(shadow);
+      if (existingEntry) {
+        existingEntry.propShadowSize = mini.isPropOnly ? visualFootprint * TILE_SIZE * 1.15 : undefined;
+      }
+      if (!mini.isPropOnly) {
+        containerGroup.add(createContactShadow(textures.contactShadowMap, visualFootprint));
+      }
 
       // Invisible cylinder click hitbox to make clicking thin 3D models 100% reliable
       const hitboxRadius = Math.max(0.36, visualFootprint * TILE_SIZE * 0.44);
@@ -6024,7 +6103,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 distance: propKind === 'fireplace' ? 11.5 : 8.5,
                 decay: 1.6,
               };
-              syncTileLightPoolSize();
             }
           }
         } else {
@@ -6148,6 +6226,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             return;
           }
 
+          // Compile os materiais do cenário e do personagem antes de exibi-lo. Evita
+          // bloquear o primeiro quadro de movimento esperando os shaders.
+          if (renderer.extensions.has('KHR_parallel_shader_compile')) {
+            await renderer.compileAsync(normalizedRoot, camera, scene);
+          }
+
           const attachResolved = () => {
             if (disposed || containerGroup.userData.buildToken !== buildToken) {
               disposePlaceholder();
@@ -6184,7 +6268,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               child.userData.miniId = mini.id;
             });
             const isCurrentlySelected =
-              propsRef.current.role === 'gm' &&
+              propsRef.current.role === 'gm' && propsRef.current.toolMode !== 'game' &&
               (propsRef.current.selectedMiniId === mini.id ||
                 (propsRef.current.selectedMiniIds || []).includes(mini.id));
             if (isCurrentlySelected) {
@@ -6244,6 +6328,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     let gameMoveDirtyId: string | null = null;
 
     const syncMinis = (state: RoomState) => {
+      syncTileLightPoolSize(state);
       const syncStart = performance.now();
       const sceneChanged = Boolean(
         state.activeSceneId && lastSyncedSceneId && state.activeSceneId !== lastSyncedSceneId
@@ -6559,12 +6644,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             const selectionFootprint = isQuaterniusDragonUrl(mini.remoteUrl || mini.assetId)
               ? Math.max(4, mini.footprint)
               : mini.footprint;
-            const selectionRing = createYugiohCornerFrame(
+            const selectionRing = createSelectionSlot(
               selectionFootprint * TILE_SIZE,
               isProp ? 0x10b981 : 0xfbbf24
             );
-            selectionRing.visible = propsRef.current.selectedMiniId === id;
-            selectionRing.userData.isSelectionRing = true;
             existing.selectionRing = selectionRing;
             existing.group.add(selectionRing);
             enqueueBuild(mini, existing.group, existing);
@@ -6580,12 +6663,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const selectionFootprint = isQuaterniusDragonUrl(mini.remoteUrl || mini.assetId)
             ? Math.max(4, mini.footprint)
             : mini.footprint;
-          const selectionRing = createYugiohCornerFrame(
+          const selectionRing = createSelectionSlot(
             selectionFootprint * TILE_SIZE,
             isProp ? 0x10b981 : 0xfbbf24
           );
-          selectionRing.visible = propsRef.current.selectedMiniId === id;
-          selectionRing.userData.isSelectionRing = true;
           group.add(selectionRing);
 
           minisRoot.add(group);
@@ -6903,7 +6984,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const idSet = new Set(selectedIds || []);
       if (selectedId) idSet.add(selectedId);
       const rs = propsRef.current.roomState;
-      const isGm = propsRef.current.role === 'gm';
+      const isGm = propsRef.current.role === 'gm' && propsRef.current.toolMode !== 'game';
       miniEntries.forEach((entry, id) => {
         const isSel = idSet.has(id);
         entry.selectionRing.visible = isSel;
@@ -7534,7 +7615,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (!bar) return;
       bar.querySelectorAll('[data-element]').forEach((node, i) => node.setAttribute('aria-current', String(i === elementIndex)));
     };
-    const spellNumber = (e: KeyboardEvent) => {
+    const handleAimKey = (e: KeyboardEvent) => {
+      if (bow.active && (e.key === 'Escape' || e.key === 'Enter')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        stopAim();
+        return;
+      }
       if (!casting || !bow.active || !/^[1-4]$/.test(e.key) || e.ctrlKey || e.metaKey || e.altKey) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -7563,19 +7650,24 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     };
     const startAim = (pad: boolean) => {
       const actor = bowActor();
-      if (!actor || bow.active) return;
+      if (!actor || bow.active || rolling || gameQuickTurnLeft > 0 ||
+          gameMoveKeys.size > Number(gameMoveKeys.has('shift'))) return;
       propsRef.current.onGameManualMove?.();
       gameCameraYaw += gameFreeLookYaw;
       gameFreeLookYaw = 0;
       gameQuickTurnLeft = 0;
       bow.begin(actor.id, actor.sceneId || propsRef.current.roomState?.activeSceneId || 'scene-default', pad, performance.now());
+      gameHud.update(performance.now(), 'aiming');
       casting = usesMagic(actor);
+      if (aimSwitchHint.current) aimSwitchHint.current.textContent = pad ? '← → para trocar' : '1–4 ou roda do mouse';
       if (spellBar.current) spellBar.current.hidden = !casting;
       if (casting) selectElement(chosenElements.get(actor.id) ?? (actor.modularEquipment?.regalia === 'bone' ? 3 : 0));
     };
     const stopAim = () => {
       if (bow.active && !bow.active.pad) {
         isGameLooking = false;
+        gameLookLastX = null;
+        gameLookLastY = null;
         renderer.domElement.style.cursor = '';
       }
       bow.cancel();
@@ -7608,6 +7700,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         else if (e.button === 0) releaseArrow();
       }
       if (e.button === 0) suppressBowClick = false;
+    };
+    // O mouseup pode acontecer fora da janela ou ser consumido por outro painel.
+    const checkAimButtons = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') return;
+      if (bow.active && !bow.active.pad && !(e.buttons & 2)) stopAim();
+      if (!(e.buttons & 1)) suppressBowClick = false;
     };
     const handlePointerMove = (e: PointerEvent) => {
       if (propsRef.current.isLobby) return;
@@ -7895,6 +7993,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
     const handlePointerUp = (e: PointerEvent) => {
       if (suppressBowClick && e.button === 0) return;
+      if (e.button === 2 && bow.active && !bow.active.pad) {
+        stopAim();
+        return;
+      }
       isFpLooking = false;
       if (isGameLooking) {
         isGameLooking = false;
@@ -8298,7 +8400,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       const gameKey = typeof e.key === 'string' ? e.key.toLowerCase() : '';
-      if (bow.active && ['escape', 'i', 'f', 'enter'].includes(gameKey)) stopAim();
+      if (bow.active && ['i', 'f'].includes(gameKey)) stopAim();
       const isGameMoveKey =
         gameKey === 'w' ||
         gameKey === 'a' ||
@@ -8310,6 +8412,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         gameKey === 'arrowright';
       if (propsRef.current.toolMode === 'game' && (isGameMoveKey || gameKey === 'shift')) {
         e.preventDefault();
+        if (bow.active) stopAim();
         // Giro rápido (RE5): trás + correr ao mesmo tempo vira 180° de uma vez.
         if (!e.repeat && gameQuickTurnLeft === 0) {
           const back = gameKey === 's' || gameKey === 'arrowdown';
@@ -8836,17 +8939,33 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       cameraPanKeys.clear();
       gameMoveKeys.clear();
       gameQuickTurnLeft = 0;
+      gpSprintLatched = false;
       isGameLooking = false;
+      renderer.domElement.style.cursor = '';
       gameLookLastX = null;
       gameLookLastY = null;
     };
 
+    const handleVisibilityChange = () => {
+      if (document.hidden) handleWindowBlur();
+    };
+    const cancelPointer = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse') {
+        stopAim();
+        suppressBowClick = false;
+        isGameLooking = false;
+        renderer.domElement.style.cursor = '';
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pointercancel', cancelPointer, true);
+    window.addEventListener('pointermove', checkAimButtons, true);
     renderer.domElement.addEventListener('pointermove', handlePointerMove);
     renderer.domElement.addEventListener('pointerdown', handlePointerDown);
-    window.addEventListener('keydown', spellNumber, true);
+    window.addEventListener('keydown', handleAimKey, true);
     renderer.domElement.addEventListener('wheel', spellWheel, { capture: true, passive: false });
     renderer.domElement.addEventListener('mousedown', bowMouseDown);
-    window.addEventListener('mouseup', bowMouseUp);
+    window.addEventListener('mouseup', bowMouseUp, true);
     renderer.domElement.addEventListener('contextmenu', handleContextMenu);
     window.addEventListener('pointerup', handlePointerUp);
     window.addEventListener('keydown', handleKeyDown);
@@ -9101,8 +9220,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         highFpsStreak = 0;
       }
 
-      // Nunca redimensiona o canvas WebGL enquanto o jogador está correndo ou
-      // girando a câmera (realocar o backbuffer causa engasgo perceptível).
+      // Evite realocar o canvas em movimento, salvo queda persistente de FPS.
       const gpSnapForQuality = readGamepadSnapshot();
       const isUserBusy =
         gameMoveKeys.size > 0 ||
@@ -9110,7 +9228,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         isFpLooking ||
         cameraPanKeys.size > 0 ||
         gpSnapForQuality.hasActivity;
-      const canChangeQuality = !isUserBusy && now - lastQualityChangeAt >= 5000;
+      const canChangeQuality = now - lastQualityChangeAt >= 5000 &&
+        (!isUserBusy || (measuredFps < 35 && lowFpsStreak >= 3));
       let nextPixelRatio = adaptivePixelRatio;
 
       if (canChangeQuality && lowFpsStreak >= 2 && adaptivePixelRatio > minPixelRatio) {
@@ -9129,11 +9248,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       if (Math.abs(nextPixelRatio - adaptivePixelRatio) > 0.001) {
         adaptivePixelRatio = nextPixelRatio;
+        // setPixelRatio já redimensiona o buffer.
         renderer.setPixelRatio(adaptivePixelRatio);
-        renderer.setSize(
-          container.clientWidth || window.innerWidth,
-          container.clientHeight || window.innerHeight
-        );
         lastQualityChangeAt = now;
         perfResizedThisFrame = true;
       }
@@ -9393,15 +9509,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       let directMovedDist = 0;
       let boundaryBumpedThisFrame = false;
       const gpRaw = readGamepadSnapshot();
-      const gpUiBlocking = gpRaw.connected && hasBlockingGamepadUi(Boolean(propsRef.current.isLobby));
+      const gpUiBlocking = (isGameMode || gpRaw.connected) && hasBlockingGamepadUi(Boolean(propsRef.current.isLobby));
       const gp = gpUiBlocking ? EMPTY_GAMEPAD_SNAPSHOT : gpRaw;
       const gpStickMag = gp.connected ? Math.hypot(gp.lx, gp.ly) : 0;
       const gpHasLook = gp.connected && (Math.abs(gp.rx) > 0 || Math.abs(gp.ry) > 0);
       const isFpCameraNow = propsRef.current.followCameraMode === 'first-person';
       const lt = gp.connected && (gp.lt > 0.45 || !!gp.buttons[6]);
       const rt = gp.connected && (gp.rt > 0.45 || !!gp.buttons[7]);
-      if (lt && !wasLT) startAim(true);
-      if (bow.active && (!bowActor() || (bow.active.pad && !lt))) stopAim();
+      if (lt && !wasLT && !gpStickMag) startAim(true);
+      if (bow.active && (gpStickMag > 0 || !bowActor() || (bow.active.pad && !lt) ||
+          (!propsRef.current.roomState?.combat?.active && (gp.buttons[1] || gp.buttons[2])))) stopAim();
       const padDirection = gp.buttons[14] ? -1 : gp.buttons[15] ? 1 : 0;
       if (bow.active?.pad) {
         if (casting && padDirection && padDirection !== previousPadDirection) selectElement(elementIndex + padDirection);
@@ -10765,7 +10882,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           if (isBehindFar) {
             if (!entry.behindSince) {
               entry.behindSince = nowMs;
-            } else if (nowMs - entry.behindSince >= 2800) {
+            } else if (nowMs - entry.behindSince >= (miniData.isPropOnly ? 12000 : 4500) && unloadedCount < 2) {
               unloadMiniVisual(id, entry);
               unloadedCount += 1;
             }
@@ -10816,7 +10933,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         const selectedInTable =
           propsRef.current.selectedMiniId === miniId ||
           (propsRef.current.selectedMiniIds || []).includes(miniId);
-        entry.selectionRing.visible = !isGameMode && selectedInTable;
+        const ring = entry.selectionRing;
+        ring.visible = !isGameMode && selectedInTable;
+        if (ring.visible && !ring.children.length) {
+          ring.add(createYugiohCornerFrame(ring.userData.size, ring.userData.color));
+        }
         // Morte em combate: caído rolando salvaguarda fica meio apagado;
         // morto vai apagando até sumir (o servidor remove depois).
         {
@@ -11095,7 +11216,18 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               isConversing &&
               (miniId < (entry.conversationPartnerId as string)) === (turnIndex % 2 === 0);
 
-            if (entry.animControl) {
+            // Distribua as poses de repouso distantes entre quadros. A câmera,
+            // o movimento e as ações próximas continuam na frequência da tela.
+            const distantIdle = isGameMode && !selectedInTable && miniId !== gameCameraFollowId &&
+              entry.animControl?.isIdle?.() && !isWalking && entry.walkBlend < 0.005 &&
+              !isSitting && !isLying && !isSpeaker &&
+              !miniModeData?.activityTarget && !miniModeData?.heldDrink && !entry.jumpOffsetY &&
+              !propsRef.current.roomState?.combat?.active &&
+              camera.position.distanceToSquared(entry.group.position) > 100;
+            const animDt = dt + (entry.idleAnimElapsed ?? 0);
+            const deferIdle = distantIdle && entry.idleAnimElapsed !== undefined && animDt < 1 / 30;
+            entry.idleAnimElapsed = distantIdle ? (deferIdle ? animDt : 0) : undefined;
+            if (entry.animControl && !deferIdle) {
               const ctl = entry.animControl;
               const nowMs = performance.now();
               const miniNow = roomMinisMap?.[miniId];
@@ -11168,13 +11300,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               if (isWalking || Math.abs(entry.yawRateF ?? 0) > 0.3) anyMiniMoved = true;
               ctl.setTurnRate?.(movesLikePiece || isLying || isSitting || dead ? 0 : entry.yawRateF ?? 0);
               if (ctl.stepMixer) {
-                ctl.stepMixer(dt);
+                ctl.stepMixer(animDt);
               } else {
-                ctl.mixer.update(dt);
+                ctl.mixer.update(animDt);
               }
-              ctl.applyProceduralLayer?.(dt);
+              ctl.applyProceduralLayer?.(animDt);
               entry.weaponHolster?.step(
-                dt, entry.group.rotation.y, weaponsDrawn || (aiming && casting), shouldStowWeapons,
+                animDt, entry.group.rotation.y, weaponsDrawn || (aiming && casting), shouldStowWeapons,
                 !aiming && !dead && !isLying && !isDancingNow && !isStandingUpNow && !inCombat && !miniNow?.activityTarget,
                 aiming ? null : activeDrinkUrl
               );
@@ -11339,16 +11471,26 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             hud.hidden = false;
             hud.style.color = spell ? SPELLS[spell].color : !count ? '#ff947b' : charge === 1 ? '#ffd16a' : 'white';
             hud.style.setProperty('--draw', String(charge));
-            const hint = bow.active.pad ? 'RT / R2' : 'Botão esquerdo';
+            const button = bow.active.pad ? 'RT / R2' : 'botão esquerdo';
             const status = releaseAge < 0.7 ? 'Recarregando…' : bow.drawStart === null
-              ? hint + ' para carregar' : 'Solte para lançar · ' + Math.round(charge * 100) + '%';
-            const label = spell ? SPELLS[spell].name + ' · ' + SPELLS[spell].hint + ' · ' + status : !count ? 'Sem flechas · Abra a mochila para fabricar' :
-              releaseAge < 0.7 ? 'Recarregando…' :
-              `${count} ${count === 1 ? 'flecha' : 'flechas'}  ·  ${bow.drawStart === null ? hint + ' para puxar' : 'Solte para atirar · ' + Math.round(charge * 100) + '%'}`;
+              ? 'Segure o ' + button : (spell ? 'Solte para lançar' : 'Solte para atirar') + ' · ' + Math.round(charge * 100) + '%';
+            const label = spell ? SPELLS[spell].hint + ' · ' + status :
+              count ? `${count} ${count === 1 ? 'flecha' : 'flechas'} · ${status}` : 'Sem flechas · Fabrique na mochila';
             if (aimReadout.current.textContent !== label) aimReadout.current.textContent = label;
           }
         }
       }
+      // Também cobre ordens de caminhada por clique, sem renderizar o React a cada quadro.
+      const followedEntry = gameCameraFollowId ? miniEntries.get(gameCameraFollowId) : undefined;
+      const movingToOrder = followedEntry && Math.hypot(
+        followedEntry.targetX - followedEntry.group.position.x,
+        followedEntry.targetZ - followedEntry.group.position.z
+      ) > 0.05;
+      const moving = gameMoveKeys.size > Number(gameMoveKeys.has('shift')) ||
+        hasGamepadGameMove || directMovedDist > 0 || rolling || movingToOrder;
+      gameHud.update(animLoopStart, !isGameMode ? 'ready' :
+        gpUiBlocking || propsRef.current.playerPhotoMode ? 'busy' :
+          bow.active ? 'aiming' : moving ? 'moving' : 'ready');
       if (pendingLodSwap) {
         const chosenLod = pendingLodSwap as {
           miniData: MiniatureData;
@@ -11841,7 +11983,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       // Iluminação dinâmica (pulsante) sobre o item ou marcador selecionado / em movimento (apenas para o Mestre)
-      const isGmGlow = propsRef.current.role === 'gm';
+      const isGmGlow = propsRef.current.role === 'gm' && !isGameMode;
       const activeMiniId = isGmGlow ? propsRef.current.selectedMiniId : null;
       const activeAnnIdForGlow = isGmGlow ? draggingAnnId || propsRef.current.selectedAnnotationId : null;
       const glowMiniEntry = activeMiniId ? miniEntries.get(activeMiniId) : undefined;
@@ -12290,6 +12432,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         });
       }
 
+      syncPropShadows();
       const renderStart = performance.now();
       renderer.render(scene, camera);
       const perfRenderMs = performance.now() - renderStart;
@@ -12367,13 +12510,17 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
       window.removeEventListener('blur', handleWindowBlur);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pointercancel', cancelPointer, true);
+      window.removeEventListener('pointermove', checkAimButtons, true);
       renderer.domElement.removeEventListener('pointermove', handlePointerMove);
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('keydown', spellNumber, true);
+      window.removeEventListener('keydown', handleAimKey, true);
       renderer.domElement.removeEventListener('wheel', spellWheel, true);
       renderer.domElement.removeEventListener('mousedown', bowMouseDown);
-      window.removeEventListener('mouseup', bowMouseUp);
+      window.removeEventListener('mouseup', bowMouseUp, true);
       stopAim();
+      gameHud.update(Infinity, 'ready');
       magic.dispose();
       archery.dispose();
       renderer.domElement.removeEventListener('contextmenu', handleContextMenu);
@@ -12444,7 +12591,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       windLineGeo.dispose();
       windLineMat.dispose();
       weatherTexture.dispose();
+      tileEntries.forEach(entry => disposeTerrainProp(entry.group));
       disposeTileBatches();
+      if (flowerField) {
+        tilesRoot.remove(flowerField);
+        flowerField.dispose();
+        flowerField = null;
+      }
       if (grassFieldMesh) {
         tilesRoot.remove(grassFieldMesh);
         grassFieldMesh.dispose();
@@ -12476,6 +12629,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       bluffMat.dispose();
       rootShadowGeo.dispose();
       rootShadowMat.dispose();
+      propShadows?.dispose();
+      propShadowMat.dispose();
       outerMountainGeo.dispose();
       outerMountainMat.dispose();
       nightFirefliesGroup.traverse((obj) => {
@@ -12484,6 +12639,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
       });
       ambientWildlifeRoot.clear();
+      flowerGeo.dispose();
       grassTuftGeo.dispose();
       grassMaterial.dispose();
       sandPebbleGeo.dispose();
@@ -12523,8 +12679,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         sharedWindowAssets.woodFrameMat.dispose();
         sharedWindowAssets.glassMat.dispose();
         sharedWindowAssets.glassGeo.dispose();
-        sharedWindowAssets.archTrimGeo.dispose();
-        Object.values(sharedWindowAssets.partGeos).forEach((g) => g.dispose());
+        sharedWindowAssets.frameGeo.dispose();
         sharedWindowAssets = null;
       }
       if (sharedDoorGlassAssets) {
@@ -12547,7 +12702,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
   useEffect(() => {
     if (!roomState || !sceneSyncRef.current) return;
     sceneSyncRef.current.syncTiles(roomState);
-  }, [roomState?.tiles]);
+  }, [roomState?.tiles, roomState?.cols, roomState?.rows]);
 
   useEffect(() => {
     if (!roomState || !sceneSyncRef.current) return;
@@ -12596,7 +12751,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
   useEffect(() => {
     sceneSyncRef.current?.updateSelectionVisuals(selectedMiniId, selectedMiniIds);
-  }, [selectedMiniId, selectedMiniIds, role]);
+  }, [selectedMiniId, selectedMiniIds, role, toolMode]);
 
   // Foco suave de câmera quando o turno de iniciativa avança
   const lastCombatTurnMiniRef = useRef<string | null>(null);
@@ -12683,7 +12838,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }`}
       />
 
-      <div ref={aimHud} hidden className="absolute inset-0 pointer-events-none z-10">
+      <div ref={aimHud} data-game-aim hidden className="absolute inset-0 pointer-events-none z-[55]">
         <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 drop-shadow-[0_1px_2px_black]">
           <svg width="64" height="64" viewBox="-32 -32 64 64" fill="none" stroke="currentColor" strokeWidth="1.7">
             <circle r="2" fill="currentColor" stroke="none" />
@@ -12693,19 +12848,23 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             <circle r="26" pathLength="1" strokeDasharray="1" strokeLinecap="round"
               transform="rotate(-90)" style={{ strokeDashoffset: 'calc(1 - var(--draw))' }} />
           </svg>
-          <div hidden data-spell-bar ref={spellBar} className="absolute left-1/2 -translate-x-1/2 top-full mt-6 whitespace-nowrap rounded-xl bg-[#090d19]/90 p-1 shadow-lg">
-            {ELEMENTS.map((spell, i) => (
-              <span key={spell} data-element={spell} style={{ color: SPELLS[spell].color }}
-                className="inline-flex flex-col items-center w-16 gap-1 py-1.5 rounded-lg opacity-60 border border-transparent aria-[current=true]:opacity-100 aria-[current=true]:border-current aria-[current=true]:bg-white/10">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                  <path d={SPELLS[spell].icon} />
-                </svg>
-                <span className="text-[11px] font-semibold">{i + 1} {SPELLS[spell].name}</span>
-              </span>
-            ))}
-            <div className="text-center text-[11px] text-stone-300 mt-1 mb-0.5">1–4 · Roda do mouse · ← → no controle</div>
+        </div>
+        <div className="game-action-slot game-aim-panel absolute rounded-xl border border-amber-200/25 bg-[#0b1119]/95 px-2 py-1.5 text-center shadow-lg">
+          <div hidden data-spell-bar ref={spellBar}>
+            <div className="grid grid-cols-4 gap-1">
+              {ELEMENTS.map((spell, i) => (
+                <span key={spell} data-element={spell} style={{ color: SPELLS[spell].color }}
+                  className="flex items-center justify-center gap-1 rounded-md border border-transparent py-1 opacity-75 aria-[current=true]:border-current aria-[current=true]:bg-white/10 aria-[current=true]:opacity-100">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d={SPELLS[spell].icon} />
+                  </svg>
+                  <span className="text-xs font-semibold">{SPELLS[spell].name}</span>
+                </span>
+              ))}
+            </div>
+            <span ref={aimSwitchHint} className="game-aim-switch block mt-1 text-[11px] text-stone-400" />
           </div>
-          <span ref={aimReadout} className="absolute left-1/2 -translate-x-1/2 bottom-full mb-4 whitespace-nowrap rounded-full bg-black/65 px-3 py-1 text-xs font-semibold tabular-nums" />
+          <span ref={aimReadout} className="block text-xs font-semibold leading-5 tabular-nums" />
         </div>
       </div>
       {contextLost && (

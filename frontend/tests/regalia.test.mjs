@@ -111,3 +111,85 @@ test('top, short e trança podem ser combinados com peças tradicionais sem alte
   assert.notEqual(body.fragmentShader, shader(pants.getObjectByName('Base_Torso')).fragmentShader);
   await access(new URL('../public/ui/heroes/quaternius-jade.webp', import.meta.url));
 });
+
+test('gola do mago acompanha a nuca na corrida e na cambalhota sem duplicar o esqueleto', async () => {
+  const { config } = QUATERNIUS_PRESETS.find(p => p.id === 'quaternius-astral');
+  const url = getRaceUrl(config.race);
+  const raw = await assembleQuaterniusCharacter(await load(url), config, url, load);
+  const neck = raw.getObjectByName('neck_01');
+  const collar = raw.getObjectByName('Gorjal');
+  const skeleton = raw.getObjectByName('Base_Head').skeleton;
+  raw.traverseVisible(mesh => {
+    if (mesh.isSkinnedMesh) assert.equal(mesh.skeleton === skeleton, true, mesh.name);
+  });
+  const p = collar.geometry.attributes.position;
+  let back = 0;
+  for (let i = 1; i < p.count; i++) {
+    if (p.getY(i) > 0.1 && p.getZ(i) < p.getZ(back)) back = i;
+  }
+  assert.ok(p.getY(back) > 0.1);
+  raw.updateMatrixWorld(true);
+  const anchor = neck.worldToLocal(new THREE.Vector3().fromBufferAttribute(p, back).applyMatrix4(collar.bindMatrix));
+  const { normalizedRoot } = normalizeAndDimensionModel(raw, {
+    footprint: 1, scaleMultiplier: 1, showBase: false, finish: 'original',
+  });
+  const ctl = normalizedRoot.userData.animControl;
+  ctl.setWalking(true);
+  ctl.setRunning(true);
+  ctl.setLocomotionSpeed(5);
+  const v = new THREE.Vector3();
+  for (let frame = 0; frame < 100; frame++) {
+    if (frame === 50) assert.ok(ctl.playEmote('roll'));
+    ctl.stepMixer(1 / 60);
+    ctl.applyProceduralLayer?.(1 / 60);
+    normalizedRoot.updateMatrixWorld(true);
+    collar.getVertexPosition(back, v).applyMatrix4(collar.matrixWorld);
+    assert.ok(neck.worldToLocal(v).distanceTo(anchor) < 0.0001, 'quadro ' + frame);
+  }
+});
+
+test('aba do chapéu não salta ao acelerar, virar, frear e retomar a corrida', async () => {
+  const { config } = QUATERNIUS_PRESETS.find(p => p.id === 'quaternius-astral');
+  const url = getRaceUrl(config.race);
+  const base = await load(url);
+  const raw = await assembleQuaterniusCharacter(base, config, url, load);
+  const { normalizedRoot } = normalizeAndDimensionModel(raw, {
+    footprint: 1, scaleMultiplier: 1, showBase: false, finish: 'original',
+  });
+  const ctl = normalizedRoot.userData.animControl;
+  const hat = raw.getObjectByName('Chapéu');
+  const face = raw.getObjectByName('Base_Head');
+  const p = face.geometry.attributes.position;
+  let crown = 0;
+  for (let i = 1; i < p.count; i++) {
+    if (p.getY(i) > p.getY(crown)) crown = i;
+  }
+  const prev = new THREE.Vector3();
+  const anchor = new THREE.Vector3();
+  const tip = new THREE.Vector3();
+  const scalp = new THREE.Vector3();
+  const dt = 1 / 60;
+  let speed = 0;
+  let running = false;
+  for (let frame = 0; frame < 480; frame++) {
+    const target = frame < 30 ? 0 : frame < 150 ? 2.35 : frame < 300 ? 4.6 :
+      frame < 360 ? 2.35 : frame < 400 ? 0 : 4.6;
+    speed = THREE.MathUtils.damp(speed, target, 10, dt);
+    running = speed > (running ? 2.8 : 3.5);
+    ctl.setWalking(target > 0);
+    ctl.setRunning(running);
+    ctl.setLocomotionSpeed(speed);
+    ctl.setTurnRate(frame >= 220 && frame < 270 ? 3 : 0);
+    ctl.stepMixer(dt);
+    ctl.applyProceduralLayer(dt);
+    normalizedRoot.updateMatrixWorld(true);
+    hat.localToWorld(tip.set(0, 0.14, -0.3));
+    hat.worldToLocal(face.getVertexPosition(crown, scalp).applyMatrix4(face.matrixWorld));
+    if (!frame) anchor.copy(scalp);
+    else {
+      assert.ok(scalp.distanceTo(anchor) < 0.0001, 'chapéu solto no quadro ' + frame);
+      assert.ok(tip.distanceTo(prev) < 0.035, 'salto na troca de marcha no quadro ' + frame);
+    }
+    prev.copy(tip);
+  }
+});

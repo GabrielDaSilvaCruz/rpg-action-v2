@@ -85,7 +85,25 @@ function hat(style: 'astral' | 'crimson') {
     item.add(new T.TorusGeometry(0.037, 0.005, 6, 24), metal, [-0.18, 0.389, -0.057]);
     jewel(item, [-0.18, 0.382, -0.057], 0.02, dye);
   }
-  return item.finish('Chapéu', true)!;
+  // Forro preso à aba, aberto no rosto. A borda traseira entra na gola
+  // mesmo quando o personagem inclina a cabeça para correr.
+  item.add(
+    surface(28, 5, (u, j) => {
+      const a = PI + (u - 0.5) * 3.12;
+      const t = j / 4;
+      const r = 0.126 + 0.008 * sin(PI * t) + 0.003 * cos(12 * a);
+      const drop = 0.096 + 0.115 * cos(a) ** 2;
+      return [
+        [r * sin(a), 0.17 - drop * t, r * cos(a) - 0.017],
+        j === 4 ? lining : cloth,
+        0.68 + 0.12 * cos(12 * a),
+      ];
+    }),
+    cloth,
+  );
+  const mesh = item.finish('Chapéu', true)!;
+  mesh.geometry.translate(0, -0.028, 0);
+  return mesh;
 }
 
 function helm(style: 'bone' | 'eclipse') {
@@ -218,7 +236,7 @@ function mantle(style: Regalia, female: boolean, light: boolean) {
           [r, y, c] = rows[j],
           front = Math.max(0, cos(a));
         const fall = j / (rows.length - 1);
-        const collar = style === 'crimson' ? 0.34 : style === 'astral' ? 0.55 : 1;
+        const collar = style === 'crimson' || style === 'astral' ? 0.78 : 1;
         const height = y > 0.02 ? y * (1 - front ** 0.45) * collar : y;
         return [
           [
@@ -465,15 +483,44 @@ export function attachRegalia(root: T.Object3D, bones: Map<string, T.Bone>, conf
   const style = config.regalia,
     head = config.hood ? undefined : config.adornment;
   const female = !!config.race?.endsWith('_female');
-  function mount(key: string, build: () => T.Mesh, anchor: string, parent: string) {
+  function mount(key: string, build: () => T.Mesh, anchor: string, parent: string, flexible = false) {
     const ref = bones.get(anchor),
       pivot = bones.get(parent);
     if (!ref || !pivot) return;
-    if (!templates.has(key)) templates.set(key, build());
-    const piece = templates.get(key)!.clone();
+    const torso = flexible && root.getObjectByName('Base_Torso');
+    const skeleton = torso instanceof T.SkinnedMesh ? torso.skeleton : undefined;
+    const chest = skeleton?.bones.indexOf(pivot) ?? -1;
+    const neck = skeleton?.bones.indexOf(ref) ?? -1;
+    const skin = chest >= 0 && neck >= 0;
+    if (skin) key += '/' + chest + '/' + neck;
+    if (!templates.has(key)) {
+      const template = build();
+      if (skin) {
+        // A borda alta acompanha a nuca. O tecido sobre os ombros fica preso ao peito.
+        const p = template.geometry.attributes.position;
+        const joints = [], weights = [];
+        for (let i = 0; i < p.count; i++) {
+          const w = T.MathUtils.smoothstep(p.getY(i), -0.035, 0.095);
+          joints.push(chest, neck, 0, 0);
+          weights.push(1 - w, w, 0, 0);
+        }
+        template.geometry.setAttribute('skinIndex', new T.Uint16BufferAttribute(joints, 4));
+        template.geometry.setAttribute('skinWeight', new T.Float32BufferAttribute(weights, 4));
+      }
+      templates.set(key, template);
+    }
+    const template = templates.get(key)!;
+    const piece = skin ? new T.SkinnedMesh(template.geometry, template.material) : template.clone();
+    piece.name = template.name;
+    piece.castShadow = template.castShadow;
+    piece.receiveShadow = template.receiveShadow;
     if (!Array.isArray(piece.material)) piece.material.userData.__heroOrnament = true;
     ref.getWorldPosition(piece.position);
     pivot.attach(piece);
+    if (piece instanceof T.SkinnedMesh && skeleton) {
+      piece.bind(skeleton, piece.matrixWorld);
+      piece.frustumCulled = false;
+    }
   }
   if (head === 'astral' || head === 'crimson') mount(head, () => hat(head), 'Head', 'Head');
   if (closedHelm(head)) {
@@ -537,6 +584,7 @@ export function attachRegalia(root: T.Object3D, bones: Map<string, T.Bone>, conf
     () => (isRelic(style) ? makeCuirass(style, female, light) : mantle(style, female, light)),
     'neck_01',
     'spine_03',
+    !light && !isRelic(style),
   );
   const pants = root.getObjectByName('Part_Legs');
   if (config.legs === 'ranger' && pants instanceof T.SkinnedMesh) taperLegs(pants);

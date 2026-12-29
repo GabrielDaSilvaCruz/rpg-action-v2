@@ -452,7 +452,9 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
       if (dtMs < 33) return; // Cap previews at ~30 FPS to save GPU
       lastRenderTime = time;
       if (activeAnimControl) {
-        activeAnimControl.mixer.update(Math.min(0.08, dtMs / 1000));
+        const dt = Math.min(0.08, dtMs / 1000);
+        if (activeAnimControl.stepMixer) activeAnimControl.stepMixer(dt);
+        else activeAnimControl.mixer.update(dt);
       }
       if (!dragActive && autoRotate && !showFrontIndicator) {
         userYaw += 0.01;

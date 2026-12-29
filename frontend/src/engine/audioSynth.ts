@@ -103,7 +103,7 @@ class AudioSynth {
   // Contexto, mixagem final e reverberação
   // ===========================================================================
 
-  private ensureContext(): AudioContext | null {
+  private ensureContext(resume = true): AudioContext | null {
     if (this.muted || typeof window === 'undefined') return null;
     if (!this.ctx) {
       const AudioCtx =
@@ -114,7 +114,7 @@ class AudioSynth {
       this.buildMixer(this.ctx);
       this.applyListener();
     }
-    if (this.ctx.state === 'suspended') {
+    if (resume && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
     return this.ctx;
@@ -366,16 +366,23 @@ class AudioSynth {
   // Passos
   // ===========================================================================
 
-  private loadFootstepBuffer(size: FootstepSize): Promise<AudioBuffer | null> {
+  // Criar o AudioContext no primeiro passo bloqueia o quadro de movimento.
+  // Decodifique durante o carregamento sem iniciar reprodução automática.
+  public preloadFootsteps() {
+    const ctx = this.ensureContext(false);
+    if (!ctx) return;
+    for (const size of ['small', 'medium', 'large'] as const) {
+      void this.loadFootstepBuffer(size, ctx);
+    }
+  }
+
+  private loadFootstepBuffer(size: FootstepSize, ctx: AudioContext): Promise<AudioBuffer | null> {
     if (this.footstepBuffers[size]) {
       return Promise.resolve(this.footstepBuffers[size]!);
     }
     if (this.footstepLoading[size]) {
       return this.footstepLoading[size]!;
     }
-    const ctx = this.ensureContext();
-    if (!ctx) return Promise.resolve(null);
-
     const task = fetch(FOOTSTEP_URLS[size])
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -423,11 +430,7 @@ class AudioSynth {
     if (cached) {
       play(cached);
     } else {
-      // Pré-carrega os 3 tamanhos na primeira interação para zero latência nos próximos passos
-      (['small', 'medium', 'large'] as FootstepSize[]).forEach((s) => {
-        void this.loadFootstepBuffer(s);
-      });
-      void this.loadFootstepBuffer(size).then((buf) => {
+      void this.loadFootstepBuffer(size, ctx).then((buf) => {
         if (buf) play(buf);
       });
     }

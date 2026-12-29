@@ -53,6 +53,20 @@ class Profiles {
   }
 }
 
+// The trees on distant ridges are just a few pixels tall from the board.
+// Three overlapping skirts keep the silhouette without modelling every branch.
+export function buildRidgePine() {
+  const pine = new Profiles(randomStream(661));
+  pine.add(0, 0, [[-0.18, 0.19, 0x402a35], [1.25, 0.11, 0x694733]], 4);
+  for (let i = 0; i < 3; i++) {
+    const y = 0.58 + i * 0.93, w = 1.19 - i * 0.24;
+    pine.add(0, 0, [
+      [y, w, 0x17373c], [y + 0.39, w * 0.84, 0x396b51], [y + 1.82, 0, 0x98b956, 0.13],
+    ], 6, 0.38, 0.35, i * 0.43);
+  }
+  return pine.geometry();
+}
+
 export function buildGroveTree(pine: boolean) {
   const rand = randomStream(pine ? 783 : 27);
   const tree = new Profiles(rand);
@@ -210,5 +224,76 @@ export function buildHorizon(
       if (i === 0) watchtower(rock, x - dz * s * 1.64, height, z + dx * s * 1.64, s * 0.59, true);
     }
   }
+  // Break up long straight strips beyond the playable shoreline. All the
+  // outcrops and weathered standing stones share the existing bluff mesh.
+  const coast = randomStream(seed + 19);
+  for (const [nx, nz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const count = nx ? rows : cols;
+    let lastSite = -6;
+    for (let i = 1; i < count; i++) {
+      const bx = nx ? (nx > 0 ? cols - 1 : 0) : i;
+      const bz = nz ? (nz > 0 ? rows - 1 : 0) : i;
+      const water = isWater(bx, bz);
+      if (water === isWater(bx - Math.abs(nz), bz - Math.abs(nx)) || i - lastSite < 5) continue;
+      lastSite = i;
+      for (let j = 0; j < 9; j++) {
+        const depth = 3.4 + j * 1.69 + coast();
+        const spread = (water ? 1 : -1) * (Math.sin(j * 1.9) * 1.2 + coast() * 1.45);
+        const x = bx + nx * depth + Math.abs(nz) * (spread - 0.5);
+        const z = bz + nz * depth + Math.abs(nx) * (spread - 0.5);
+        const r = 0.63 + coast() * 1.25;
+        const h = sea + 0.26 + r * (0.42 + coast() * 0.68);
+        rock.add(x, z, [
+          [sea - 0.7, r * 1.24, 0x203744], [sea + 0.19, r, 0x394954],
+          [h - 0.18, r * 0.69, 0x655f65], [h, r * 0.56, turf], [h + 0.05, 0, cap],
+        ], 7, 0.54, 0.17, j);
+        if (j === 4 || j === 6) {
+          const top = h + (j === 4 ? 3.1 : 1.8);
+          const light = ash ? 0xff9647 : 0x76f6e1;
+          rock.add(x, z, [
+            [h - 0.3, 0.58, 0x2a313f], [top - 0.62, 0.37, 0x545361, 0.23],
+            [top - 0.54, 0.36, light, 0.25], [top - 0.42, 0.36, light, 0.26],
+            [top - 0.36, 0.42, 0x3e4459, 0.26], [top, 0, 0xb3a89b, 0.36],
+          ], 5, 0.17, 0.04, j);
+        } else if (!ash && j % 2) {
+          trees.push({ x, y: h, z, sc: 0.51 + coast() * 0.49, shade: coast() });
+        }
+      }
+    }
+  }
   return { bluffs: rock.geometry(), trees, ridges };
+}
+
+// One wind-animated spray, shared by the whole meadow. The same tip weight
+// at the stem and cup junction keeps them connected as the wind changes.
+export function buildWildflowers() {
+  const positions: number[] = [], colors: number[] = [], tips: number[] = [];
+  const paint = new THREE.Color();
+  function point(x: number, y: number, z: number, tint: number, tip: number) {
+    positions.push(x, y, z);
+    paint.setHex(tint);
+    colors.push(paint.r, paint.g, paint.b);
+    tips.push(tip);
+  }
+  for (const [x, z, h, tint] of [
+    [-0.06, 0.03, 0.36, 0xffefd2], [0.05, -0.07, 0.48, 0xb998ff], [0.08, 0.06, 0.32, 0xffb94a],
+  ]) {
+    point(x - 0.011, 0, z, 0x264f3d, 0);
+    point(x + 0.011, 0, z, 0x264f3d, 0);
+    point(x, h, z, 0x96b154, 1);
+    for (let i = 0; i < 5; i++) {
+      const a = tau * i / 5;
+      point(x, h, z, 0xeb903a, 1);
+      for (const angle of [a + 0.48, a - 0.48]) {
+        point(x + 0.047 * Math.cos(angle), h + 0.034 + 0.014 * Math.sin(angle),
+          z + 0.047 * Math.sin(angle), tint, 1);
+      }
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute('aTip', new THREE.Float32BufferAttribute(tips, 1));
+  geo.computeVertexNormals();
+  return geo;
 }

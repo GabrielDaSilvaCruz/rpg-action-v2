@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
+import type { GameHudMode } from './utils/gameHud';
 import { ROLL_SECONDS } from './utils/rollMotion';
 import { canAim, SPELLS, usesMagic } from './utils/archery';
 import {
@@ -367,6 +368,7 @@ export default function App() {
   );
   const [connected, setConnected] = useState(false);
 
+  const [gameHudMode, setGameHudMode] = useState<GameHudMode>('ready');
   const [toolMode, setToolMode] = useState<'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack' | 'game'>('interact');
   const toolModeRef = useRef(toolMode);
   /** Quando cada miniatura foi movida por este cliente (para não voltar com dado velho do servidor). */
@@ -5393,11 +5395,16 @@ export default function App() {
     [resolveReturnPortalOrigin]
   );
 
+  const showNearbyActions = !inLobby && !playerPhotoMode && !npcTalk && !adventureActivity &&
+    !doorTransition && !sheetMiniId && !roomState.combat?.active &&
+    (toolMode !== 'game' || gameHudMode === 'ready');
+  const visiblePortal = showNearbyActions ? activePortalPrompt : null;
+
   // Atalho de teclado: pressionar Enter quando estiver sobre um portal para entrar sem modal travando a tela
   useEffect(() => {
-    if (!activePortalPrompt) return;
+    if (!visiblePortal) return;
     const onPortalKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Enter') return;
+      if (e.repeat || e.key !== 'Enter') return;
       const el = document.activeElement;
       if (
         el instanceof HTMLInputElement ||
@@ -5408,11 +5415,11 @@ export default function App() {
         return;
       }
       e.preventDefault();
-      handleExecutePortalTeleport(activePortalPrompt.portal, activePortalPrompt.miniId);
+      handleExecutePortalTeleport(visiblePortal.portal, visiblePortal.miniId);
     };
     window.addEventListener('keydown', onPortalKeyDown);
     return () => window.removeEventListener('keydown', onPortalKeyDown);
-  }, [activePortalPrompt, handleExecutePortalTeleport]);
+  }, [visiblePortal, handleExecutePortalTeleport]);
 
   /** Alvo do Enter agora (NPC, cama ou levantar) para o personagem controlado. */
   const resolveInteractTarget = useCallback(
@@ -6023,13 +6030,13 @@ export default function App() {
     }
   }, [adventureActivity, gathering, canInteractWithEnter, sceneFilteredRoomState, selectedMiniId]);
 
-  // Prompt estilo Skyrim: recalcula quando alguém se move.
+  // Recalcula a partir da posição final, inclusive ao parar sem nova mensagem da sala.
   const interactTarget = useMemo(
     () =>
-      canInteractWithEnter && !npcTalk
+      canInteractWithEnter && showNearbyActions && !visiblePortal
         ? resolveInteractTarget(roomState, viewSceneId, selectedMiniId)
         : null,
-    [canInteractWithEnter, npcTalk, resolveInteractTarget, roomState, viewSceneId, selectedMiniId]
+    [canInteractWithEnter, showNearbyActions, visiblePortal, resolveInteractTarget, roomState, viewSceneId, selectedMiniId]
   );
 
   const handleSipHeldDrink = useCallback(
@@ -6099,7 +6106,7 @@ export default function App() {
       }
 
       if (gathering && e.key !== 'Enter') return;
-      if (e.key === '1' && document.querySelector('[data-spell-bar]:not([hidden])')) return;
+      if (toolModeRef.current === 'game' && gameHudMode === 'aiming') return;
       if ((e.key === 'g' || e.key === 'G') && !e.ctrlKey && !e.metaKey && !e.altKey && !roomStateRef.current.combat?.active) {
         const rs = roomStateRef.current;
         const sid = viewSceneIdRef.current;
@@ -6205,7 +6212,8 @@ export default function App() {
         }
       }
 
-      if (e.key !== 'Enter' || activePortalPrompt || roomStateRef.current.combat?.active) return;
+      if (e.key !== 'Enter' || activePortalPrompt || roomStateRef.current.combat?.active ||
+          (!showNearbyActions && !gathering && !npcTalk)) return;
 
       // No modo Interagir / Game, Enter fica reservado para interações próximas.
       e.preventDefault();
@@ -6220,7 +6228,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onTalkKeyDown, true);
     return () => window.removeEventListener('keydown', onTalkKeyDown, true);
-  }, [activePortalPrompt, canInteractWithEnter, gathering, npcTalk, runInteractTarget, handleSipHeldDrink, handleUpdateMini, userName]);
+  }, [activePortalPrompt, canInteractWithEnter, gameHudMode, showNearbyActions, gathering, npcTalk, runInteractTarget, handleSipHeldDrink, handleUpdateMini, userName]);
 
   const handleRollDiceRef = useRef<
     ((die: number, modifier?: number, count?: number, label?: string) => void) | null
@@ -6230,7 +6238,9 @@ export default function App() {
   const gpPollCtxRef = useRef({
     gathering,
     inLobby,
-    activePortalPrompt,
+    showNearbyActions,
+    gameHudMode,
+    activePortalPrompt: visiblePortal,
     npcTalk,
     showGamepadHelp,
     sheetMiniId,
@@ -6247,7 +6257,9 @@ export default function App() {
   gpPollCtxRef.current = {
     gathering,
     inLobby,
-    activePortalPrompt,
+    showNearbyActions,
+    gameHudMode,
+    activePortalPrompt: visiblePortal,
     npcTalk,
     showGamepadHelp,
     sheetMiniId,
@@ -6426,7 +6438,7 @@ export default function App() {
           }
 
           // X / □: INTERAGIR — Portal, Sentar, Deitar, Levantar, Falar, Pegar, Treinar, Beber
-          if (justPressed(2)) {
+          if (justPressed(2) && ctx.showNearbyActions && !bowAim) {
             if (ctx.activePortalPrompt) {
               ctx.handleExecutePortalTeleport(ctx.activePortalPrompt.portal, ctx.activePortalPrompt.miniId);
             } else {
@@ -6447,7 +6459,7 @@ export default function App() {
           }
 
           // B / ○: Levantar (se sentado/deitado) ou dar cambalhota/esquiva (roll) no Modo Game!
-          if (justPressed(1)) {
+          if (justPressed(1) && ctx.gameHudMode !== 'aiming') {
             const actor = resolveActiveActor();
             if (actor && (actor.pose === 'sitting' || actor.pose === 'lying')) {
               ctx.runInteractTarget();
@@ -7122,6 +7134,7 @@ export default function App() {
           sendWs({ type: 'bow:shoot', payload });
         }}
         onGameClick={gathering ? runInteractTarget : handleGameClick}
+        onGameHudChange={setGameHudMode}
         onGameManualMove={() => {
           gameOrderRef.current = null;
           cancelPendingRest();
@@ -7222,7 +7235,7 @@ export default function App() {
       })()}
 
       {!inLobby && toolMode === 'game' && selectedMiniId && roomState.miniatures[selectedMiniId] && !roomState.miniatures[selectedMiniId].isPropOnly && (
-        <SurvivalHud mini={roomState.miniatures[selectedMiniId]} />
+        <SurvivalHud mini={roomState.miniatures[selectedMiniId]} compact={gameHudMode !== 'ready'} />
       )}
 
       {pickupBanner && (
@@ -7231,7 +7244,7 @@ export default function App() {
         </div>
       )}
 
-      {interactTarget && !gathering && !activePortalPrompt && !doorTransition && !roomState.combat?.active && (
+      {interactTarget && (
         <InteractPrompt
           target={
             interactTarget.kind === 'pickup'
@@ -7335,7 +7348,7 @@ export default function App() {
       )}
 
       {/* Indicador discreto quando há um controle de videogame conectado */}
-      {!inLobby && gamepadStatus.connected && (
+      {!inLobby && gamepadStatus.connected && (toolMode !== 'game' || gameHudMode === 'ready') && (
         <div className="fixed left-4 bottom-16 z-[52] flex flex-col items-start gap-2">
           {showGamepadHelp && (
             <div className="w-[min(20rem,calc(100vw-2rem))] max-h-[65dvh] overflow-y-auto rounded-xl border border-[#c4a363]/55 bg-[#10141c]/96 p-3 text-[11px] text-[#e8ddc2] shadow-2xl">
@@ -7405,7 +7418,7 @@ export default function App() {
 
       {!inLobby &&
         !roomState.combat?.active &&
-        canInteractWithEnter &&
+        canInteractWithEnter && showNearbyActions && !visiblePortal &&
         (!interactTarget || interactTarget.kind !== 'stand') &&
         (() => {
           const minis = Object.values(roomState.miniatures || {});
@@ -7779,7 +7792,8 @@ export default function App() {
           onDeleteSavedActor={handleDeleteSavedActor}
           onExportActor={handleExportActor}
           onImportActor={handleImportActor}
-          activePortalPrompt={activePortalPrompt}
+          activePortalPrompt={visiblePortal}
+          portalActionKey={gamepadStatus.inputMode === 'gamepad' ? gpLabels.actionX : 'Enter'}
           onConfirmPortalTeleport={() => {
             if (activePortalPrompt) {
               handleExecutePortalTeleport(activePortalPrompt.portal, activePortalPrompt.miniId);
@@ -7836,19 +7850,21 @@ export default function App() {
   );
 }
 
-const SurvivalHud: FC<{ mini: MiniatureData }> = ({ mini }) => {
+const SurvivalHud: FC<{ mini: MiniatureData; compact: boolean }> = ({ mini, compact }) => {
   const hunger = Math.max(0, Math.min(100, mini.survival?.hunger ?? 100));
   const energy = Math.max(0, Math.min(100, mini.survival?.energy ?? 100));
   const health = Math.max(0, Math.min(100, Math.round(((mini.hp || 0) / Math.max(1, mini.maxHp || 1)) * 100)));
   const meter = (label: string, value: number, color: string, icon: string) => (
-    <div className="mb-2 last:mb-0">
-      <div className="mb-1 flex items-center justify-between gap-3 text-[10px]"><span>{icon} {label}</span><b>{Math.round(value)}%</b></div>
+    <div className="mb-2 last:mb-0" data-meter title={label}>
+      <div className="mb-1 flex items-center justify-between gap-3 text-[10px]" data-meter-label>
+        <span>{icon} <span className="meter-name">{label}</span></span><b>{Math.round(value)}%</b>
+      </div>
       <div className="h-1.5 overflow-hidden rounded-full bg-black/55"><div className={`h-full ${color} transition-[width] duration-500`} style={{ width: `${value}%` }} /></div>
     </div>
   );
   return (
-    <div className="pointer-events-none fixed left-4 bottom-20 z-[46] w-44 rounded-xl border border-amber-700/40 bg-[#0d1318]/90 px-3 py-2 text-stone-200 shadow-xl backdrop-blur-sm">
-      <div className="mb-2 flex items-center justify-between border-b border-stone-700/70 pb-1.5">
+    <div data-compact={compact} className="survival-hud pointer-events-none fixed left-4 bottom-24 z-[46] w-44 rounded-xl border border-amber-700/40 bg-[#0d1318]/90 px-3 py-2 text-stone-200 shadow-xl backdrop-blur-sm">
+      <div data-meter-title className="mb-2 flex items-center justify-between border-b border-stone-700/70 pb-1.5">
         <span className="text-[10px] font-bold uppercase tracking-[.16em] text-amber-200">Sobrevivência</span>
         <span className="max-w-20 truncate text-[9px] text-stone-500">{mini.name}</span>
       </div>

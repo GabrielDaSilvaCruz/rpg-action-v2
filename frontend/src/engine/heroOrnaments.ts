@@ -13,13 +13,18 @@ export class Ornament {
   private pieces: THREE.BufferGeometry[] = [];
 
   add(geometry: THREE.BufferGeometry, color: number, at: Point = [0, 0, 0], rot: Point = [0, 0, 0]) {
-    const geo = geometry.index ? geometry.toNonIndexed() : geometry;
+    // mergeGeometries exige índices em todas as peças ou em nenhuma.
+    // Preserve os vértices compartilhados das superfícies, inclusive no skinning.
+    const geo = geometry;
+    if (!geo.index) geo.setIndex(Array.from({ length: geo.attributes.position.count }, (_, i) => i));
     geo.rotateX(rot[0]).rotateY(rot[1]).rotateZ(rot[2]).translate(...at);
     geo.deleteAttribute('uv');
-    const rgb = new THREE.Color(color);
-    const colors = new Float32Array(geo.attributes.position.count * 3);
-    for (let i = 0; i < colors.length; i += 3) rgb.toArray(colors, i);
-    if (!geo.hasAttribute('color')) geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    if (!geo.hasAttribute('color')) {
+      const rgb = new THREE.Color(color);
+      const colors = new Float32Array(geo.attributes.position.count * 3);
+      for (let i = 0; i < colors.length; i += 3) rgb.toArray(colors, i);
+      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    }
     this.pieces.push(geo);
   }
 

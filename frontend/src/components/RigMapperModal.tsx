@@ -1263,7 +1263,9 @@ export const RigMapperModal: React.FC<RigMapperModalProps> = ({
       const dt = Math.min(clock.getDelta(), 0.05);
       controls.update();
       if (stepRef.current === 'preview' && animControlRef.current) {
-        animControlRef.current.mixer.update(dt);
+        const ctl = animControlRef.current;
+        if (ctl.stepMixer) ctl.stepMixer(dt);
+        else ctl.mixer.update(dt);
       }
       renderer.render(scene, camera);
     };

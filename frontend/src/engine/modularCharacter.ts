@@ -567,6 +567,7 @@ function loadModularTexture(url: string): Promise<THREE.Texture> {
 interface UalBundle {
   clips: THREE.AnimationClip[];
   pelvisRestLen: number;
+  retargeted: Map<string, THREE.AnimationClip[]>;
 }
 
 let cachedUalBundlePromise: Promise<UalBundle | null> | null = null;
@@ -588,7 +589,7 @@ async function loadUalBundle(
             if (len > 0.2) pelvisRestLen = len;
           }
         });
-        return { clips, pelvisRestLen };
+        return { clips, pelvisRestLen, retargeted: new Map() };
       } catch (err) {
         console.warn('[ModularCharacter] Falha ao carregar UAL animations:', err);
         cachedUalBundlePromise = null;
@@ -633,6 +634,12 @@ function buildRetargetedClips(
   );
   const hasShieldLeft = Boolean(config.leftHandWeapon && config.leftHandWeapon.startsWith('shield_'));
   const hasTorch = config.rightHandWeapon === 'torch' || config.leftHandWeapon === 'torch';
+
+  // As trilhas são imutáveis. Cada ator tem seu próprio mixer e seus
+  // próprios pesos, mas não precisa copiar os mesmos milhares de keyframes.
+  const cacheKey = [pelvisRatio, hasMeleeRight, hasShieldLeft, hasTorch, ...validBoneNames].join('|');
+  const cached = bundle.retargeted.get(cacheKey);
+  if (cached) return cached;
 
   // Escolhe os clipes ideais com nomes semanticos para o mixer do modelNormalizer.ts
   const clipByName = new Map<string, THREE.AnimationClip>();
@@ -735,6 +742,7 @@ function buildRetargetedClips(
   const sit = result.find(clip => clip.name === 'Sit_Enter');
   const rest = result.find(clip => clip.name === 'Lay_To_Idle');
   if (sit && rest) result.push(makeBedClip(sit, rest));
+  bundle.retargeted.set(cacheKey, result);
   return result;
 }
 
@@ -744,10 +752,21 @@ function buildRetargetedClips(
 function rebindSkinnedMeshToTarget(
   skinned: THREE.SkinnedMesh,
   targetBoneByName: Map<string, THREE.Bone>,
-  targetParent: THREE.Object3D
+  targetParent: THREE.Object3D,
+  body: THREE.Skeleton | undefined
 ) {
   const srcSkeleton = skinned.skeleton;
   if (!srcSkeleton) return;
+
+  // As peças modulares estão nas mesmas coordenadas de repouso do corpo.
+  // Usar as inversas do kit com ossos do corpo deslocava a roupa já na pose inicial.
+  if (body && body.bones.length === srcSkeleton.bones.length &&
+      body.bones.every((bone, i) => bone.name === srcSkeleton.bones[i].name)) {
+    targetParent.add(skinned);
+    skinned.bind(body, skinned.bindMatrix);
+    skinned.frustumCulled = false;
+    return;
+  }
 
   const newBones: THREE.Bone[] = [];
   const newInverses: THREE.Matrix4[] = [];
@@ -1030,12 +1049,19 @@ export async function assembleQuaterniusCharacter(
 
   // Mapeia os 65 ossos vivos e o container onde ficam os SkinnedMeshes do personagem
   const targetBoneByName = new Map<string, THREE.Bone>();
+  const torso = charRoot.getObjectByName('Base_Torso');
+  const body = torso instanceof THREE.SkinnedMesh ? torso.skeleton : undefined;
   let meshContainer: THREE.Object3D = charRoot;
   charRoot.traverse((obj) => {
     if ((obj as THREE.Bone).isBone) {
       targetBoneByName.set(obj.name, obj as THREE.Bone);
     }
     if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
+      // SkeletonUtils cria uma cópia por malha mesmo quando o GLB usa um único rig.
+      if (body && obj instanceof THREE.SkinnedMesh &&
+          obj.skeleton.bones.length === body.bones.length &&
+          obj.skeleton.bones.every((bone, i) => bone === body.bones[i] &&
+            obj.skeleton.boneInverses[i].equals(body.boneInverses[i]))) obj.skeleton = body;
       // Evita que o corpo base do personagem pisque/suma ao correr ou girar a câmera perto do ombro
       obj.frustumCulled = false;
       if (obj.parent) {
@@ -1124,14 +1150,11 @@ export async function assembleQuaterniusCharacter(
       loadAssetFn(kitUrl),
       loadModularTexture(texUrl).catch(() => null),
     ]);
-    const kitClone = cloneSkinnedObject(kitRaw);
-    const toAttach: THREE.SkinnedMesh[] = [];
-    kitClone.traverse((ch) => {
-      if ((ch as THREE.SkinnedMesh).isSkinnedMesh && partNames.has(ch.name)) {
-        toAttach.push(ch as THREE.SkinnedMesh);
-      }
-    });
-    for (const partMesh of toAttach) {
+    // As peças serão vinculadas ao corpo. Evite clonar todos os ossos e
+    // acessórios descartados a cada montagem ou troca de equipamento.
+    kitRaw.traverse((ch) => {
+      if (!(ch instanceof THREE.SkinnedMesh) || !partNames.has(ch.name)) return;
+      const partMesh = ch.clone(false);
       const dye = partMesh.name === 'Part_Body' || partMesh.name === 'Part_Arms'
         ? config.tunicTint : partMesh.name === 'Part_Legs' ? config.legTint : undefined;
       applyMaterialVariant(partMesh, variantTex, dye ? undefined : config.armorTint, config.metallicArmor);
@@ -1142,8 +1165,8 @@ export async function assembleQuaterniusCharacter(
         }
       }
       if (isRelic(config.regalia)) finishRelicPart(partMesh, config.regalia);
-      rebindSkinnedMeshToTarget(partMesh, targetBoneByName, meshContainer);
-    }
+      rebindSkinnedMeshToTarget(partMesh, targetBoneByName, meshContainer, body);
+    });
   };
 
   // 4. Carrega em paralelo: kits de armadura, cabelo, barba, armas e biblioteca UAL
@@ -1152,43 +1175,19 @@ export async function assembleQuaterniusCharacter(
     attachOutfitKit('peasant', wantedPeasantParts, config.peasantVariant || 1),
   ];
 
-  // Cabelo modular (oculto se estiver usando capuz)
+  const attachHair = (raw: THREE.Object3D) => {
+    raw.traverse((ch) => {
+      if (ch instanceof THREE.SkinnedMesh) {
+        rebindSkinnedMeshToTarget(ch.clone(false), targetBoneByName, meshContainer, body);
+      }
+    });
+  };
   if (hasCustomHair && !config.hood) {
     const hairOpt = QUATERNIUS_HAIRS.find((h) => h.id === config.hair);
-    if (hairOpt?.url) {
-      tasks.push(
-        loadAssetFn(hairOpt.url)
-          .then((hairRaw) => {
-            const hClone = cloneSkinnedObject(hairRaw);
-            const meshes: THREE.SkinnedMesh[] = [];
-            hClone.traverse((ch) => {
-              if ((ch as THREE.SkinnedMesh).isSkinnedMesh) meshes.push(ch as THREE.SkinnedMesh);
-            });
-            for (const m of meshes) {
-              rebindSkinnedMeshToTarget(m, targetBoneByName, meshContainer);
-            }
-          })
-          .catch(() => {})
-      );
-    }
+    if (hairOpt?.url) tasks.push(loadAssetFn(hairOpt.url).then(attachHair).catch(() => {}));
   }
-
-  // Barba modular
   if (config.beard) {
-    tasks.push(
-      loadAssetFn(`${QUATERNIUS_BASE_PATH}/hair/hair_beard.glb`)
-        .then((beardRaw) => {
-          const bClone = cloneSkinnedObject(beardRaw);
-          const meshes: THREE.SkinnedMesh[] = [];
-          bClone.traverse((ch) => {
-            if ((ch as THREE.SkinnedMesh).isSkinnedMesh) meshes.push(ch as THREE.SkinnedMesh);
-          });
-          for (const m of meshes) {
-            rebindSkinnedMeshToTarget(m, targetBoneByName, meshContainer);
-          }
-        })
-        .catch(() => {})
-    );
+    tasks.push(loadAssetFn(`${QUATERNIUS_BASE_PATH}/hair/hair_beard.glb`).then(attachHair).catch(() => {}));
   }
 
   const weaponSlots: WeaponAttachmentSlot[] = [];

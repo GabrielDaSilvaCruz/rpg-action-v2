@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   BaseStyle,
   BuiltinMiniKind,
@@ -842,6 +843,7 @@ function createStylizedFlameMaterial(opts: {
       uniform float uSwayScale;
       varying float vH;
       varying float vAngle;
+      varying float vTime;
       varying vec3 vNormalView;
       varying vec3 vViewDir;
 
@@ -852,6 +854,11 @@ function createStylizedFlameMaterial(opts: {
         vAngle = atan(p.z, p.x);
 
         float t = uTime * uSpeed + uPhase;
+        #ifdef USE_INSTANCING
+          float id = float(gl_InstanceID);
+          t += uTime * mod(id, 3.0) * 0.25 + (id + 1.0) * 1.9;
+        #endif
+        vTime = t;
         float swayPow = pow(h, 1.35) * uSwayScale;
         float swayX = (sin(t * 2.1 + h * 5.6) * 0.19 + sin(t * 3.9 - h * 9.0 + 1.3) * 0.08) * swayPow;
         float swayZ = (cos(t * 1.8 + h * 4.9 + 0.7) * 0.17 + cos(t * 3.3 - h * 7.8) * 0.07) * swayPow;
@@ -862,8 +869,15 @@ function createStylizedFlameMaterial(opts: {
         p.z = p.z * breathe + swayZ;
         p.y = p.y * stretch;
 
-        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
-        vNormalView = normalize(normalMatrix * normal);
+        vec4 local = vec4(p, 1.0);
+        vec3 n = normal;
+        #ifdef USE_INSTANCING
+          local = instanceMatrix * local;
+          mat3 basis = mat3(instanceMatrix);
+          n = basis * (n / vec3(dot(basis[0], basis[0]), dot(basis[1], basis[1]), dot(basis[2], basis[2])));
+        #endif
+        vec4 mvPos = modelViewMatrix * local;
+        vNormalView = normalize(normalMatrix * n);
         vViewDir = normalize(-mvPos.xyz);
         gl_Position = projectionMatrix * mvPos;
       }
@@ -875,11 +889,12 @@ function createStylizedFlameMaterial(opts: {
       uniform float uIsCore;
       varying float vH;
       varying float vAngle;
+      varying float vTime;
       varying vec3 vNormalView;
       varying vec3 vViewDir;
 
       void main() {
-        float t = uTime * uSpeed + uPhase;
+        float t = vTime;
         // Turbulência orgânica subindo pela chama (recorta línguas vivas de fogo!)
         float w1 = sin(vAngle * 3.0 + vH * 8.5 - t * 4.6);
         float w2 = sin(vAngle * 5.0 - vH * 12.0 - t * 6.2 + 1.7);
@@ -1023,24 +1038,23 @@ function createStylizedFlameGroup(opts: {
   flameGroup.add(coreMesh);
 
   // 3) Línguas secundárias laterais em torno da base (volume 3D real em todos os ângulos!)
+  const tongues = new THREE.InstancedMesh(geo, createStylizedFlameMaterial({
+    phase: opts.seed, speed: 1.7, swayScale: 1.18,
+  }), opts.tongues);
+  const subMesh = new THREE.Object3D();
   for (let i = 0; i < opts.tongues; i++) {
     const angle = (i / opts.tongues) * Math.PI * 2 + opts.seed * 0.4;
     const dist = opts.radius * 0.48;
     const subH = opts.height * (0.62 + ((i * 29) % 30) / 100);
     const subR = opts.radius * (0.58 + ((i * 17) % 18) / 100);
-    const subMat = createStylizedFlameMaterial({
-      phase: opts.seed + (i + 1) * 1.9,
-      speed: 1.7 + (i % 3) * 0.25,
-      isCore: false,
-      swayScale: 1.18,
-    });
-    const subMesh = new THREE.Mesh(geo, subMat);
     subMesh.scale.set(subR, subH, subR);
     subMesh.position.set(Math.cos(angle) * dist, 0.0, Math.sin(angle) * dist);
     subMesh.rotation.z = -Math.cos(angle) * 0.16;
     subMesh.rotation.x = Math.sin(angle) * 0.16;
-    flameGroup.add(subMesh);
+    subMesh.updateMatrix();
+    tongues.setMatrixAt(i, subMesh.matrix);
   }
+  flameGroup.add(tongues);
 
   // 4) Faíscas/brasas luminosas subindo
   if (opts.sparks > 0) {
@@ -1130,6 +1144,42 @@ function getSharedPropPalette(textures: {
   };
   sharedPropPaletteCache.set(key, palette);
   return palette;
+}
+
+// Só agrupa peças opacas do mesmo objeto. A unidade de seleção, rotação,
+// remoção e colisão continua sendo o objeto colocado pelo mestre.
+function mergePropParts(group: THREE.Group) {
+  const batches = new Map<THREE.Material, THREE.Mesh[]>();
+  for (const part of group.children) {
+    if (!(part instanceof THREE.Mesh) || part.children.length || part instanceof THREE.InstancedMesh ||
+        !(part.material instanceof THREE.MeshStandardMaterial) || part.material.transparent) continue;
+    const batch = batches.get(part.material) ?? [];
+    batch.push(part);
+    batches.set(part.material, batch);
+  }
+  for (const [material, parts] of batches) {
+    if (parts.length < 2) continue;
+    const geometries = parts.map(part => {
+      part.updateMatrix();
+      const geo = part.geometry.clone().applyMatrix4(part.matrix);
+      if (!geo.index) geo.setIndex(Array.from({ length: geo.attributes.position.count }, (_, i) => i));
+      return geo;
+    });
+    const merged = mergeGeometries(geometries, false);
+    if (!merged) continue;
+    group.remove(...parts);
+    group.add(new THREE.Mesh(merged, material));
+  }
+}
+
+export function disposeTerrainProp(group: THREE.Object3D) {
+  group.traverse(part => {
+    if (!(part instanceof THREE.Mesh || part instanceof THREE.Points || part instanceof THREE.Line)) return;
+    if (part instanceof THREE.InstancedMesh) part.dispose();
+    if (part.geometry !== cachedFlameTeardropGeo) part.geometry.dispose();
+    const materials = Array.isArray(part.material) ? part.material : [part.material];
+    for (const mat of materials) if (!mat.userData.__sharedMaterial) mat.dispose();
+  });
 }
 
 export function createTerrainProp(
@@ -1739,8 +1789,10 @@ export function createTerrainProp(
     }
   }
 
+  mergePropParts(group);
+  group.userData.isTerrainProp = true;
   group.traverse((child) => {
-    if ((child as THREE.Mesh).isMesh) {
+    if (child instanceof THREE.Mesh && !(child.material instanceof THREE.ShaderMaterial)) {
       child.castShadow = true;
       child.receiveShadow = true;
     }

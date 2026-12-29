@@ -1,3 +1,4 @@
+import { prewarmWorldModel, worldAssetPath, worldTextures } from './worldAssets';
 import { ROLL_SECONDS } from '../utils/rollMotion';
 import * as THREE from 'three';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
@@ -193,7 +194,14 @@ function downscaleOversizedTextures(root: THREE.Object3D, maxDim = MAX_MODEL_TEX
 let texHashCanvas: HTMLCanvasElement | null = null;
 let texHashCtx: CanvasRenderingContext2D | null = null;
 
-function computeTextureFingerprint(texture: THREE.Texture): string | null {
+function computeTextureFingerprint(texture: THREE.Texture, prepared: boolean): string | null {
+  // The build already hashed the original pixels. Avoid a synchronous
+  // GPU readback and millions of JS operations for each furniture texture.
+  if (prepared && /^atlas-[a-f0-9]{24}$/.test(texture.name)) {
+    return [texture.name, texture.colorSpace, texture.flipY, texture.wrapS, texture.wrapT,
+      texture.minFilter, texture.magFilter, texture.channel, texture.rotation,
+      texture.repeat.x, texture.repeat.y, texture.offset.x, texture.offset.y].join(':');
+  }
   if (typeof document === 'undefined') return null;
   const img = texture.image as
     | (CanvasImageSource & { width?: number; height?: number })
@@ -273,7 +281,7 @@ function evictUnreferencedSharedTextures(): void {
  * diferentes que carregam o mesmo atlas/textura (arvores, paredes, props, armas),
  * evitando uploads repetidos na GPU.
  */
-function shareTexturesAcrossModelLods(root: THREE.Object3D, cacheKey: string) {
+function shareTexturesAcrossModelLods(root: THREE.Object3D, cacheKey: string, prepared: boolean) {
   const canonicalAssetKey = canonicalModelCacheKey(cacheKey);
   const textureOrdinals = new Map<THREE.Texture, number>();
   const bindings: Array<{
@@ -302,12 +310,12 @@ function shareTexturesAcrossModelLods(root: THREE.Object3D, cacheKey: string) {
 
   const replacements = new Map<THREE.Texture, THREE.Texture>();
   for (const [texture, ordinal] of textureOrdinals) {
-    const fingerprint = computeTextureFingerprint(texture);
+    const fingerprint = computeTextureFingerprint(texture, prepared);
     const sharedKey = fingerprint || `${canonicalAssetKey}::texture:${ordinal}`;
     const existing = sharedTextureCache.get(sharedKey);
     if (existing) {
       existing.canonicalAssetKeys.add(canonicalAssetKey);
-      replacements.set(texture, existing.texture);
+      if (texture !== existing.texture) replacements.set(texture, existing.texture);
     } else {
       texture.userData.__sharedTextureKey = sharedKey;
       sharedTextureCache.set(sharedKey, {
@@ -330,7 +338,7 @@ function shareTexturesAcrossModelLods(root: THREE.Object3D, cacheKey: string) {
   }
 }
 const objLoader = new OBJLoader();
-const gltfLoader = new GLTFLoader();
+const gltfLoader = new GLTFLoader().register(worldTextures);
 const dracoLoader = new DRACOLoader();
 dracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
 gltfLoader.setDRACOLoader(dracoLoader);
@@ -651,7 +659,7 @@ export async function prewarmAssetBytes(
         continue;
       }
       const ep = resolveAssetEndpoint(item.assetId, item.remoteUrl);
-      const cacheKey = resolveDiskCacheEndpoint(ep);
+      const cacheKey = worldAssetPath(ep) ?? resolveDiskCacheEndpoint(ep);
       if (cacheKey && !seen.has(cacheKey)) {
         seen.add(cacheKey);
         endpoints.push(cacheKey);
@@ -665,6 +673,10 @@ export async function prewarmAssetBytes(
     while (cursor < endpoints.length) {
       const ep = endpoints[cursor++];
       try {
+        if (ep.startsWith('/world/')) {
+          await prewarmWorldModel(ep);
+          continue;
+        }
         const already = await cache.match(ep);
         if (already) continue;
         const res = await fetch(ep);
@@ -827,7 +839,7 @@ export async function parseRawModel(
         );
       });
       downscaleOversizedTextures(parsed);
-      if (cacheKey) shareTexturesAcrossModelLods(parsed, cacheKey);
+      if (cacheKey) shareTexturesAcrossModelLods(parsed, cacheKey, resourcePath === '/world/');
     } else {
       throw new Error(`Formato nao suportado: ${format}`);
     }
@@ -925,8 +937,18 @@ export async function loadAndParseAsset(
       const cachedAfterWait = parsedModelCache.get(cacheKey);
       if (cachedAfterWait) return cachedAfterWait;
 
-      const buf = await fetchAssetBuffer(assetId, remoteUrl);
       const endpoint = resolveAssetEndpoint(assetId, remoteUrl);
+      const prepared = worldAssetPath(endpoint);
+      if (prepared) {
+        try {
+          const response = await fetch(prepared);
+          if (!response.ok) throw new Error(prepared);
+          return await parseRawModel('gltf', await response.arrayBuffer(), cacheKey, '/world/');
+        } catch (error) {
+          console.warn('Usando o modelo original de', endpoint, error);
+        }
+      }
+      const buf = await fetchAssetBuffer(assetId, remoteUrl);
       const slashIdx = endpoint.lastIndexOf('/');
       const resourcePath = slashIdx >= 0 ? endpoint.slice(0, slashIdx + 1) : '';
       return await parseRawModel(format, buf, cacheKey, resourcePath);
@@ -970,6 +992,7 @@ export interface MiniAnimationControl {
   getSitEnterProgress?: () => number;
   getSitExitProgress?: () => number;
   isDancing?: () => boolean;
+  isIdle?: () => boolean;
   isWalking: boolean;
   isTalking: boolean;
   setWalking: (walking: boolean) => void;
@@ -1236,6 +1259,7 @@ export function normalizeAndDimensionModel(
         let hitstopTimer = 0;
         let turnRateSmooth = 0;
         let targetTurnRate = 0;
+        let lean = 0;
 
         // Ossos para olhar na curva e inclinação de corrida (só no rig Quaternius, cujos clipes animam esses ossos a cada frame)
         let headBone: THREE.Bone | null = null;
@@ -1251,6 +1275,13 @@ export function normalizeAndDimensionModel(
             if (!spineBone && n === 'spine_02') spineBone = bone;
           });
         }
+        // O mixer não reescreve trilhas constantes. Remova a camada do
+        // quadro anterior antes de aplicar outra inclinação ou rotação.
+        const procBones: { bone: THREE.Bone; pose: THREE.Quaternion }[] = [];
+        for (const bone of [spineBone, neckBone, headBone]) {
+          if (bone) procBones.push({ bone, pose: new THREE.Quaternion() });
+        }
+        let hasProceduralPose = false;
         const procQ = new THREE.Quaternion();
         const procEuler = new THREE.Euler(0, 0, 0, 'YXZ');
         let walkScale = 1;
@@ -1305,18 +1336,43 @@ export function normalizeAndDimensionModel(
         };
         const isLocomotion = (a: THREE.AnimationAction | null) =>
           a === walkAction || a === runAction || a === sprintAction || a === crouchWalkAction;
+        // A aceleração pode passar por andar, trotar e correr antes do fim
+        // de uma única transição. Preserve a mistura em vez de reiniciar cada
+        // clipe com peso 1, o que dava um tranco na cabeça e nos acessórios.
+        const gaitActions = new Set([idleAction, walkAction, runAction, sprintAction, crouchWalkAction]);
+        const gaitFrom = new Map<THREE.AnimationAction, number>();
+        let gaitElapsed = 0;
+        let gaitDuration = 0;
         const transition = (duration: number) => {
           const next = resolveAction();
           if (next === currentAction) return;
-          if (next) {
+          if (rawObject.userData.__isQuaterniusModular && currentAction && next &&
+              gaitActions.has(currentAction) && gaitActions.has(next)) {
+            gaitFrom.clear();
+            for (const action of gaitActions) {
+              if (action?.isRunning()) gaitFrom.set(action, action.getEffectiveWeight());
+            }
+            if (!gaitFrom.has(next)) {
+              next.reset().setEffectiveWeight(0).play();
+              if (isLocomotion(currentAction) && isLocomotion(next)) {
+                next.time = currentAction.time / currentAction.getClip().duration * next.getClip().duration;
+              }
+              gaitFrom.set(next, 0);
+            }
+            next.setEffectiveTimeScale(speedOf(next));
+            gaitElapsed = 0;
+            gaitDuration = duration;
+          } else if (next) {
             const ts = speedOf(next);
             const warp = isLocomotion(currentAction) && isLocomotion(next);
             next.reset().setEffectiveTimeScale(ts).setEffectiveWeight(1);
-            if (ts < 0) {
-              next.time = next.getClip().duration;
-            }
+            if (ts < 0) next.time = next.getClip().duration;
             next.play();
-            if (currentAction) currentAction.crossFadeTo(next, duration, warp);
+            if (gaitFrom.size) {
+              for (const action of gaitFrom.keys()) action.fadeOut(duration);
+              gaitFrom.clear();
+              next.fadeIn(duration);
+            } else if (currentAction) currentAction.crossFadeTo(next, duration, warp);
           } else if (currentAction) {
             currentAction.fadeOut(duration);
           }
@@ -1372,6 +1428,7 @@ export function normalizeAndDimensionModel(
             return 1;
           },
           isDancing: () => !!danceAction && oneShot === danceAction,
+          isIdle: () => !!idleAction && currentAction === idleAction && !oneShot && !gaitFrom.size,
           get isWalking() {
             return walkingState;
           },
@@ -1397,6 +1454,7 @@ export function normalizeAndDimensionModel(
           setRunning(running: boolean) {
             if (running === runningState) return;
             runningState = running;
+            if (!running) sprintingState = false;
             if (walkingState) transition(0.28);
           },
           setLocomotionSpeed(cellsPerSec: number) {
@@ -1421,6 +1479,19 @@ export function normalizeAndDimensionModel(
             targetTurnRate = Math.max(-4.5, Math.min(4.5, radPerSec || 0));
           },
           stepMixer(dt: number) {
+            if (hasProceduralPose) {
+              for (const { bone, pose } of procBones) bone.quaternion.copy(pose);
+              hasProceduralPose = false;
+            }
+            if (gaitFrom.size) {
+              gaitElapsed += dt;
+              const t = THREE.MathUtils.smoothstep(gaitElapsed, 0, gaitDuration);
+              for (const [action, from] of gaitFrom) {
+                action.setEffectiveWeight(THREE.MathUtils.lerp(from, action === currentAction ? 1 : 0, t));
+                if (t === 1 && action !== currentAction) action.stop();
+              }
+              if (t === 1) gaitFrom.clear();
+            }
             if (hitstopTimer > 0) {
               hitstopTimer = Math.max(0, hitstopTimer - dt);
               mixer.update(dt * 0.12);
@@ -1436,10 +1507,15 @@ export function normalizeAndDimensionModel(
             }
             if (!spineBone) return;
             turnRateSmooth += (targetTurnRate - turnRateSmooth) * (1 - Math.exp(-9 * dt));
-            const cleanTurnRate = Math.abs(turnRateSmooth) < 0.12 ? 0 : turnRateSmooth;
+            const cleanTurnRate = Math.sign(turnRateSmooth) * Math.max(0, Math.abs(turnRateSmooth) - 0.12);
             const yawLook = THREE.MathUtils.clamp(cleanTurnRate * 0.14, -0.34, 0.34);
-            const lean = walkingState && sprintingState ? 0.11 : walkingState && runningState ? 0.055 : 0;
+            const targetLean = (sprintAction?.isRunning() ? sprintAction.getEffectiveWeight() * 0.11 : 0)
+              + (runAction?.isRunning() ? runAction.getEffectiveWeight() * 0.055 : 0);
+            lean = THREE.MathUtils.damp(lean, targetLean, 14, dt);
             const bank = walkingState ? THREE.MathUtils.clamp(-cleanTurnRate * 0.045, -0.11, 0.11) : 0;
+            if (lean < 0.0001 && !yawLook) return;
+            for (const { bone, pose } of procBones) pose.copy(bone.quaternion);
+            hasProceduralPose = true;
             procEuler.set(lean, yawLook * 0.25, bank);
             spineBone.quaternion.multiply(procQ.setFromEuler(procEuler));
             if (neckBone) {
