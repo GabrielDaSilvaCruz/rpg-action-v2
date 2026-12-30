@@ -449,7 +449,8 @@ function coat(legs: T.SkinnedMesh, style: Regalia, female: boolean, short: boole
   const panels = new T.SkinnedMesh(mesh.geometry, mesh.material);
   panels.name = 'Abas';
   panels.frustumCulled = false;
-  panels.castShadow = panels.receiveShadow = true;
+  panels.castShadow = false;
+  panels.receiveShadow = true;
   panels.bind(legs.skeleton, legs.bindMatrix);
   legs.parent?.add(panels);
 }
@@ -512,14 +513,14 @@ export function attachRegalia(root: T.Object3D, bones: Map<string, T.Bone>, conf
     const template = templates.get(key)!;
     const piece = skin ? new T.SkinnedMesh(template.geometry, template.material) : template.clone();
     piece.name = template.name;
-    piece.castShadow = template.castShadow;
-    piece.receiveShadow = template.receiveShadow;
+    piece.castShadow = false;
+    piece.receiveShadow = true;
+    piece.frustumCulled = false;
     if (!Array.isArray(piece.material)) piece.material.userData.__heroOrnament = true;
     ref.getWorldPosition(piece.position);
     pivot.attach(piece);
     if (piece instanceof T.SkinnedMesh && skeleton) {
       piece.bind(skeleton, piece.matrixWorld);
-      piece.frustumCulled = false;
     }
   }
   if (head === 'astral' || head === 'crimson') mount(head, () => hat(head), 'Head', 'Head');

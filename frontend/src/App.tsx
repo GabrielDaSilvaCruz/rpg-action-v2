@@ -370,6 +370,8 @@ export default function App() {
   const [connected, setConnected] = useState(false);
 
   const [gameHudMode, setGameHudMode] = useState<GameHudMode>('ready');
+  const gameHudModeRef = useRef<GameHudMode>(gameHudMode);
+  gameHudModeRef.current = gameHudMode;
   const [selectedSpell, setSelectedSpell] = useState<Spell>('fire');
   const [toolMode, setToolMode] = useState<'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack' | 'game'>('interact');
   const toolModeRef = useRef(toolMode);
@@ -720,8 +722,7 @@ export default function App() {
     [dispatchWsMiniMove]
   );
 
-  const flushPendingMiniMoves = useCallback(() => {
-    flushPendingWsMoves();
+  const flushPendingReactMiniMoves = useCallback(() => {
     if (flushMiniMovesTimerRef.current !== null) {
       window.clearTimeout(flushMiniMovesTimerRef.current);
       flushMiniMovesTimerRef.current = null;
@@ -760,14 +761,47 @@ export default function App() {
       }
       return changed ? { ...prev, miniatures: nextMinis } : prev;
     });
-  }, [flushPendingWsMoves]);
+  }, []);
+
+  const flushPendingMiniMoves = useCallback(() => {
+    flushPendingWsMoves();
+    flushPendingReactMiniMoves();
+  }, [flushPendingWsMoves, flushPendingReactMiniMoves]);
+
   const schedulePendingMiniMovesFlush = useCallback(
     (delayMs: number) => {
+      // Enquanto o jogador corre/anda continuamente no Modo Game fora de combate,
+      // não dispara re-render do App/HUD a cada 400–550ms: a cena 3D e o WebSocket
+      // já avançam de forma independente e o React sincroniza assim que ele para.
+      if (
+        toolModeRef.current === 'game' &&
+        gameHudModeRef.current === 'moving' &&
+        !roomStateRef.current.combat?.active
+      ) {
+        return;
+      }
       if (flushMiniMovesTimerRef.current !== null) return;
-      flushMiniMovesTimerRef.current = window.setTimeout(flushPendingMiniMoves, delayMs);
+      flushMiniMovesTimerRef.current = window.setTimeout(() => {
+        flushMiniMovesTimerRef.current = null;
+        if (
+          toolModeRef.current === 'game' &&
+          gameHudModeRef.current === 'moving' &&
+          !roomStateRef.current.combat?.active
+        ) {
+          return;
+        }
+        flushPendingReactMiniMoves();
+      }, delayMs);
     },
-    [flushPendingMiniMoves]
+    [flushPendingReactMiniMoves]
   );
+
+  // Ao parar de andar/correr (ou sair do modo Game), sincroniza imediatamente a posição final no React
+  useEffect(() => {
+    if (gameHudMode !== 'moving' || toolMode !== 'game') {
+      flushPendingReactMiniMoves();
+    }
+  }, [gameHudMode, toolMode, flushPendingReactMiniMoves]);
   useEffect(() => {
     return () => {
       if (flushMiniMovesTimerRef.current !== null) {
@@ -1769,8 +1803,9 @@ export default function App() {
                   },
                 };
               }
-              // Andando aqui agora: a posição do servidor está um pacote atrás
-              // e puxava o personagem para trás (tranco). Mantém a local.
+              // Andando/correndo aqui agora: a posição do servidor pode estar 1+ pacote atrás
+              // (até ~4-5 casas correndo a 4.6 casas/s com throttle de 900ms) e puxava o
+              // personagem de volta dando piscada/teleporte. Mantém a posição local.
               const pendingLocal = pendingMiniMovesRef.current[incoming.id];
               const localX = pendingLocal ? pendingLocal.x : local?.x ?? 0;
               const localZ = pendingLocal ? pendingLocal.z : local?.z ?? 0;
@@ -1778,8 +1813,8 @@ export default function App() {
               const drivingHere =
                 !resting &&
                 local &&
-                Date.now() - (localMoveAtRef.current[incoming.id] ?? 0) < 1000 &&
-                Math.hypot((incoming.x ?? 0) - localX, (incoming.z ?? 0) - localZ) < 2.6 &&
+                Date.now() - (localMoveAtRef.current[incoming.id] ?? 0) < 1400 &&
+                Math.hypot((incoming.x ?? 0) - localX, (incoming.z ?? 0) - localZ) < 8.5 &&
                 (incoming.sceneId || local.sceneId) === local.sceneId;
               return {
                 ...prev,
@@ -1817,8 +1852,8 @@ export default function App() {
             const refZ = pendingMove ? pendingMove.z : curMini?.z ?? moveZ;
             const drivingHereNow =
               curMini &&
-              Date.now() - (localMoveAtRef.current[moveId] ?? 0) < 900 &&
-              Math.hypot(moveX - refX, moveZ - refZ) < 2.6 &&
+              Date.now() - (localMoveAtRef.current[moveId] ?? 0) < 1400 &&
+              Math.hypot(moveX - refX, moveZ - refZ) < 8.5 &&
               (!moveSceneId || !curMini.sceneId || curMini.sceneId === moveSceneId);
             if (drivingHereNow) {
               break;
@@ -1834,7 +1869,11 @@ export default function App() {
                 rotationY: moveRot,
                 sceneId: moveSceneId || curMini.sceneId,
               };
-              schedulePendingMiniMovesFlush(400);
+              const npcFlushDelay =
+                toolModeRef.current === 'game' && !roomStateRef.current.combat?.active
+                  ? 1200
+                  : 400;
+              schedulePendingMiniMovesFlush(npcFlushDelay);
             } else {
               setRoomState((prev) => {
                 const existing = prev.miniatures[moveId];
@@ -2568,9 +2607,9 @@ export default function App() {
         });
       }
 
-      // No modo Game, evita re-renderizar o App/HUD inteiro ~14x/s enquanto corre:
-      // a posição 3D já foi aplicada imperativamente e o WS sai na hora; o React
-      // sincroniza em lote (~1,8x/s) para prompts/UI sem gerar quedas de FPS.
+      // No modo Game, evita re-renderizar o App/HUD inteiro enquanto corre:
+      // a posição 3D já foi aplicada imperativamente e o WS sai pelo throttle próprio;
+      // o React sincroniza ao parar (ou em intervalos curtos durante combate por turnos).
       if (toolModeRef.current === 'game' && !shouldStandFromMove) {
         viewportMoveRef.current?.(id, nextMini.x, nextMini.z, nextMini.rotationY);
         pendingMiniMovesRef.current[id] = {
@@ -2579,7 +2618,11 @@ export default function App() {
           rotationY: nextMini.rotationY,
           sceneId: miniSceneId,
         };
-        schedulePendingMiniMovesFlush(550);
+        if (immediate) {
+          flushPendingReactMiniMoves();
+        } else {
+          schedulePendingMiniMovesFlush(roomStateRef.current.combat?.active ? 280 : 900);
+        }
       } else {
         delete pendingMiniMovesRef.current[id];
         setRoomState((prev) => {
@@ -2677,6 +2720,7 @@ export default function App() {
       showError,
       schedulePendingMiniMovesFlush,
       flushPendingMiniMoves,
+      flushPendingReactMiniMoves,
       cancelPendingWsMove,
       dispatchWsMiniMove,
     ]
@@ -5447,24 +5491,45 @@ export default function App() {
   /** Alvo do Enter agora (NPC, cama ou levantar) para o personagem controlado. */
   const resolveInteractTarget = useCallback(
     (state: RoomState, sceneId: string, selectedId: string | null): InteractTarget | null => {
-      const humanMinis = Object.fromEntries(
-        Object.entries(state.miniatures || {}).filter(([, mini]) =>
-          !mini.aiControlled && (mini.sceneId || 'scene-default') === sceneId &&
-          (!mini.ownerName || mini.ownerName.trim().toLowerCase() === userName.trim().toLowerCase())
-        )
-      );
-      const selectedMini = selectedId ? state.miniatures?.[selectedId] : undefined;
-      const actor =
+      const minis = state.miniatures || {};
+      const lowerUser = userName.trim().toLowerCase();
+      const selectedMini = selectedId ? minis[selectedId] : undefined;
+      let actor: MiniatureData | undefined;
+      if (
         selectedMini &&
         !selectedMini.isPropOnly &&
-        (selectedMini.sceneId || 'scene-default') === sceneId &&
-        ((role === 'gm' && toolMode === 'game') ||
-          (role === 'player' && humanMinis[selectedMini.id] && !selectedMini.sheet?.isMonster))
-          ? selectedMini
-          : findPlayerControlledMini(humanMinis);
+        (selectedMini.sceneId || 'scene-default') === sceneId
+      ) {
+        if (role === 'gm' && toolMode === 'game') {
+          actor = selectedMini;
+        } else if (
+          role === 'player' &&
+          !selectedMini.aiControlled &&
+          !selectedMini.sheet?.isMonster &&
+          (!selectedMini.ownerName || selectedMini.ownerName.trim().toLowerCase() === lowerUser)
+        ) {
+          actor = selectedMini;
+        }
+      }
+      if (!actor) {
+        const humanMinis: Record<string, MiniatureData> = {};
+        for (const id in minis) {
+          const mini = minis[id];
+          if (
+            mini &&
+            !mini.isPropOnly &&
+            !mini.aiControlled &&
+            (mini.sceneId || 'scene-default') === sceneId &&
+            (!mini.ownerName || mini.ownerName.trim().toLowerCase() === lowerUser)
+          ) {
+            humanMinis[id] = mini;
+          }
+        }
+        actor = findPlayerControlledMini(humanMinis);
+      }
       if (!actor) return null;
       const pending = pendingMiniMovesRef.current[actor.id];
-      return findInteractTarget(state.miniatures || {}, pending ? { ...actor, ...pending } : actor, sceneId);
+      return findInteractTarget(minis, pending ? { ...actor, ...pending } : actor, sceneId);
     },
     [findPlayerControlledMini, role, toolMode, userName]
   );

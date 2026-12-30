@@ -60,7 +60,6 @@ import {
   updateStylizedFlameTime,
 } from '../engine/proceduralModels';
 import {
-  clearUnusedModelCache,
   fetchAssetBuffer,
   loadAndParseAsset,
   MiniAnimationControl,
@@ -103,7 +102,14 @@ import {
   getRotatedCollisionDimensions,
   hasMiniCollision,
   miniCoversCell,
+  type LiveActorPositions,
 } from '../utils/collision';
+import {
+  StaticPropBatcher,
+  computeWorldBoxFromLocalBounds,
+  setStaticSubtreeFrozen,
+  type LocalBounds,
+} from '../engine/propBatcher';
 import { getStackedSurfaceOffsetY } from '../utils/surfaceStacking';
 import { shouldUseHumanoidRig } from '../utils/humanoidRig';
 import { resolveCatalogItemForMini } from '../utils/assetCatalog';
@@ -273,6 +279,16 @@ interface MiniVisualEntry {
   camHidden?: boolean;
   camOccBox?: THREE.Box3;
   camOccBoxKey?: string;
+  camOccBoxX?: number;
+  camOccBoxY?: number;
+  camOccBoxZ?: number;
+  camOccBoxChildren?: number;
+  isFrozenStatic?: boolean;
+  cullRadius?: number;
+  shoulderBoxX?: number;
+  shoulderBoxY?: number;
+  shoulderBoxZ?: number;
+  shoulderBoxRotY?: number;
   idleElapsed: number;
   idleGestureElapsed: number;
   idleGestureStyle: number;
@@ -632,7 +648,7 @@ function createBoardGridGeometry(cols: number, rows: number): THREE.BufferGeomet
   return geometry;
 }
 
-export const TabletopViewport: React.FC<TabletopViewportProps> = ({
+export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
   roomState,
   role,
   gmLayer = 'all',
@@ -1047,9 +1063,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     let shadowsDirty = true;
     let shadowRefreshAccum = 0;
     let shadowStreamThrottleUntil = 0;
-    let streamSweepAccum = 0;
-    let lastBehindCacheEvictAt = 0;
-    let behindCacheDirty = false;
     let wasAnyMiniMoved = false;
     const markShadowsDirty = () => {
       shadowsDirty = true;
@@ -1104,11 +1117,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     keyLight.position.x += initialCenterX - 7.5;
     keyLight.position.z += initialCenterZ - 7.5;
     keyLight.castShadow = !isSoftwareGl;
-    const shadowMapDim = isIntegratedGpu ? 512 : 768;
+    const shadowMapDim = isIntegratedGpu ? 768 : 1024;
     keyLight.shadow.mapSize.width = shadowMapDim;
     keyLight.shadow.mapSize.height = shadowMapDim;
     keyLight.shadow.camera.near = 2;
-    keyLight.shadow.camera.far = 55;
+    keyLight.shadow.camera.far = 80;
     keyLight.shadow.camera.left = -12;
     keyLight.shadow.camera.right = 12;
     keyLight.shadow.camera.top = 12;
@@ -1860,6 +1873,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const curRows = rs?.rows || initialRows;
       const cx = (curCols - 1) / 2;
       const cz = (curRows - 1) / 2;
+      keyLight.target.position.set(cx, 0, cz);
       weatherPoints.visible = false;
       snowPoints.visible = false;
       emberPoints.visible = false;
@@ -3326,6 +3340,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       keyLight.position.z += centerShiftZ;
       keyLight.target.position.x += centerShiftX;
       keyLight.target.position.z += centerShiftZ;
+      keyLight.target.updateMatrixWorld();
+      markShadowsDirty();
       boardCols = safeCols;
       boardRows = safeRows;
       controls.maxDistance = Math.max(36, Math.max(safeCols, safeRows) * 1.8);
@@ -4799,6 +4815,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     });
 
     const tileEntries = new Map<string, TileVisualEntry>();
+    const tileLightOrFlameEntries = new Set<TileVisualEntry>();
     const tileBatchGroup = new THREE.Group();
     tilesRoot.add(tileBatchGroup);
     const tileBatchedMeshes: THREE.InstancedMesh[] = [];
@@ -4806,18 +4823,153 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     let lastTileBatchSig = '';
     const collisionOverlayEntries = new Map<string, THREE.Mesh>();
     const miniEntries = new Map<string, MiniVisualEntry>();
+
+    // Índices especializados por papel: evitam varrer todos os 100-500 objetos
+    // múltiplas vezes por quadro no loop de animação/luzes/telhados/colisão de câmera.
+    const characterEntries = new Map<string, MiniVisualEntry>();
+    const propEntries = new Map<string, MiniVisualEntry>();
+    const movingPropEntries = new Map<string, MiniVisualEntry>();
+    const lightOrFlameEntries = new Map<string, MiniVisualEntry>();
+    const roofOrDoorEntries = new Map<string, MiniVisualEntry>();
+    const miningRockEntries = new Map<string, MiniVisualEntry>();
+    const shoulderColliderEntries = new Map<string, MiniVisualEntry>();
+    const liveActorPositions: LiveActorPositions = new Map();
+
+    // Hitbox cilíndrica compartilhada entre todas as miniaturas/props (1 geometria + 1 material)
+    const sharedHitboxGeo = new THREE.CylinderGeometry(1, 1, 1, 10);
+    sharedHitboxGeo.translate(0, 0.5, 0);
+    const sharedHitboxMat = new THREE.MeshBasicMaterial({ visible: false, depthWrite: false });
+    sharedHitboxMat.userData.__sharedMaterial = true;
+
+    // Agrupador automático de props estáticos repetidos em THREE.InstancedMesh (por bloco 12x12)
+    const propBatcher = new StaticPropBatcher(12);
+    scene.add(propBatcher.root);
+    let propBatchesDirty = false;
+    let propShadowsDirty = true;
+
+    const removeEntryFromIndexes = (id: string) => {
+      characterEntries.delete(id);
+      propEntries.delete(id);
+      movingPropEntries.delete(id);
+      lightOrFlameEntries.delete(id);
+      roofOrDoorEntries.delete(id);
+      miningRockEntries.delete(id);
+      shoulderColliderEntries.delete(id);
+      liveActorPositions.delete(id);
+    };
+
+    const syncEntryIndexes = (id: string, entry: MiniVisualEntry, mini?: MiniatureData) => {
+      if (entry.isCharacter) {
+        characterEntries.set(id, entry);
+        propEntries.delete(id);
+        movingPropEntries.delete(id);
+        shoulderColliderEntries.delete(id);
+        let live = liveActorPositions.get(id);
+        if (!live) {
+          live = { x: entry.group.position.x, z: entry.group.position.z };
+          liveActorPositions.set(id, live);
+        } else {
+          live.x = entry.group.position.x;
+          live.z = entry.group.position.z;
+        }
+      } else {
+        propEntries.set(id, entry);
+        characterEntries.delete(id);
+        liveActorPositions.delete(id);
+        const lb = entry.animVisual?.userData?.localBounds as LocalBounds | undefined;
+        const estHeight = lb ? lb.maxY : (entry.animVisual?.userData?.normalizedHeight as number | undefined) ?? ((mini?.footprint || 1) * (mini?.scaleMultiplier || 1) * 1.15);
+        if (estHeight >= 0.85 || !entry.animVisual) {
+          shoulderColliderEntries.set(id, entry);
+        } else {
+          shoulderColliderEntries.delete(id);
+        }
+      }
+
+      if (entry.flameMesh || entry.ceilingLightSource) {
+        lightOrFlameEntries.set(id, entry);
+      } else {
+        lightOrFlameEntries.delete(id);
+      }
+
+      if (entry.roofObjects || entry.doorObjects || entry.isCeilingMounted) {
+        roofOrDoorEntries.set(id, entry);
+      } else {
+        roofOrDoorEntries.delete(id);
+      }
+
+      if (!entry.isCharacter && mini?.adventureStation?.kind === 'mining') {
+        miningRockEntries.set(id, entry);
+      } else {
+        miningRockEntries.delete(id);
+      }
+
+      const fp = mini?.footprint || 1;
+      const sc = mini?.scaleMultiplier || 1;
+      entry.cullRadius = Math.max(1.8, fp * sc * 1.15);
+    };
+
+    const unfreezeStaticProp = (id: string, entry: MiniVisualEntry) => {
+      if (entry.isFrozenStatic) {
+        setStaticSubtreeFrozen(entry.group, false);
+        entry.isFrozenStatic = false;
+      }
+      if (!entry.isCharacter) {
+        movingPropEntries.set(id, entry);
+        if (propBatcher.isPropBatched(id)) {
+          propBatcher.clear();
+          propBatchesDirty = true;
+        }
+      }
+    };
+
+    const rebuildPropBatchesIfDirty = () => {
+      if (!propBatchesDirty || isStreamingModels()) return;
+      propBatchesDirty = false;
+      const isGm = propsRef.current.role === 'gm';
+      const activeLayer = propsRef.current.gmLayer || 'all';
+      if (isGm && activeLayer !== 'all') {
+        propBatcher.clear();
+        return;
+      }
+      const isGmEdit = isGm && propsRef.current.toolMode !== 'game';
+      const selId = isGmEdit ? propsRef.current.selectedMiniId : null;
+      const selIds = isGmEdit ? propsRef.current.selectedMiniIds : undefined;
+      const selSet = selIds && selIds.length > 0 ? new Set(selIds) : null;
+      const rsMinis = propsRef.current.roomState?.miniatures;
+      const candidates: Array<{ id: string; group: THREE.Group; visual: THREE.Object3D }> = [];
+
+      propEntries.forEach((entry, id) => {
+        if (!entry.animVisual || entry.unloadedOutOfView || entry.loadingQueued) return;
+        if (movingPropEntries.has(id)) return;
+        if (entry.roofObjects || entry.doorObjects || entry.isCeilingMounted) return;
+        if (entry.flameMesh || entry.wildlifeDropVis) return;
+        if (entry.camFadedActive || entry.camHidden) return;
+        if (entry.fadeOpacity !== undefined && entry.fadeOpacity < 0.999) return;
+        if (selId === id || (selSet && selSet.has(id))) return;
+        const mData = rsMinis?.[id];
+        if (!mData?.isPropOnly) return;
+        if (mData.adventureStation?.kind === 'mining') return;
+        candidates.push({ id, group: entry.group, visual: entry.animVisual });
+      });
+
+      propBatcher.rebuild(candidates);
+      markShadowsDirty();
+    };
+
     // Sombras de contato dos objetos seguem a edição e o recorte da câmera
-    // em uma chamada. As dos personagens ainda acompanham saltos e assentos.
+    // em uma chamada. Só reenvia o buffer para a GPU quando algo muda.
     const propShadowMat = rootShadowMat.clone();
     propShadowMat.opacity = 0.58;
     let propShadows: THREE.InstancedMesh | undefined;
     const shadowMatrix = new THREE.Matrix4();
     const syncPropShadows = () => {
-      if (!miniEntries.size && !propShadows) return;
-      if (!propShadows || propShadows.instanceMatrix.count < miniEntries.size) {
+      if (!propShadowsDirty) return;
+      propShadowsDirty = false;
+      if (!propEntries.size && !propShadows) return;
+      if (!propShadows || propShadows.instanceMatrix.count < Math.max(1, propEntries.size)) {
         propShadows?.removeFromParent();
         propShadows?.dispose();
-        const capacity = THREE.MathUtils.ceilPowerOfTwo(Math.max(32, miniEntries.size));
+        const capacity = THREE.MathUtils.ceilPowerOfTwo(Math.max(32, propEntries.size));
         propShadows = new THREE.InstancedMesh(rootShadowGeo, propShadowMat, capacity);
         propShadows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         propShadows.frustumCulled = false;
@@ -4826,7 +4978,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
       const batch = propShadows;
       batch.count = 0;
-      miniEntries.forEach(entry => {
+      propEntries.forEach(entry => {
         if (!entry.group.visible || !entry.propShadowSize) return;
         const size = entry.propShadowSize * (entry.camFade ?? 1) * (entry.fadeOpacity ?? 1);
         const p = entry.group.position;
@@ -5063,7 +5215,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
 
       hasTileLight = false;
-      tileEntries.forEach(t => { if (t.tileLightSource) hasTileLight = true; });
+      tileLightOrFlameEntries.clear();
+      tileEntries.forEach((t) => {
+        if (t.tileLightSource) hasTileLight = true;
+        if (t.tileLightSource || t.flameMesh) tileLightOrFlameEntries.add(t);
+      });
       syncTileLightPoolSize(state);
       rebuildOuterWorld(state);
       rebuildTileRaycastTargets();
@@ -5730,6 +5886,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
 
         const previousVisual = entry.animVisual;
+        if (entry.isFrozenStatic) {
+          setStaticSubtreeFrozen(entry.group, false);
+          entry.isFrozenStatic = false;
+        }
+        if (propBatcher.isPropBatched(mini.id)) {
+          propBatcher.clear();
+        }
         entry.group.add(normalizedRoot);
         normalizedRoot.traverse((child) => {
           child.userData.miniId = mini.id;
@@ -5740,8 +5903,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         collectHouseRoofAndDoors(normalizedRoot, entry, mini);
         entry.shoulderBox = undefined;
         entry.shoulderBoxKey = undefined;
+        entry.shoulderBoxX = undefined;
         entry.camOccBox = undefined;
         entry.camOccBoxKey = undefined;
+        entry.camOccBoxX = undefined;
+        syncEntryIndexes(mini.id, entry, mini);
+        if (mini.isPropOnly) {
+          movingPropEntries.set(mini.id, entry);
+          propBatchesDirty = true;
+          propShadowsDirty = true;
+        }
         perfLodSwapsCount += 1;
         if (perfLodSwapNames.length < 4) {
           perfLodSwapNames.push(`${mini.name}:${loadedLevel}`);
@@ -5782,13 +5953,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           root.userData.isOwnedPropAddon
         );
       if (root instanceof THREE.Mesh || root instanceof THREE.LineSegments) {
-        if (ownedHere) {
+        if (ownedHere && !root.userData.isSharedHitbox) {
           root.geometry?.dispose();
         }
         const mats = Array.isArray(root.material) ? root.material : [root.material];
         mats.forEach((m) => {
           if (
             m &&
+            !m.userData?.__sharedMaterial &&
             (ownedHere || root.userData.__glowMaterialCloned || m.userData?.__clonedMaterial)
           ) {
             m.dispose();
@@ -5800,47 +5972,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
     };
 
-    const unloadMiniVisual = (id: string, entry: MiniVisualEntry) => {
-      for (let qi = pendingBuildQueue.length - 1; qi >= 0; qi -= 1) {
-        if (pendingBuildQueue[qi].id === id) pendingBuildQueue.splice(qi, 1);
-      }
-      for (let qi = pendingMountQueue.length - 1; qi >= 0; qi -= 1) {
-        if (pendingMountQueue[qi].id === id) pendingMountQueue.splice(qi, 1);
-      }
-      entry.group.userData.buildToken = (Number(entry.group.userData.buildToken) || 0) + 1;
-      const stopAllAction = entry.animControl?.mixer?.stopAllAction;
-      if (typeof stopAllAction === 'function') {
-        stopAllAction.call(entry.animControl?.mixer);
-        entry.animControl?.mixer?.uncacheRoot?.(entry.group);
-      }
-      for (let i = entry.group.children.length - 1; i >= 0; i -= 1) {
-        const ch = entry.group.children[i];
-        if (!ch.userData.isSelectionRing) {
-          disposeRockCracks(ch);
-          disposeMiniSubtree(ch, false);
-          entry.group.remove(ch);
-        }
-      }
-      entry.animVisual = undefined;
-      entry.animControl = undefined;
-      entry.weaponHolster = undefined;
-      entry.flameMesh = undefined;
-      entry.ceilingLightSource = undefined;
-      entry.roofObjects = undefined;
-      entry.doorObjects = undefined;
-      entry.roofHidden = undefined;
-      entry.doorHidden = undefined;
-      entry.lodLevel = undefined;
-      entry.shoulderBox = undefined;
-      entry.shoulderBoxKey = undefined;
-      entry.camOccBox = undefined;
-      entry.camOccBoxKey = undefined;
-      entry.loadingQueued = false;
-      entry.unloadedOutOfView = true;
-      entry.propShadowSize = undefined;
-      entry.group.visible = false;
-    };
-
     const buildMiniGroup = async (
       mini: MiniatureData,
       containerGroup: THREE.Group,
@@ -5850,6 +5981,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const buildToken = (Number(containerGroup.userData.buildToken) || 0) + 1;
       containerGroup.userData.buildToken = buildToken;
       const existingEntry = miniEntries.get(mini.id);
+      if (existingEntry) {
+        if (existingEntry.isFrozenStatic) {
+          setStaticSubtreeFrozen(containerGroup, false);
+          existingEntry.isFrozenStatic = false;
+        }
+        if (propBatcher.isPropBatched(mini.id)) {
+          propBatcher.clear();
+          propBatchesDirty = true;
+        }
+      }
       if (existingEntry?.animControl?.mixer) {
         existingEntry.animControl.mixer.stopAllAction();
         existingEntry.animControl.mixer.uncacheRoot(containerGroup);
@@ -5871,20 +6012,21 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
 
       if (existingEntry) {
         existingEntry.propShadowSize = mini.isPropOnly ? visualFootprint * TILE_SIZE * 1.15 : undefined;
+        propShadowsDirty = true;
       }
       if (!mini.isPropOnly) {
         containerGroup.add(createContactShadow(textures.contactShadowMap, visualFootprint));
       }
 
-      // Invisible cylinder click hitbox to make clicking thin 3D models 100% reliable
+      // Hitbox cilíndrica compartilhada para cliques confiáveis em modelos 3D finos
       const hitboxRadius = Math.max(0.36, visualFootprint * TILE_SIZE * 0.44);
       const hitboxHeight = Math.max(1.4, visualFootprint * 1.6);
-      const hitboxGeo = new THREE.CylinderGeometry(hitboxRadius, hitboxRadius, hitboxHeight, 16);
-      const hitboxMat = new THREE.MeshBasicMaterial({ visible: false, depthWrite: false });
-      const hitbox = new THREE.Mesh(hitboxGeo, hitboxMat);
-      hitbox.position.y = hitboxHeight / 2;
+      const hitbox = new THREE.Mesh(sharedHitboxGeo, sharedHitboxMat);
+      hitbox.scale.set(hitboxRadius, hitboxHeight, hitboxRadius);
+      hitbox.position.y = 0;
       hitbox.userData.miniId = mini.id;
       hitbox.userData.isHitbox = true;
+      hitbox.userData.isSharedHitbox = true;
       containerGroup.add(hitbox);
 
       if (mini.showBase && !mini.isPropOnly && mini.format !== 'image') {
@@ -5940,6 +6082,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               fallMs,
               inWater,
             };
+            syncEntryIndexes(mini.id, builtEntry, mini);
+            movingPropEntries.set(mini.id, builtEntry);
+            propShadowsDirty = true;
           }
         } else if (procMatch) {
           const propKind = procMatch[1] as PropKind;
@@ -5972,6 +6117,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 decay: 1.6,
               };
             }
+            syncEntryIndexes(mini.id, builtEntry, mini);
+            if (mini.isPropOnly) {
+              movingPropEntries.set(mini.id, builtEntry);
+              propBatchesDirty = true;
+              propShadowsDirty = true;
+            }
           }
         } else {
           const fig = createBuiltinMiniature(
@@ -5992,6 +6143,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             builtEntry.animControl = undefined;
             builtEntry.loadingQueued = false;
             builtEntry.lodLevel = 'high';
+            syncEntryIndexes(mini.id, builtEntry, mini);
+            if (mini.isPropOnly) {
+              movingPropEntries.set(mini.id, builtEntry);
+              propBatchesDirty = true;
+              propShadowsDirty = true;
+            }
           }
         }
       } else if (mini.format === 'image' && (mini.assetId || mini.remoteUrl)) {
@@ -6041,6 +6198,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             tazoEntry.animVisual = tazoGroup;
             tazoEntry.animControl = undefined;
             tazoEntry.loadingQueued = false;
+            syncEntryIndexes(mini.id, tazoEntry, mini);
+            if (mini.isPropOnly) {
+              movingPropEntries.set(mini.id, tazoEntry);
+              propShadowsDirty = true;
+            }
           }
           containerGroup.traverse((child) => {
             child.userData.miniId = mini.id;
@@ -6131,6 +6293,20 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               );
               modelEntry.lodLevel = loadedLevel;
               collectHouseRoofAndDoors(normalizedRoot, modelEntry, mini);
+              modelEntry.shoulderBox = undefined;
+              modelEntry.shoulderBoxX = undefined;
+              modelEntry.camOccBox = undefined;
+              modelEntry.camOccBoxX = undefined;
+              syncEntryIndexes(mini.id, modelEntry, mini);
+              if (mini.isPropOnly) {
+                if (modelEntry.isFrozenStatic) {
+                  setStaticSubtreeFrozen(containerGroup, false);
+                  modelEntry.isFrozenStatic = false;
+                }
+                movingPropEntries.set(mini.id, modelEntry);
+                propBatchesDirty = true;
+                propShadowsDirty = true;
+              }
             }
             containerGroup.traverse((child) => {
               child.userData.miniId = mini.id;
@@ -6196,7 +6372,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     let gameMoveDirtyId: string | null = null;
 
     const syncMinis = (state: RoomState) => {
-      syncTileLightPoolSize(state);
       const syncStart = performance.now();
       const sceneChanged = Boolean(
         state.activeSceneId && lastSyncedSceneId && state.activeSceneId !== lastSyncedSceneId
@@ -6211,36 +6386,63 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         pendingMountQueue.length = 0;
         followCamKey = null;
         gameCameraFollowId = null;
+        propBatcher.clear();
+        propBatchesDirty = true;
+        propShadowsDirty = true;
       }
       const minisMap = state.miniatures;
-      const { selectedMiniId: curSelId, userName: curUser, toolMode: curToolMode, followCameraMode: curFollowMode } = propsRef.current;
-      const focusHero =
-        (curSelId && minisMap[curSelId] && !minisMap[curSelId].isPropOnly ? minisMap[curSelId] : undefined) ||
-        Object.values(minisMap).find(
-          (m) =>
-            !m.isPropOnly &&
-            !m.sheet?.isMonster &&
-            m.ownerName !== '__GM__' &&
-            (!m.ownerName || m.ownerName.toLowerCase() === curUser.toLowerCase())
-        );
-      const focusX = focusHero ? focusHero.x : controls.target.x;
-      const focusZ = focusHero ? focusHero.z : controls.target.z;
-      const useBehindDefer =
-        curToolMode === 'game' &&
-        (curFollowMode === 'shoulder' || curFollowMode === 'first-person') &&
-        Boolean(focusHero);
-      const heroYawNow =
-        focusHero && gameCameraFollowId === focusHero.id
-          ? gameCameraYaw + gameFreeLookYaw
-          : focusHero?.rotationY ?? 0;
-      const lookDirX = Math.sin(heroYawNow);
-      const lookDirZ = Math.cos(heroYawNow);
+
+      // Verifica em O(N) ultra-leve se algum prop mudou/entrou/saiu.
+      // Quando só personagens andam/correm no Modo Game, pulamos trabalho pesado
+      // de topologia (pool de luzes, chaves de cache, empilhamento O(N²) e varredura de deleção).
+      let propsTopologyChanged = sceneChanged;
+      let hasNewMini = false;
+      let totalInState = 0;
+      for (const id in minisMap) {
+        totalInState += 1;
+        const mini = minisMap[id];
+        const ex = miniEntries.get(id);
+        if (!ex) {
+          hasNewMini = true;
+          propsTopologyChanged = true;
+        } else if (mini.isPropOnly && (ex.lastMiniRef !== mini || ex.lastTilesRef !== state.tiles)) {
+          propsTopologyChanged = true;
+        }
+      }
+      const hasRemovedMini = totalInState !== miniEntries.size || hasNewMini;
+      if (hasRemovedMini) {
+        propsTopologyChanged = true;
+      }
+
+      if (propsTopologyChanged || !didInitialEnvSync) {
+        syncTileLightPoolSize(state);
+        setActiveSceneModelKeys(minisMap);
+      }
+
+      const { selectedMiniId: curSelId, userName: curUser, toolMode: curToolMode } = propsRef.current;
+      let focusHero: MiniatureData | undefined;
+      let focusX = controls.target.x;
+      let focusZ = controls.target.z;
+      if (hasNewMini || propsTopologyChanged) {
+        focusHero =
+          (curSelId && minisMap[curSelId] && !minisMap[curSelId].isPropOnly ? minisMap[curSelId] : undefined) ||
+          Object.values(minisMap).find(
+            (m) =>
+              !m.isPropOnly &&
+              !m.sheet?.isMonster &&
+              m.ownerName !== '__GM__' &&
+              (!m.ownerName || m.ownerName.toLowerCase() === curUser.toLowerCase())
+          );
+        if (focusHero) {
+          focusX = focusHero.x;
+          focusZ = focusHero.z;
+        }
+      }
 
       const getPriorityForMini = (m: MiniatureData) => {
         const dx = m.x - focusX;
         const dz = m.z - focusZ;
         const dSq = dx * dx + dz * dz;
-        const dist = Math.sqrt(dSq);
         const isLocalHero = Boolean(
           (focusHero && m.id === focusHero.id) ||
             (!m.isPropOnly &&
@@ -6248,26 +6450,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               m.ownerName !== '__GM__' &&
               (!m.ownerName || m.ownerName.toLowerCase() === curUser.toLowerCase()))
         );
-        const halfExtent = (m.footprint || 1) * (m.scaleMultiplier || 1) * 0.55;
-        const forwardDot = dist > 0.05 ? (dx * lookDirX + dz * lookDirZ) / dist : 1;
-        const shouldDeferBehind =
-          useBehindDefer &&
-          !isLocalHero &&
-          dist > 11.5 + halfExtent &&
-          forwardDot < -0.05;
         const prio = isLocalHero ? 0 : dSq <= 49 ? 0 : dSq <= 196 ? 1 : 2;
-        return { prio, dSq, shouldDeferBehind };
+        return { prio, dSq };
       };
       const enqueueBuild = (m: MiniatureData, grp: THREE.Group, targetEntry?: MiniVisualEntry) => {
-        const { prio, dSq, shouldDeferBehind } = getPriorityForMini(m);
-        if (shouldDeferBehind) {
-          if (targetEntry) {
-            targetEntry.unloadedOutOfView = true;
-            targetEntry.loadingQueued = false;
-            grp.visible = false;
-          }
-          return;
-        }
+        const { prio, dSq } = getPriorityForMini(m);
         if (targetEntry) {
           targetEntry.unloadedOutOfView = false;
           targetEntry.loadingQueued = true;
@@ -6284,36 +6471,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         pendingBuildQueue.push({ id: m.id, mini: m, group: grp, priority: prio, distSq: dSq });
       };
 
-      const activeKeysMinis: Record<string, MiniatureData> = {};
-      for (const [mid, m] of Object.entries(minisMap)) {
-        const existingEntry = miniEntries.get(mid);
-        if (existingEntry?.unloadedOutOfView) continue;
-        if (!existingEntry && getPriorityForMini(m).shouldDeferBehind) continue;
-        activeKeysMinis[mid] = m;
-      }
-      setActiveSceneModelKeys(activeKeysMinis);
-      const seen = new Set<string>();
+      const seen = hasRemovedMini ? new Set<string>() : null;
       let needsEnvSync = false;
-      // Verifica em O(N) ultra-leve se algum prop mudou/entrou/saiu.
-      // Quando só o personagem corre no Modo Game, nenhum prop mudou e pulamos
-      // 100% dos props inalterados em O(1) (sem recalcular empilhamento O(N²)).
-      let propsTopologyChanged = false;
-      let totalInState = 0;
-      for (const id in minisMap) {
-        totalInState += 1;
-        const mini = minisMap[id];
-        const ex = miniEntries.get(id);
-        if (!ex || (mini.isPropOnly && (ex.lastMiniRef !== mini || ex.lastTilesRef !== state.tiles))) {
-          propsTopologyChanged = true;
-        }
-      }
-      if (totalInState !== miniEntries.size) {
-        propsTopologyChanged = true;
-      }
 
       for (const id in minisMap) {
         const mini = minisMap[id];
-        seen.add(id);
+        if (seen) seen.add(id);
         const existing = miniEntries.get(id);
         const dragonNeedsRevision = isQuaterniusDragonUrl(mini.remoteUrl || mini.assetId);
         // Fast-path O(1): objeto idêntico e terreno/props inalterados -> nada a sincronizar!
@@ -6375,8 +6538,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const nextRestingOnId = mini.restingOnId ?? null;
           const poseOrSupportChanged =
             nextPose !== existing.pose || nextRestingOnId !== (existing.restingOnId ?? null);
+          const nowPerf = performance.now();
+          const isActivelyDrivenLocally =
+            !sceneChanged &&
+            !poseOrSupportChanged &&
+            !mini.dead &&
+            isCharacter &&
+            ((existing.drivenUntil ?? 0) > nowPerf || gameMoveDirtyId === id);
           const stepDistFromExisting = Math.hypot(targetX - existing.targetX, targetZ - existing.targetZ);
-          const teleported = sceneChanged || (isCharacter && stepDistFromExisting > 3.2);
+          const teleported =
+            sceneChanged || (!isActivelyDrivenLocally && isCharacter && stepDistFromExisting > 3.2);
           if (poseOrSupportChanged || teleported) {
             if (rolling?.id === id) rolling = null;
             if (pendingRollId === id) pendingRollId = null;
@@ -6394,8 +6565,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const staleImperative =
             !poseOrSupportChanged &&
             !teleported &&
-            (existing.imperativeUntil ?? 0) > performance.now() &&
-            stepDistFromExisting <= 2.2;
+            (isActivelyDrivenLocally ||
+              ((existing.imperativeUntil ?? 0) > nowPerf && stepDistFromExisting <= 2.2));
           const moved =
             !staleImperative &&
             (Math.abs(existing.targetX - targetX) > 0.01 ||
@@ -6404,6 +6575,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             needsEnvSync = true;
             existing.shoulderBox = undefined;
             existing.shoulderBoxKey = undefined;
+            existing.shoulderBoxX = undefined;
+            existing.camOccBox = undefined;
+            existing.camOccBoxX = undefined;
+            unfreezeStaticProp(id, existing);
+            propShadowsDirty = true;
           }
           if (!staleImperative) {
             let rotationChange = mini.rotationY - existing.targetRotY;
@@ -6415,6 +6591,15 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               existing.manualFacingOverride = true;
               existing.conversationPartnerId = undefined;
               existing.ambientFacingY = undefined;
+              if (mini.isPropOnly) {
+                unfreezeStaticProp(id, existing);
+                existing.shoulderBox = undefined;
+                existing.shoulderBoxX = undefined;
+              }
+            }
+            if (mini.isPropOnly && Math.abs(existing.targetY - targetY) > 0.005) {
+              unfreezeStaticProp(id, existing);
+              propShadowsDirty = true;
             }
             if (moved && isCharacter && !teleported && nextPose !== 'sitting' && nextPose !== 'lying') {
               const nowT = performance.now();
@@ -6504,6 +6689,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             existing.signature = visualSig;
             existing.shoulderBox = undefined;
             existing.shoulderBoxKey = undefined;
+            existing.shoulderBoxX = undefined;
+            existing.camOccBox = undefined;
+            existing.camOccBoxX = undefined;
+            if (propBatcher.isPropBatched(id)) {
+              propBatcher.clear();
+            }
+            propBatchesDirty = true;
+            propShadowsDirty = true;
             needsEnvSync = true;
             layerVisualsDirty = true;
             disposeMiniSubtree(existing.selectionRing, true);
@@ -6518,11 +6711,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             );
             existing.selectionRing = selectionRing;
             existing.group.add(selectionRing);
+            syncEntryIndexes(id, existing, mini);
             enqueueBuild(mini, existing.group, existing);
+          } else {
+            syncEntryIndexes(id, existing, mini);
           }
         } else {
           needsEnvSync = true;
           layerVisualsDirty = true;
+          propBatchesDirty = true;
+          propShadowsDirty = true;
           const group = new THREE.Group();
           group.position.set(targetX, targetY, targetZ);
           group.rotation.y = mini.rotationY;
@@ -6571,29 +6769,39 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             selectionRing,
           };
           miniEntries.set(id, entry);
+          syncEntryIndexes(id, entry, mini);
+          if (isProp) movingPropEntries.set(id, entry);
           enqueueBuild(mini, group, entry);
         }
       }
 
-      for (const [id, entry] of miniEntries.entries()) {
-        if (!seen.has(id)) {
-          needsEnvSync = true;
-          for (let qi = pendingBuildQueue.length - 1; qi >= 0; qi -= 1) {
-            if (pendingBuildQueue[qi].id === id) pendingBuildQueue.splice(qi, 1);
+      if (seen) {
+        for (const [id, entry] of miniEntries.entries()) {
+          if (!seen.has(id)) {
+            needsEnvSync = true;
+            if (propBatcher.isPropBatched(id)) {
+              propBatcher.clear();
+            }
+            propBatchesDirty = true;
+            propShadowsDirty = true;
+            for (let qi = pendingBuildQueue.length - 1; qi >= 0; qi -= 1) {
+              if (pendingBuildQueue[qi].id === id) pendingBuildQueue.splice(qi, 1);
+            }
+            for (let qi = pendingMountQueue.length - 1; qi >= 0; qi -= 1) {
+              if (pendingMountQueue[qi].id === id) pendingMountQueue.splice(qi, 1);
+            }
+            const stopAllAction = entry.animControl?.mixer?.stopAllAction;
+            if (typeof stopAllAction === 'function') {
+              stopAllAction.call(entry.animControl?.mixer);
+              entry.animControl?.mixer?.uncacheRoot?.(entry.group);
+            }
+            disposeRockCracks(entry.animVisual);
+            disposeMiniSubtree(entry.group, true);
+            minisRoot.remove(entry.group);
+            miniEntries.delete(id);
+            removeEntryFromIndexes(id);
+            markShadowsDirty();
           }
-          for (let qi = pendingMountQueue.length - 1; qi >= 0; qi -= 1) {
-            if (pendingMountQueue[qi].id === id) pendingMountQueue.splice(qi, 1);
-          }
-          const stopAllAction = entry.animControl?.mixer?.stopAllAction;
-          if (typeof stopAllAction === 'function') {
-            stopAllAction.call(entry.animControl?.mixer);
-            entry.animControl?.mixer?.uncacheRoot?.(entry.group);
-          }
-          disposeRockCracks(entry.animVisual);
-          disposeMiniSubtree(entry.group, true);
-          minisRoot.remove(entry.group);
-          miniEntries.delete(id);
-          markShadowsDirty();
         }
       }
 
@@ -6853,12 +7061,28 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (selectedId) idSet.add(selectedId);
       const rs = propsRef.current.roomState;
       const isGm = propsRef.current.role === 'gm' && propsRef.current.toolMode !== 'game';
+      const hideRings = propsRef.current.toolMode === 'game';
+      let touchedBatchedProp = false;
       miniEntries.forEach((entry, id) => {
         const isSel = idSet.has(id);
-        entry.selectionRing.visible = isSel;
+        entry.selectionRing.visible = isSel && !hideRings;
+        if (entry.selectionRing.visible && !entry.selectionRing.children.length) {
+          entry.selectionRing.add(
+            createYugiohCornerFrame(entry.selectionRing.userData.size, entry.selectionRing.userData.color)
+          );
+        }
         const isProp = Boolean(rs?.miniatures?.[id]?.isPropOnly);
+        if (isProp && (isSel || propBatcher.isPropBatched(id))) {
+          if (isSel && propBatcher.isPropBatched(id)) touchedBatchedProp = true;
+        }
         applyMeshSelectionGlow(entry.group, isSel && isGm, isProp ? 0x34d399 : 0xfbbf24, 0.48);
       });
+      if (touchedBatchedProp || (isGm && idSet.size > 0)) {
+        propBatcher.clear();
+        propBatchesDirty = true;
+      } else if (!isGm && propEntries.size > 0 && propBatcher.getStats().batchCount === 0) {
+        propBatchesDirty = true;
+      }
     };
 
     const focusOnMini = (miniId: string) => {
@@ -7239,6 +7463,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (layer === lastAppliedGmLayer && !layerVisualsDirty) return;
       lastAppliedGmLayer = layer;
       layerVisualsDirty = false;
+      if (layer !== 'all') {
+        propBatcher.clear();
+      } else {
+        propBatchesDirty = true;
+      }
 
       for (const [id, entry] of miniEntries.entries()) {
         const mini = rs.miniatures[id];
@@ -8983,7 +9212,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
     let lastQualityChangeAt = 0;
     let lowFpsStreak = 0;
     let highFpsStreak = 0;
-    let adaptiveShadowInterval = 0;
     let lodCheckAccum = 0;
 
     const applyImperativeMiniMove = (
@@ -9001,9 +9229,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       // evita recalcular altura/alvo no eco imediato de onMoveMini.
       if (
         (existing.drivenUntil ?? 0) > nowT &&
-        Math.abs(existing.group.position.x - x) <= 0.005 &&
-        Math.abs(existing.group.position.z - z) <= 0.005 &&
-        Math.abs(existing.targetRotY - rotationY) <= 0.005
+        Math.abs(existing.group.position.x - x) <= 0.05 &&
+        Math.abs(existing.group.position.z - z) <= 0.05
       ) {
         existing.imperativeUntil = nowT + 650;
         return;
@@ -9138,6 +9365,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           isSoftwareGl,
           cssFilter: renderer.domElement.style.filter,
           miniCount: miniEntries.size,
+          characterCount: characterEntries.size,
+          propCount: propEntries.size,
+          movingProps: movingPropEntries.size,
+          propBatches: propBatcher.getStats().batchCount,
+          batchedProps: propBatcher.getStats().batchedPropCount,
+          savedDrawCalls: propBatcher.getStats().savedDrawCalls,
           tileCount: lastBatchedTileCount,
           tileDrawBatches: tileBatchedMeshes.length,
           recentGapsMs: perfRecentGaps.slice(-24),
@@ -9199,7 +9432,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         highFpsStreak = 0;
       }
 
-      // Evite realocar o canvas em movimento, salvo queda persistente de FPS.
+      // Nunca realoca o buffer WebGL (setPixelRatio) enquanto o jogador corre/gira a câmera,
+      // evitando qualquer flash/piscada momentânea do canvas em movimento.
       const gpSnapForQuality = readGamepadSnapshot();
       const isUserBusy =
         gameMoveKeys.size > 0 ||
@@ -9207,8 +9441,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         isFpLooking ||
         cameraPanKeys.size > 0 ||
         gpSnapForQuality.hasActivity;
-      const canChangeQuality = now - lastQualityChangeAt >= 5000 &&
-        (!isUserBusy || (measuredFps < 35 && lowFpsStreak >= 3));
+      const canChangeQuality = now - lastQualityChangeAt >= 5000 && !isUserBusy;
       let nextPixelRatio = adaptivePixelRatio;
 
       if (canChangeQuality && lowFpsStreak >= 2 && adaptivePixelRatio > minPixelRatio) {
@@ -9231,14 +9464,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         renderer.setPixelRatio(adaptivePixelRatio);
         lastQualityChangeAt = now;
         perfResizedThisFrame = true;
-      }
-
-      // Em vez de ligar/desligar renderer.shadowMap.enabled (o que recompila todos os
-      // shaders da cena), reduz a frequência do shadow map sob carga (inclusive correndo).
-      if (measuredFps < 48) {
-        adaptiveShadowInterval = 0.15;
-      } else if (measuredFps > 62) {
-        adaptiveShadowInterval = 0;
       }
     };
 
@@ -9316,9 +9541,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const elapsed = clock.elapsedTime;
 
       // Carregamento progressivo em fatias suaves por quadro para evitar engasgos no mapa
+      // Enquanto o jogador está correndo/andando, reduz o orçamento de montagem em segundo plano.
+      const isActivelyMovingInput = gameMoveKeys.size > Number(gameMoveKeys.has('shift'));
       if (pendingBuildQueue.length > 0) {
         pendingBuildQueue.sort((a, b) => a.priority - b.priority || a.distSq - b.distSq);
-        const dispatchLimit = 3;
+        const dispatchLimit = isActivelyMovingInput ? 1 : 3;
         for (let di = 0; di < dispatchLimit && pendingBuildQueue.length > 0; di += 1) {
           const item = pendingBuildQueue.shift()!;
           if (miniEntries.get(item.id)?.group === item.group) {
@@ -9329,8 +9556,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       if (pendingMountQueue.length > 0) {
         pendingMountQueue.sort((a, b) => a.priority - b.priority || a.distSq - b.distSq);
         const mountStart = performance.now();
+        const maxMounts = isActivelyMovingInput ? 1 : 2;
+        const mountBudgetMs = isActivelyMovingInput ? 2.0 : 4.0;
         let mountedNow = 0;
-        while (pendingMountQueue.length > 0 && mountedNow < 2 && (mountedNow === 0 || performance.now() - mountStart < 4.5)) {
+        while (pendingMountQueue.length > 0 && mountedNow < maxMounts && (mountedNow === 0 || performance.now() - mountStart < mountBudgetMs)) {
           const job = pendingMountQueue.shift()!;
           const entry = miniEntries.get(job.id);
           if (entry && Number(entry.group.userData.buildToken) === job.buildToken) {
@@ -9457,8 +9686,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             gameQuickTurnLeft = 0;
           }
           cameraActivityId = focus?.stationId;
+          const followedVis = miniEntries.get(gameCameraFollowId);
+          const distFromLive = followedVis
+            ? Math.hypot(followed.x - followedVis.group.position.x, followed.z - followedVis.group.position.z)
+            : 0;
           const jumped =
             gameLastFollowPos !== null &&
+            distFromLive > 2.2 &&
             Math.hypot(followed.x - gameLastFollowPos.x, followed.z - gameLastFollowPos.z) > 2.2;
           if (jumped || (gameLastFollowPos !== null && (followed.sceneId || '') !== gameLastFollowPos.sceneId)) {
             gameCameraYaw = followed.rotationY;
@@ -9814,19 +10048,19 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             nextX = rawX;
             nextZ = rawZ;
 
-            const curPen = getContinuousCollisionPenetration(state, actor, curX, curZ);
-            const rawPen = getContinuousCollisionPenetration(state, actor, rawX, rawZ);
+            const curPen = getContinuousCollisionPenetration(state, actor, curX, curZ, liveActorPositions);
+            const rawPen = getContinuousCollisionPenetration(state, actor, rawX, rawZ, liveActorPositions);
             const allowed = curPen <= 1e-4 ? rawPen <= 1e-4 : rawPen < curPen - 1e-4;
             if (!allowed) {
-              const xPen = getContinuousCollisionPenetration(state, actor, rawX, curZ);
-              const zPen = getContinuousCollisionPenetration(state, actor, curX, rawZ);
+              const xPen = getContinuousCollisionPenetration(state, actor, rawX, curZ, liveActorPositions);
+              const zPen = getContinuousCollisionPenetration(state, actor, curX, rawZ, liveActorPositions);
               const canX = curPen <= 1e-4 ? xPen <= 1e-4 : xPen < curPen - 1e-4;
               const canZ = curPen <= 1e-4 ? zPen <= 1e-4 : zPen < curPen - 1e-4;
               if (canX && (!canZ || xPen <= zPen)) nextZ = curZ;
               else if (canZ) nextX = curX;
               else if (curPen > 1e-4) {
                 // Personagem ficou encavalado em um banco/móvel: desliza suavemente para fora
-                const escape = computeDepenetrationStep(state, actor, curX, curZ);
+                const escape = computeDepenetrationStep(state, actor, curX, curZ, 0.22, liveActorPositions);
                 if (escape) {
                   nextX = escape.x;
                   nextZ = escape.z;
@@ -10370,22 +10604,42 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               const rsMinis = rs?.miniatures;
               const maxRayDistSq = (fullDist + 0.25) * (fullDist + 0.25);
               let bestHitDistSq = maxRayDistSq;
-              miniEntries.forEach((mEntry, mId) => {
+              // Testa apenas props altos (shoulderColliderEntries) e usa limites locais analíticos
+              // em O(1) — zero Box3.setFromObject(), zero updateWorldMatrix() e zero alocação de string!
+              shoulderColliderEntries.forEach((mEntry, mId) => {
                 if (mId === followId || mId === followEntry.bedMotion?.id || mId === followEntry.restingOnId ||
-                    !mEntry.group.visible || mEntry.animVisual?.visible === false) return;
+                    !mEntry.group.visible || mEntry.animVisual?.visible === false || mEntry.roofHidden) return;
                 const mData = rsMinis?.[mId];
-                if (!mData?.isPropOnly) return;
-                const mdx = mEntry.group.position.x - pos.x;
-                const mdz = mEntry.group.position.z - pos.z;
+                if (!mData?.isPropOnly || mData.collision === false) return;
+                const mx = mEntry.group.position.x;
+                const my = mEntry.group.position.y;
+                const mz = mEntry.group.position.z;
+                const mdx = mx - pos.x;
+                const mdz = mz - pos.z;
                 const maxReach = 5.5 + (mData.footprint || 1) * (mData.scaleMultiplier || 1);
                 if (mdx * mdx + mdz * mdz > maxReach * maxReach) return;
 
-                const targetObj = mEntry.animVisual || mEntry.group;
-                const boxKey = `${mEntry.group.position.x.toFixed(2)},${mEntry.group.position.y.toFixed(2)},${mEntry.group.position.z.toFixed(2)},${mEntry.group.rotation.y.toFixed(2)}`;
-                if (!mEntry.shoulderBox || mEntry.shoulderBoxKey !== boxKey) {
-                  targetObj.updateWorldMatrix(true, true);
-                  mEntry.shoulderBox = new THREE.Box3().setFromObject(targetObj);
-                  mEntry.shoulderBoxKey = boxKey;
+                const mRotY = mEntry.group.rotation.y;
+                if (
+                  !mEntry.shoulderBox ||
+                  mEntry.shoulderBoxX !== mx ||
+                  mEntry.shoulderBoxY !== my ||
+                  mEntry.shoulderBoxZ !== mz ||
+                  mEntry.shoulderBoxRotY !== mRotY
+                ) {
+                  const lb = mEntry.animVisual?.userData?.localBounds as LocalBounds | undefined;
+                  if (lb) {
+                    if (!mEntry.shoulderBox) mEntry.shoulderBox = new THREE.Box3();
+                    computeWorldBoxFromLocalBounds(lb, mx, my, mz, mRotY, mEntry.shoulderBox);
+                  } else {
+                    const targetObj = mEntry.animVisual || mEntry.group;
+                    targetObj.updateWorldMatrix(true, true);
+                    mEntry.shoulderBox = new THREE.Box3().setFromObject(targetObj);
+                  }
+                  mEntry.shoulderBoxX = mx;
+                  mEntry.shoulderBoxY = my;
+                  mEntry.shoulderBoxZ = mz;
+                  mEntry.shoulderBoxRotY = mRotY;
                 }
                 if (
                   !mEntry.shoulderBox.isEmpty() &&
@@ -10393,14 +10647,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                   _shoulderRaycaster.ray.intersectBox(mEntry.shoulderBox, _shoulderBoxHit)
                 ) {
                   const dSq = _shoulderBoxHit.distanceToSquared(_shoulderPivot);
-                  if (dSq < bestHitDistSq) {
+                  // Ignora dSq < 0.04 (quando o personagem está debaixo de uma copa de árvore ou arco
+                  // cujo AABB engloba o pivô), evitando puxar a câmera para dentro do personagem.
+                  if (dSq >= 0.04 && dSq < bestHitDistSq) {
                     bestHitDistSq = dSq;
                   }
                 }
               });
 
               if (bestHitDistSq < fullDist * fullDist) {
-                nextTargetDist = Math.max(0.65, Math.sqrt(bestHitDistSq) - 0.32);
+                nextTargetDist = Math.max(0.85, Math.sqrt(bestHitDistSq) - 0.32);
               }
               shoulderTargetDist = nextTargetDist;
               perfRayMs += performance.now() - rayStart;
@@ -10635,6 +10891,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       _cullProjScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
       _cullFrustum.setFromProjectionMatrix(_cullProjScreenMatrix);
 
+      const camMovedForCull =
+        tilesCullDirty ||
+        _lastCamPos.distanceToSquared(camera.position) > 0.0004 ||
+        1 - Math.abs(_lastCamQuat.dot(camera.quaternion)) > 0.00005;
+      if (camMovedForCull) {
+        _lastCamPos.copy(camera.position);
+        _lastCamQuat.copy(camera.quaternion);
+        tilesCullDirty = false;
+      }
+
       const isPlayerRole = propsRef.current.role === 'player';
       const isThirdPersonActive = !isFirstPersonActive && propsRef.current.followCameraMode === 'shoulder';
       const camToTargetDist = isFirstPersonActive ? 0 : camera.position.distanceTo(controls.target);
@@ -10670,30 +10936,30 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         // Personagens de jogador so giram e conversam ao clicar para interagir
         // (activeNpcInteraction abaixo).
         const nowEmoteCheck = performance.now();
-        const availableActors = Array.from(miniEntries.entries()).filter(([id, entry]) => {
+        const availableActors: Array<[string, MiniVisualEntry]> = [];
+        const previousPartners = new Map<string, string | undefined>();
+        characterEntries.forEach((entry, id) => {
+          const prevPartner = entry.conversationPartnerId;
+          entry.conversationPartnerId = undefined;
+          entry.ambientFacingY = undefined;
+          entry.interactionFacingY = undefined;
           if (
-            !entry.isCharacter ||
             entry.pose === 'lying' ||
             entry.pose === 'sitting' ||
             entry.animControl?.isDancing?.() ||
             nowEmoteCheck - (entry.lastEmoteAt || 0) < 4200 ||
             !isNpcActor(id)
           ) {
-            return false;
+            return;
           }
           const moveDistance = Math.hypot(
             entry.targetX - entry.group.position.x,
             entry.targetZ - entry.group.position.z
           );
-          return moveDistance < 0.08 && entry.walkHoldTimer <= 0;
-        });
-        const previousPartners = new Map(
-          availableActors.map(([id, entry]) => [id, entry.conversationPartnerId])
-        );
-        miniEntries.forEach((entry) => {
-          entry.conversationPartnerId = undefined;
-          entry.ambientFacingY = undefined;
-          entry.interactionFacingY = undefined;
+          if (moveDistance < 0.08 && entry.walkHoldTimer <= 0) {
+            availableActors.push([id, entry]);
+            previousPartners.set(id, prevPartner);
+          }
         });
 
         const interaction = activeNpcInteraction;
@@ -10771,124 +11037,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         }
       }
 
-      // Smooth damped miniature movement + skeletal/procedural walking animation
-      // Descarrega da memória objetos distantes atrás das costas do jogador (fora do frustum)
-      // e recarrega do cache rápido quando ele se vira para eles.
-      streamSweepAccum += dt;
-      if (streamSweepAccum >= 0.35 && roomMinisMap && !propsRef.current.isLobby) {
-        streamSweepAccum = 0;
-        const canCullBehind = isGameMode && (isThirdPersonActive || isFirstPersonActive);
-        const followIdNow = gameCameraFollowId || propsRef.current.selectedMiniId;
-        const followEntryNow = followIdNow ? miniEntries.get(followIdNow) : undefined;
-        const px = followEntryNow ? followEntryNow.group.position.x : controls.target.x;
-        const pz = followEntryNow ? followEntryNow.group.position.z : controls.target.z;
-        camera.getWorldDirection(_camPanForward);
-        const camFlatLen = Math.hypot(_camPanForward.x, _camPanForward.z) || 1;
-        const lookX = _camPanForward.x / camFlatLen;
-        const lookZ = _camPanForward.z / camFlatLen;
-        const nowMs = performance.now();
-        let unloadedCount = 0;
-        const busySupports = new Set<string>();
-        miniEntries.forEach((e) => {
-          if (e.restingOnId) busySupports.add(e.restingOnId);
-          if (e.bedMotion?.id) busySupports.add(e.bedMotion.id);
-          if (e.seat) busySupports.add(e.seat.id);
-        });
-
-        miniEntries.forEach((entry, id) => {
-          const miniData = roomMinisMap[id];
-          if (!miniData) return;
-          const isProtectedHero =
-            id === followIdNow ||
-            id === propsRef.current.selectedMiniId ||
-            (!miniData.isPropOnly &&
-              !miniData.sheet?.isMonster &&
-              miniData.ownerName !== '__GM__' &&
-              (!miniData.ownerName ||
-                miniData.ownerName.toLowerCase() === propsRef.current.userName.toLowerCase()));
-          const occupied = busySupports.has(id);
-          if (isProtectedHero || (occupied && !entry.unloadedOutOfView) || miniData.activityTarget) return;
-
-          const dx = entry.group.position.x - px;
-          const dz = entry.group.position.z - pz;
-          const dist = Math.hypot(dx, dz);
-          const halfExtent = (miniData.footprint || 1) * (miniData.scaleMultiplier || 1) * 0.55;
-          const forwardDot = dist > 0.05 ? (dx * lookX + dz * lookZ) / dist : 1;
-
-          const cullRadius = Math.max(
-            1.8,
-            (miniData.footprint || 1) * (miniData.scaleMultiplier || 1) * 1.15
-          );
-          _cullSphere.center.set(
-            entry.group.position.x,
-            entry.group.position.y + cullRadius * 0.5,
-            entry.group.position.z
-          );
-          _cullSphere.radius = cullRadius;
-          const inFrustum = _cullFrustum.intersectsSphere(_cullSphere);
-
-          if (entry.unloadedOutOfView) {
-            const shouldMountNow =
-              occupied ||
-              !canCullBehind ||
-              inFrustum ||
-              dist <= 10.5 + halfExtent ||
-              forwardDot >= 0.05;
-            if (shouldMountNow && !entry.loadingQueued) {
-              entry.unloadedOutOfView = false;
-              entry.loadingQueued = true;
-              entry.behindSince = undefined;
-              entry.group.visible = true;
-              const prio = dist <= 10 ? 0 : dist <= 18 ? 1 : 2;
-              if (prio === 0 || miniData.format === 'builtin') {
-                void buildMiniGroup(miniData, entry.group, prio, dx * dx + dz * dz);
-              } else {
-                pendingBuildQueue.push({
-                  id,
-                  mini: miniData,
-                  group: entry.group,
-                  priority: prio,
-                  distSq: dx * dx + dz * dz,
-                });
-              }
-            }
-            return;
-          }
-
-          const isBehindFar =
-            canCullBehind &&
-            !inFrustum &&
-            dist > 13.5 + halfExtent &&
-            forwardDot < -0.1;
-
-          if (isBehindFar) {
-            if (!entry.behindSince) {
-              entry.behindSince = nowMs;
-            } else if (nowMs - entry.behindSince >= (miniData.isPropOnly ? 12000 : 4500) && unloadedCount < 2) {
-              unloadMiniVisual(id, entry);
-              unloadedCount += 1;
-            }
-          } else {
-            entry.behindSince = undefined;
-          }
-        });
-
-        if (unloadedCount > 0) {
-          behindCacheDirty = true;
-        }
-        if (behindCacheDirty && nowMs - lastBehindCacheEvictAt >= 2500) {
-          behindCacheDirty = false;
-          lastBehindCacheEvictAt = nowMs;
-          const mountedMinis: Record<string, MiniatureData> = {};
-          miniEntries.forEach((entry, id) => {
-            if (!entry.unloadedOutOfView && roomMinisMap[id]) {
-              mountedMinis[id] = roomMinisMap[id];
-            }
-          });
-          clearUnusedModelCache(mountedMinis);
-        }
-      }
-
+      // Smooth damped miniature movement + skeletal/procedural walking animation.
+      // Mantemos os modelos da cena ativa residentes na memória (ocultando fora da visão
+      // apenas via frustum culling `visible = false`), evitando destruição e recompilação
+      // pesada de GLBs/personagens ao girar a câmera ou correr de volta pelo cenário.
       const animLoopStart = performance.now();
       archery.restore();
       magic.restore();
@@ -10906,192 +11058,33 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       magic.step(animLoopStart, impact);
       const propMoveFactor = 1 - Math.exp(-12 * dt);
       const charMoveFactor = 1 - Math.exp(-9.5 * dt);
-      let anyMiniMoved = false;
+      let anyPropMoved = false;
       let pendingLodSwap:
         | { miniData: MiniatureData; entry: MiniVisualEntry; desiredLod: ModelLodLevel; distSq: number }
         | null = null;
-      miniEntries.forEach((entry, miniId) => {
-        const miniModeData = roomMinisMap?.[miniId];
-        const selectedInTable =
-          propsRef.current.selectedMiniId === miniId ||
-          (propsRef.current.selectedMiniIds || []).includes(miniId);
-        const ring = entry.selectionRing;
-        ring.visible = !isGameMode && selectedInTable;
-        if (ring.visible && !ring.children.length) {
-          ring.add(createYugiohCornerFrame(ring.userData.size, ring.userData.color));
-        }
-        // Morte em combate: caído rolando salvaguarda fica meio apagado;
-        // morto vai apagando até sumir (o servidor remove depois).
-        {
-          const md = roomMinisMap?.[miniId];
-          const dyingNow = Boolean(
-            md && typeof md.hp === 'number' && md.hp <= 0 && md.deathSaves && !md.deathSaves.stable
-          );
-          const canHarvest = md?.sheet?.isMonster && !md.carcassHarvested;
-          const goal = md?.dead ? (canHarvest ? 1 : 0) : dyingNow ? 0.55 : 1;
-          const cur = entry.fadeOpacity ?? 1;
-          if (cur !== goal) {
-            const step = dt * (md?.dead ? 0.42 : 1.5);
-            const nextOpacity = cur > goal ? Math.max(goal, cur - step) : Math.min(goal, cur + step);
-            entry.fadeOpacity = nextOpacity;
-            applyFadeOpacity(entry.group, nextOpacity);
-          }
-        }
-        const isDirectDriven = miniId === directMovedId && directMovedDist > 1e-6;
-        const dx = entry.targetX - entry.group.position.x;
-        const dz = entry.targetZ - entry.group.position.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist > 0.015 || isDirectDriven) anyMiniMoved = true;
+      const curSelMiniId = propsRef.current.selectedMiniId;
+      const curSelMiniIds = propsRef.current.selectedMiniIds;
+      const curSelMiniSet =
+        !isGameMode && curSelMiniIds && curSelMiniIds.length > 0 ? new Set(curSelMiniIds) : null;
 
-        // Modo Tabuleiro: personagens se movem como peças de jogo (desliza com
-        // um pulinho de casa em casa, sem animação de caminhada). A caminhada
-        // contínua fica para o modo Game.
-        const movesLikePiece = entry.isCharacter && !isGameMode;
-        const wantsBed = entry.pose === 'lying' && !miniModeData?.dead;
-        const bedId = wantsBed ? miniModeData?.restingOnId : entry.bedMotion?.id;
-        const bed = bedId ? miniEntries.get(bedId) : undefined;
-        const bedData = bedId ? roomMinisMap?.[bedId] : undefined;
-        if (!bed || !bedData || !miniModeData || miniModeData.dead ||
-            (!wantsBed && Math.hypot(entry.targetX - bedData.x, entry.targetZ - bedData.z) > 3)) {
-          entry.bedMotion = undefined;
-        } else {
-          if (wantsBed && entry.bedMotion?.id !== bedId) {
-            entry.bedMotion = createBedMotion(entry.group, bedData, miniModeData);
+      // 1) Props em movimento/queda/fade (normalmente 0 durante corrida em cenário populoso!)
+      if (movingPropEntries.size > 0) {
+        const settledPropIds: string[] = [];
+        movingPropEntries.forEach((entry, miniId) => {
+          const miniModeData = roomMinisMap?.[miniId];
+          const ring = entry.selectionRing;
+          const selectedInTable =
+            !isGameMode && (curSelMiniId === miniId || Boolean(curSelMiniSet?.has(miniId)));
+          ring.visible = selectedInTable;
+          if (ring.visible && !ring.children.length) {
+            ring.add(createYugiohCornerFrame(ring.userData.size, ring.userData.color));
           }
-          entry.bedMotion?.move(bed, miniModeData, wantsBed, dt);
-          if (!wantsBed && entry.bedMotion?.progress === 0) entry.bedMotion = undefined;
-        }
-        const finishingRestPose = Boolean(entry.bedMotion || entry.animControl?.isStandingUp?.());
-        const prevPosX = entry.group.position.x;
-        const prevPosZ = entry.group.position.z;
-        if (isDirectDriven) {
-          // Posição já integrada diretamente neste frame (120 FPS) antes da câmera.
-          entry.pieceAxisKey = undefined;
-        } else if (finishingRestPose) {
-          // Primeiro termina de sair da cama/cadeira; depois anda até o destino.
-          entry.pieceAxisKey = undefined;
-        } else if (entry.isCharacter && (entry.pose === 'sitting' || entry.pose === 'lying')) {
-          // Deslocamento contínuo em velocidade humana (sem teleporte) ao acomodar no assento ou colchão.
-          entry.pieceAxisKey = undefined;
-          const maxStep = (entry.pose === 'lying' ? 1.85 : 2.15) * dt;
-          if (dist <= Math.max(0.008, maxStep)) {
-            entry.group.position.x = entry.targetX;
-            entry.group.position.z = entry.targetZ;
-          } else {
-            entry.group.position.x += (dx / dist) * maxStep;
-            entry.group.position.z += (dz / dist) * maxStep;
-          }
-        } else if (miniModeData?.activityPhase === 'ready' && miniModeData.activityPose === 'mining' && dist > 0.0005) {
-          const step = Math.min(1, 2 * dt / dist);
-          entry.group.position.x += dx * step;
-          entry.group.position.z += dz * step;
-        } else if (entry.isCharacter && !movesLikePiece && entry.moveSpeed && dist > 0.0005 && dist < 3.4) {
-          // Folga de ~1 pacote atrás do alvo, medida pela distância FILTRADA
-          // (a instantânea sobe e desce a cada pacote e fazia a velocidade
-          // oscilar): se um pacote atrasa, desacelera suave em vez de parar.
-          entry.lagDistF =
-            entry.lagDistF === undefined ? dist : THREE.MathUtils.damp(entry.lagDistF, dist, 3, dt);
-          entry.speedVis =
-            entry.speedVis === undefined ? entry.moveSpeed : THREE.MathUtils.damp(entry.speedVis, entry.moveSpeed, 7, dt);
-          const lagGoal = Math.max(0.08, entry.speedVis * 0.12);
-          const catchUp = THREE.MathUtils.clamp(0.8 + 0.2 * (entry.lagDistF / lagGoal), 0.8, 1.35);
-          const v = entry.speedVis * catchUp * (1 + 0.5 * Math.max(0, dist - 1));
-          const stepLen = Math.min(dist, v * dt);
-          entry.group.position.x += (dx / dist) * stepLen;
-          entry.group.position.z += (dz / dist) * stepLen;
-        } else if (movesLikePiece && Math.abs(dx) > 0.03 && Math.abs(dz) > 0.03) {
-          // Modo Tabuleiro: peça anda só na horizontal ou na vertical (em L),
-          // primeiro no eixo mais longo, com um pulinho em cada trecho.
-          const key = `${entry.targetX},${entry.targetZ}`;
-          if (entry.pieceAxisKey !== key) {
-            entry.pieceAxisKey = key;
-            entry.pieceAxis = Math.abs(dx) >= Math.abs(dz) ? 'x' : 'z';
-          }
-          if (entry.pieceAxis === 'x') entry.group.position.x += dx * propMoveFactor;
-          else entry.group.position.z += dz * propMoveFactor;
-        } else {
-          if (movesLikePiece && entry.pieceAxisKey) {
-            // Terminou o primeiro trecho do L: encaixa e pula de novo pro segundo.
-            if (Math.abs(dx) <= 0.03 && Math.abs(dz) > 0.03) entry.group.position.x = entry.targetX;
-            if (Math.abs(dz) <= 0.03 && Math.abs(dx) > 0.03) entry.group.position.z = entry.targetZ;
-            if (dist > 0.03) entry.hopProgress = 0;
-            entry.pieceAxisKey = undefined;
-          }
-          const factor = entry.isCharacter && !movesLikePiece ? charMoveFactor : propMoveFactor;
-          entry.group.position.x += (entry.targetX - entry.group.position.x) * factor;
-          entry.group.position.z += (entry.targetZ - entry.group.position.z) * factor;
-        }
 
-        // Passos com som 3D: cada personagem andando (jogador, NPC, monstro)
-        // pisa na sua posição e no seu chão; de longe soa baixinho e abafado.
-        const isAirborneNow = (entry.jumpOffsetY ?? 0) > 0.015;
-        if (entry.isCharacter && !movesLikePiece && !isAirborneNow && entry.pose !== 'lying' && entry.pose !== 'sitting') {
-          const traveled =
-            (isDirectDriven ? directMovedDist : 0) +
-            Math.hypot(entry.group.position.x - prevPosX, entry.group.position.z - prevPosZ);
-          const md = roomMinisMap?.[miniId];
-          const sizeK = Math.max(0.6, Math.min(3, (md?.footprint || 1) * (md?.scaleMultiplier || 1)));
-          const speedNow = dt > 0 ? traveled / dt : 0;
-          const running = speedNow > 3.3;
-          const stride = (running ? 1.15 : 0.78) * Math.sqrt(sizeK);
-          if (traveled > 0.0004 && traveled < 0.6) {
-            entry.stepDistAccum = (entry.stepDistAccum ?? stride * 0.6) + traveled;
-            if (entry.stepDistAccum >= stride) {
-              entry.stepDistAccum = 0;
-              const p = entry.group.position;
-              audioSynth.playFootstep(md?.footprint || 1, md?.scaleMultiplier || 1, {
-                position: { x: p.x, y: p.y + 0.05, z: p.z },
-                surface: getFootSurface(p.x, p.z),
-                running,
-                sourceId: miniId,
-              });
-            }
-          } else if (traveled <= 0.0004) {
-            // Parado: o primeiro passo ao voltar a andar sai logo.
-            entry.stepDistAccum = stride * 0.6;
-          }
-        }
+          const dx = entry.targetX - entry.group.position.x;
+          const dz = entry.targetZ - entry.group.position.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist > 0.015) anyPropMoved = true;
 
-        let isVisible = true;
-        if (entry.unloadedOutOfView) {
-          isVisible = false;
-        } else if (miniId === hiddenFirstPersonMiniId) {
-          isVisible = false;
-        } else if (miniId === gameCameraFollowId || miniId === directMovedId) {
-          // Nunca oculta por frustum o personagem controlado/seguido pela câmera no ombro
-          isVisible = true;
-        } else {
-          const miniData = roomMinisMap?.[miniId];
-          const cullRadius = Math.max(
-            1.8,
-            (miniData?.footprint || 1) * (miniData?.scaleMultiplier || 1) * 1.15
-          );
-          _cullSphere.center.set(
-            entry.group.position.x,
-            entry.group.position.y + cullRadius * 0.5,
-            entry.group.position.z
-          );
-          _cullSphere.radius = cullRadius;
-          // Objetos dentro do campo de visao nunca desaparecem por distancia.
-          // A economia para os distantes vem do LOD 3D, nao de ocultar o objeto.
-          isVisible = _cullFrustum.intersectsSphere(_cullSphere);
-        }
-        entry.group.visible = isVisible;
-
-        if (shouldCheckLod && !entry.unloadedOutOfView) {
-          const miniData = roomMinisMap?.[miniId];
-          if (miniData?.isPropOnly && miniData.format === 'glb' && !entry.lodSwapPending) {
-            const desiredLod = getDesiredModelLod(miniData, entry.group, entry.lodLevel);
-            if (desiredLod !== entry.lodLevel) {
-              const distSq = camera.position.distanceToSquared(entry.group.position);
-              if (!pendingLodSwap || distSq < pendingLodSwap.distSq) {
-                pendingLodSwap = { miniData, entry, desiredLod, distSq };
-              }
-            }
-          }
-        }
-
-        if (!entry.isCharacter) {
           const wDrop = entry.wildlifeDropVis;
           if (wDrop) {
             const age = Math.max(0, animLoopStart - wDrop.startedAt);
@@ -11128,7 +11121,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 wDrop.tailPivot.rotation.y = Math.sin(elapsed * 1.5 + entry.targetX) * 0.06;
               }
             }
+            propShadowsDirty = true;
           } else {
+            entry.group.position.x += dx * propMoveFactor;
+            entry.group.position.z += dz * propMoveFactor;
             if (entry.hopProgress < 1) {
               entry.hopProgress = Math.min(1, entry.hopProgress + dt * 3.4);
             }
@@ -11139,8 +11135,284 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               14,
               dt
             );
+            let diffRot = entry.targetRotY - entry.group.rotation.y;
+            while (diffRot > Math.PI) diffRot -= Math.PI * 2;
+            while (diffRot < -Math.PI) diffRot += Math.PI * 2;
+            entry.group.rotation.y += diffRot * (1 - Math.exp(-14 * dt));
+            propShadowsDirty = true;
+
+            const dy = Math.abs(entry.targetY - entry.group.position.y);
+            if (entry.hopProgress >= 1 && dist < 0.003 && dy < 0.003 && Math.abs(diffRot) < 0.003) {
+              entry.group.position.set(entry.targetX, entry.targetY, entry.targetZ);
+              entry.group.rotation.y = entry.targetRotY;
+              settledPropIds.push(miniId);
+            }
           }
+
+          if (!entry.unloadedOutOfView) {
+            const cullRadius = entry.cullRadius || 2.0;
+            _cullSphere.center.set(
+              entry.group.position.x,
+              entry.group.position.y + cullRadius * 0.5,
+              entry.group.position.z
+            );
+            _cullSphere.radius = cullRadius;
+            const prevVis = entry.group.visible;
+            const nextVis = _cullFrustum.intersectsSphere(_cullSphere);
+            if (prevVis !== nextVis) {
+              entry.group.visible = nextVis;
+              if (entry.propShadowSize) propShadowsDirty = true;
+            }
+          } else {
+            entry.group.visible = false;
+          }
+
+          // Atualiza o flag de seleção/fade se aplicável a props em combate
+          if (miniModeData && miniModeData.dead && (entry.fadeOpacity ?? 1) > 0) {
+            const nextOpacity = Math.max(0, (entry.fadeOpacity ?? 1) - dt * 0.42);
+            entry.fadeOpacity = nextOpacity;
+            applyFadeOpacity(entry.group, nextOpacity);
+            propShadowsDirty = true;
+          }
+        });
+        for (let i = 0; i < settledPropIds.length; i += 1) {
+          const sid = settledPropIds[i];
+          const sEntry = movingPropEntries.get(sid);
+          movingPropEntries.delete(sid);
+          if (
+            sEntry &&
+            sEntry.animVisual &&
+            !lightOrFlameEntries.has(sid) &&
+            !roofOrDoorEntries.has(sid) &&
+            !miningRockEntries.has(sid)
+          ) {
+            setStaticSubtreeFrozen(sEntry.group, true);
+            sEntry.isFrozenStatic = true;
+          }
+          propBatchesDirty = true;
+          propShadowsDirty = true;
+        }
+      }
+
+      // 2) Frustum culling e LOD para props estáticos apenas quando a câmera mudou ou no tick de LOD
+      if (camMovedForCull || shouldCheckLod) {
+        propEntries.forEach((entry, miniId) => {
+          if (entry.unloadedOutOfView) {
+            if (entry.group.visible) {
+              entry.group.visible = false;
+              if (entry.propShadowSize) propShadowsDirty = true;
+            }
+            return;
+          }
+          if (!isGameMode && (curSelMiniId === miniId || Boolean(curSelMiniSet?.has(miniId)))) {
+            const ring = entry.selectionRing;
+            ring.visible = true;
+            if (!ring.children.length) {
+              ring.add(createYugiohCornerFrame(ring.userData.size, ring.userData.color));
+            }
+          } else if (entry.selectionRing.visible) {
+            entry.selectionRing.visible = false;
+          }
+
+          if (camMovedForCull && !entry.camHidden) {
+            const cullRadius = entry.cullRadius || 2.0;
+            _cullSphere.center.set(
+              entry.group.position.x,
+              entry.group.position.y + cullRadius * 0.5,
+              entry.group.position.z
+            );
+            _cullSphere.radius = cullRadius;
+            const nextVis = _cullFrustum.intersectsSphere(_cullSphere);
+            if (entry.group.visible !== nextVis) {
+              entry.group.visible = nextVis;
+              if (entry.propShadowSize) propShadowsDirty = true;
+            }
+          }
+
+          if (shouldCheckLod) {
+            const miniData = roomMinisMap?.[miniId];
+            if (miniData?.isPropOnly && miniData.format === 'glb' && !entry.lodSwapPending) {
+              const desiredLod = getDesiredModelLod(miniData, entry.group, entry.lodLevel);
+              if (desiredLod !== entry.lodLevel) {
+                const distSq = camera.position.distanceToSquared(entry.group.position);
+                if (!pendingLodSwap || distSq < pendingLodSwap.distSq) {
+                  pendingLodSwap = { miniData, entry, desiredLod, distSq };
+                }
+              }
+            }
+          }
+        });
+      }
+
+      // 3) Personagens, NPCs e monstros (lista enxuta: normalmente 1–20 atores vivos)
+      characterEntries.forEach((entry, miniId) => {
+        const miniModeData = roomMinisMap?.[miniId];
+        const selectedInTable =
+          !isGameMode && (curSelMiniId === miniId || Boolean(curSelMiniSet?.has(miniId)));
+        const ring = entry.selectionRing;
+        ring.visible = selectedInTable;
+        if (ring.visible && !ring.children.length) {
+          ring.add(createYugiohCornerFrame(ring.userData.size, ring.userData.color));
+        }
+        // Morte em combate: caído rolando salvaguarda fica meio apagado;
+        // morto vai apagando até sumir (o servidor remove depois).
+        {
+          const md = miniModeData;
+          const dyingNow = Boolean(
+            md && typeof md.hp === 'number' && md.hp <= 0 && md.deathSaves && !md.deathSaves.stable
+          );
+          const canHarvest = md?.sheet?.isMonster && !md.carcassHarvested;
+          const goal = md?.dead ? (canHarvest ? 1 : 0) : dyingNow ? 0.55 : 1;
+          const cur = entry.fadeOpacity ?? 1;
+          if (cur !== goal) {
+            const step = dt * (md?.dead ? 0.42 : 1.5);
+            const nextOpacity = cur > goal ? Math.max(goal, cur - step) : Math.min(goal, cur + step);
+            entry.fadeOpacity = nextOpacity;
+            applyFadeOpacity(entry.group, nextOpacity);
+          }
+        }
+        const isDirectDriven = miniId === directMovedId && directMovedDist > 1e-6;
+        const dx = entry.targetX - entry.group.position.x;
+        const dz = entry.targetZ - entry.group.position.z;
+        const dist = Math.hypot(dx, dz);
+
+        // Modo Tabuleiro: personagens se movem como peças de jogo (desliza com
+        // um pulinho de casa em casa, sem animação de caminhada). A caminhada
+        // contínua fica para o modo Game.
+        const movesLikePiece = !isGameMode;
+        const wantsBed = entry.pose === 'lying' && !miniModeData?.dead;
+        const bedId = wantsBed ? miniModeData?.restingOnId : entry.bedMotion?.id;
+        const bed = bedId ? miniEntries.get(bedId) : undefined;
+        const bedData = bedId ? roomMinisMap?.[bedId] : undefined;
+        if (!bed || !bedData || !miniModeData || miniModeData.dead ||
+            (!wantsBed && Math.hypot(entry.targetX - bedData.x, entry.targetZ - bedData.z) > 3)) {
+          entry.bedMotion = undefined;
         } else {
+          if (wantsBed && entry.bedMotion?.id !== bedId) {
+            entry.bedMotion = createBedMotion(entry.group, bedData, miniModeData);
+          }
+          entry.bedMotion?.move(bed, miniModeData, wantsBed, dt);
+          if (!wantsBed && entry.bedMotion?.progress === 0) entry.bedMotion = undefined;
+        }
+        const finishingRestPose = Boolean(entry.bedMotion || entry.animControl?.isStandingUp?.());
+        const prevPosX = entry.group.position.x;
+        const prevPosZ = entry.group.position.z;
+        if (isDirectDriven) {
+          // Posição já integrada diretamente neste frame (120 FPS) antes da câmera.
+          entry.pieceAxisKey = undefined;
+        } else if (finishingRestPose) {
+          // Primeiro termina de sair da cama/cadeira; depois anda até o destino.
+          entry.pieceAxisKey = undefined;
+        } else if (entry.pose === 'sitting' || entry.pose === 'lying') {
+          // Deslocamento contínuo em velocidade humana (sem teleporte) ao acomodar no assento ou colchão.
+          entry.pieceAxisKey = undefined;
+          const maxStep = (entry.pose === 'lying' ? 1.85 : 2.15) * dt;
+          if (dist <= Math.max(0.008, maxStep)) {
+            entry.group.position.x = entry.targetX;
+            entry.group.position.z = entry.targetZ;
+          } else {
+            entry.group.position.x += (dx / dist) * maxStep;
+            entry.group.position.z += (dz / dist) * maxStep;
+          }
+        } else if (miniModeData?.activityPhase === 'ready' && miniModeData.activityPose === 'mining' && dist > 0.0005) {
+          const step = Math.min(1, 2 * dt / dist);
+          entry.group.position.x += dx * step;
+          entry.group.position.z += dz * step;
+        } else if (!movesLikePiece && entry.moveSpeed && dist > 0.0005 && dist < 3.4) {
+          // Folga de ~1 pacote atrás do alvo, medida pela distância FILTRADA
+          // (a instantânea sobe e desce a cada pacote e fazia a velocidade
+          // oscilar): se um pacote atrasa, desacelera suave em vez de parar.
+          entry.lagDistF =
+            entry.lagDistF === undefined ? dist : THREE.MathUtils.damp(entry.lagDistF, dist, 3, dt);
+          entry.speedVis =
+            entry.speedVis === undefined ? entry.moveSpeed : THREE.MathUtils.damp(entry.speedVis, entry.moveSpeed, 7, dt);
+          const lagGoal = Math.max(0.08, entry.speedVis * 0.12);
+          const catchUp = THREE.MathUtils.clamp(0.8 + 0.2 * (entry.lagDistF / lagGoal), 0.8, 1.35);
+          const v = entry.speedVis * catchUp * (1 + 0.5 * Math.max(0, dist - 1));
+          const stepLen = Math.min(dist, v * dt);
+          entry.group.position.x += (dx / dist) * stepLen;
+          entry.group.position.z += (dz / dist) * stepLen;
+        } else if (movesLikePiece && Math.abs(dx) > 0.03 && Math.abs(dz) > 0.03) {
+          // Modo Tabuleiro: peça anda só na horizontal ou na vertical (em L),
+          // primeiro no eixo mais longo, com um pulinho em cada trecho.
+          const key = `${entry.targetX},${entry.targetZ}`;
+          if (entry.pieceAxisKey !== key) {
+            entry.pieceAxisKey = key;
+            entry.pieceAxis = Math.abs(dx) >= Math.abs(dz) ? 'x' : 'z';
+          }
+          if (entry.pieceAxis === 'x') entry.group.position.x += dx * propMoveFactor;
+          else entry.group.position.z += dz * propMoveFactor;
+        } else {
+          if (movesLikePiece && entry.pieceAxisKey) {
+            // Terminou o primeiro trecho do L: encaixa e pula de novo pro segundo.
+            if (Math.abs(dx) <= 0.03 && Math.abs(dz) > 0.03) entry.group.position.x = entry.targetX;
+            if (Math.abs(dz) <= 0.03 && Math.abs(dx) > 0.03) entry.group.position.z = entry.targetZ;
+            if (dist > 0.03) entry.hopProgress = 0;
+            entry.pieceAxisKey = undefined;
+          }
+          const factor = !movesLikePiece ? charMoveFactor : propMoveFactor;
+          entry.group.position.x += (entry.targetX - entry.group.position.x) * factor;
+          entry.group.position.z += (entry.targetZ - entry.group.position.z) * factor;
+        }
+
+        // Mantém a posição ao vivo do ator sincronizada para a colisão espacial em O(1)
+        const liveSlot = liveActorPositions.get(miniId);
+        if (liveSlot) {
+          liveSlot.x = entry.group.position.x;
+          liveSlot.z = entry.group.position.z;
+        }
+
+        // Passos com som 3D: cada personagem andando (jogador, NPC, monstro)
+        // pisa na sua posição e no seu chão; de longe soa baixinho e abafado.
+        const isAirborneNow = (entry.jumpOffsetY ?? 0) > 0.015;
+        if (!movesLikePiece && !isAirborneNow && entry.pose !== 'lying' && entry.pose !== 'sitting') {
+          const traveled =
+            (isDirectDriven ? directMovedDist : 0) +
+            Math.hypot(entry.group.position.x - prevPosX, entry.group.position.z - prevPosZ);
+          const md = miniModeData;
+          const sizeK = Math.max(0.6, Math.min(3, (md?.footprint || 1) * (md?.scaleMultiplier || 1)));
+          const speedNow = dt > 0 ? traveled / dt : 0;
+          const running = speedNow > 3.3;
+          const stride = (running ? 1.15 : 0.78) * Math.sqrt(sizeK);
+          if (traveled > 0.0004 && traveled < 0.6) {
+            entry.stepDistAccum = (entry.stepDistAccum ?? stride * 0.6) + traveled;
+            if (entry.stepDistAccum >= stride) {
+              entry.stepDistAccum = 0;
+              const p = entry.group.position;
+              audioSynth.playFootstep(md?.footprint || 1, md?.scaleMultiplier || 1, {
+                position: { x: p.x, y: p.y + 0.05, z: p.z },
+                surface: getFootSurface(p.x, p.z),
+                running,
+                sourceId: miniId,
+              });
+            }
+          } else if (traveled <= 0.0004) {
+            // Parado: o primeiro passo ao voltar a andar sai logo.
+            entry.stepDistAccum = stride * 0.6;
+          }
+        }
+
+        let isVisible = true;
+        if (entry.unloadedOutOfView) {
+          isVisible = false;
+        } else if (miniId === hiddenFirstPersonMiniId) {
+          isVisible = false;
+        } else if (miniId === gameCameraFollowId || miniId === directMovedId) {
+          // Nunca oculta por frustum o personagem controlado/seguido pela câmera no ombro
+          isVisible = true;
+        } else {
+          const cullRadius = entry.cullRadius || 2.0;
+          _cullSphere.center.set(
+            entry.group.position.x,
+            entry.group.position.y + cullRadius * 0.5,
+            entry.group.position.z
+          );
+          _cullSphere.radius = cullRadius;
+          isVisible = _cullFrustum.intersectsSphere(_cullSphere);
+        }
+        entry.group.visible = isVisible;
+
+        {
           let pieceArc = 0;
           if (movesLikePiece) {
             if (entry.hopProgress < 1) {
@@ -11229,17 +11501,34 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               isConversing &&
               (miniId < (entry.conversationPartnerId as string)) === (turnIndex % 2 === 0);
 
-            // Distribua as poses de repouso distantes entre quadros. A câmera,
-            // o movimento e as ações próximas continuam na frequência da tela.
-            const distantIdle = isGameMode && !selectedInTable && miniId !== gameCameraFollowId &&
-              entry.animControl?.isIdle?.() && !isWalking && entry.walkBlend < 0.005 &&
-              !isSitting && !isLying && !isSpeaker &&
-              !miniModeData?.activityTarget && !miniModeData?.heldDrink && !entry.jumpOffsetY &&
+            // Reduz a frequência do esqueleto para NPCs distantes no Modo Game (30Hz >13m, 20Hz >22m),
+            // mantendo o personagem do jogador, personagens próximos e combate em 60–120 FPS nativos.
+            const camDistSq = camera.position.distanceToSquared(entry.group.position);
+            const canThrottleNpcAnim =
+              isGameMode &&
+              !selectedInTable &&
+              miniId !== gameCameraFollowId &&
+              miniId !== directMovedId &&
+              !entry.jumpOffsetY &&
+              !entry.bedMotion &&
               !propsRef.current.roomState?.combat?.active &&
-              camera.position.distanceToSquared(entry.group.position) > 100;
+              (camDistSq > 169 ||
+                (camDistSq > 100 &&
+                  entry.animControl?.isIdle?.() &&
+                  !isWalking &&
+                  entry.walkBlend < 0.005 &&
+                  !isSitting &&
+                  !isLying &&
+                  !isSpeaker &&
+                  !miniModeData?.activityTarget &&
+                  !miniModeData?.heldDrink));
+            const targetAnimInterval = camDistSq > 484 ? 1 / 20 : 1 / 30;
             const animDt = dt + (entry.idleAnimElapsed ?? 0);
-            const deferIdle = distantIdle && entry.idleAnimElapsed !== undefined && animDt < 1 / 30;
-            entry.idleAnimElapsed = distantIdle ? (deferIdle ? animDt : 0) : undefined;
+            const deferIdle =
+              canThrottleNpcAnim &&
+              entry.idleAnimElapsed !== undefined &&
+              animDt < targetAnimInterval;
+            entry.idleAnimElapsed = canThrottleNpcAnim ? (deferIdle ? animDt : 0) : undefined;
             if (entry.animControl && !deferIdle) {
               const ctl = entry.animControl;
               const nowMs = performance.now();
@@ -11310,7 +11599,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               ctl.setAlert(alert && !isSitting);
               ctl.setTalking(isSpeaker);
               ctl.setLocomotionSpeed(sp);
-              if (isWalking || Math.abs(entry.yawRateF ?? 0) > 0.3) anyMiniMoved = true;
               ctl.setTurnRate?.(movesLikePiece || isLying || isSitting || dead ? 0 : entry.yawRateF ?? 0);
               if (ctl.stepMixer) {
                 ctl.stepMixer(animDt);
@@ -11351,8 +11639,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                     running: true,
                     sourceId: miniId,
                   });
-                } else {
-                  anyMiniMoved = true;
                 }
               }
               const jumpY = entry.jumpOffsetY || 0;
@@ -11479,7 +11765,6 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             archery.pose(entry.animVisual, entry.group.position, bowDirection, weapon,
               actor.pose === 'crouching', scale, lift, charge, releaseAge, count > 0);
           }
-          anyMiniMoved = true;
           if (aimHud.current && aimReadout.current) {
             const hud = aimHud.current;
             hud.hidden = false;
@@ -11522,20 +11807,59 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       }
       perfAnimMs = performance.now() - animLoopStart;
 
-      // Atualiza o mapa de sombras apenas quando houver mudança na cena ou movimento.
-      // Durante corrida contínua no Modo Game, atualiza sombras a ~7 Hz (ou menos sob carga),
-      // e quando só NPCs se movem ao fundo atualiza a ~4 Hz (eliminando picos de 20–50ms no shadow pass).
+      // Atualiza o mapa de sombras apenas quando estruturas/props/iluminação realmente mudam.
+      // Personagens móveis usam sombra de contato 120 FPS + receiveShadow = true (sem projetar
+      // auto-sombra congelada), zerando piscadas e shadow passes durante caminhada e corrida!
       if (!isSoftwareGl && renderer.shadowMap.enabled) {
-        const playerMovingNow = Boolean(directMovedId);
-        if (anyMiniMoved) {
+        const mapSpan = Math.max(boardCols, boardRows);
+        const coverWholeMap = mapSpan <= 36;
+        const desiredHalf = coverWholeMap ? Math.max(12, Math.ceil(mapSpan * 0.65)) : 18;
+        let forceShadowUpdateNow = false;
+        if (keyLight.shadow.camera.right !== desiredHalf) {
+          keyLight.shadow.camera.left = -desiredHalf;
+          keyLight.shadow.camera.right = desiredHalf;
+          keyLight.shadow.camera.top = desiredHalf;
+          keyLight.shadow.camera.bottom = -desiredHalf;
+          keyLight.shadow.camera.updateProjectionMatrix();
+          shadowsDirty = true;
+          forceShadowUpdateNow = true;
+        }
+        if (coverWholeMap) {
+          const mapCenterX = (boardCols - 1) / 2;
+          const mapCenterZ = (boardRows - 1) / 2;
+          const recenterX = mapCenterX - keyLight.target.position.x;
+          const recenterZ = mapCenterZ - keyLight.target.position.z;
+          if (Math.abs(recenterX) > 0.25 || Math.abs(recenterZ) > 0.25) {
+            keyLight.position.x += recenterX;
+            keyLight.position.z += recenterZ;
+            keyLight.target.position.x = mapCenterX;
+            keyLight.target.position.z = mapCenterZ;
+            keyLight.target.updateMatrixWorld();
+            shadowsDirty = true;
+            forceShadowUpdateNow = true;
+          }
+        } else if (isGameMode && followedEntry) {
+          const snapStep = 2;
+          const goalTx = Math.round(followedEntry.group.position.x / snapStep) * snapStep;
+          const goalTz = Math.round(followedEntry.group.position.z / snapStep) * snapStep;
+          const shiftX = goalTx - keyLight.target.position.x;
+          const shiftZ = goalTz - keyLight.target.position.z;
+          if (Math.abs(shiftX) >= 8 || Math.abs(shiftZ) >= 8) {
+            keyLight.position.x += shiftX;
+            keyLight.position.z += shiftZ;
+            keyLight.target.position.x = goalTx;
+            keyLight.target.position.z = goalTz;
+            keyLight.target.updateMatrixWorld();
+            shadowsDirty = true;
+            // Sempre re-renderiza no MESMO quadro em que a câmera de sombra moveu para
+            // nunca dessincronizar a matriz de sombra com o shadow map (evita piscar).
+            forceShadowUpdateNow = true;
+          }
+        }
+
+        if (anyPropMoved) {
           shadowRefreshAccum += dt;
-          const baseShadowInterval = playerMovingNow
-            ? 0.14
-            : isGameMode
-              ? 0.28
-              : 0.12;
-          const shadowInterval = Math.max(baseShadowInterval, adaptiveShadowInterval);
-          if (shadowRefreshAccum >= shadowInterval) {
+          if (shadowRefreshAccum >= 0.16) {
             shadowRefreshAccum = 0;
             shadowsDirty = true;
           }
@@ -11543,28 +11867,18 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           shadowRefreshAccum = 0;
           shadowsDirty = true;
         }
-        wasAnyMiniMoved = anyMiniMoved;
+        wasAnyMiniMoved = anyPropMoved;
         if (shadowsDirty) {
           const streaming = isStreamingModels();
-          if (!streaming || now >= shadowStreamThrottleUntil) {
+          if (forceShadowUpdateNow || !streaming || now >= shadowStreamThrottleUntil) {
             renderer.shadowMap.needsUpdate = true;
             shadowsDirty = false;
             perfShadowUpdated = true;
-            if (streaming) {
+            if (streaming && !forceShadowUpdateNow) {
               shadowStreamThrottleUntil = now + 280;
             }
           }
         }
-      }
-
-      const camMovedForCull =
-        tilesCullDirty ||
-        _lastCamPos.distanceToSquared(camera.position) > 0.0004 ||
-        1 - Math.abs(_lastCamQuat.dot(camera.quaternion)) > 0.00005;
-      if (camMovedForCull) {
-        _lastCamPos.copy(camera.position);
-        _lastCamQuat.copy(camera.quaternion);
-        tilesCullDirty = false;
       }
 
       // Subtle brazier flame flicker & tile frustum/distance culling + pool estável de PointLights
@@ -11572,16 +11886,17 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       const tileCullDistSq = tileCullDist * tileCullDist;
       activeTileLightCandidates.length = 0;
       updateStylizedFlameTime(elapsed);
-      tileEntries.forEach((t) => {
-        idx++;
-        if (camMovedForCull) {
+      if (camMovedForCull && tileEntries.size > 0) {
+        tileEntries.forEach((t) => {
           _cullSphere.center.set(t.group.position.x, t.group.position.y + 0.6, t.group.position.z);
           _cullSphere.radius = 1.65;
           const distToCamSq = camera.position.distanceToSquared(_cullSphere.center);
-          const tileVisible =
+          t.group.visible =
             distToCamSq <= tileCullDistSq && _cullFrustum.intersectsSphere(_cullSphere);
-          t.group.visible = tileVisible;
-        }
+        });
+      }
+      tileLightOrFlameEntries.forEach((t) => {
+        idx++;
         if (t.group.visible && t.flameMesh) {
           const wave = Math.sin(elapsed * 9.5 + idx * 1.7) * 0.06 + Math.cos(elapsed * 14 + idx) * 0.04;
           t.flameMesh.scale.set(1 + wave * 0.3, 1 + wave * 0.6, 1 + wave * 0.3);
@@ -11597,8 +11912,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           }
         }
       });
-      if (tileLightPool.length > 0) {
-        miniEntries.forEach((mEntry) => {
+      if (lightOrFlameEntries.size > 0) {
+        lightOrFlameEntries.forEach((mEntry) => {
           idx++;
           if (mEntry.group.visible && mEntry.flameMesh) {
             const wave =
@@ -11606,6 +11921,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
               Math.cos(elapsed * 14 + idx) * 0.04;
             mEntry.flameMesh.scale.set(1 + wave * 0.3, 1 + wave * 0.6, 1 + wave * 0.3);
           }
+          if (tileLightPool.length === 0) return;
           const cls = mEntry.ceilingLightSource;
           if (!cls) return;
           const liveX = mEntry.group.position.x;
@@ -11632,6 +11948,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
             });
           }
         });
+      }
+      if (tileLightPool.length > 0) {
         if (activeTileLightCandidates.length > tileLightPool.length) {
           activeTileLightCandidates.sort((a, b) => a.distSq - b.distSq);
         }
@@ -11661,12 +11979,14 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       let annIdx = 0;
       annotationEntries.forEach((a) => {
         annIdx++;
-        _cullSphere.center.set(a.group.position.x, a.group.position.y + 0.6, a.group.position.z);
-        _cullSphere.radius = 3.5;
-        const distToCam = camera.position.distanceTo(_cullSphere.center);
-        const annVisible =
-          distToCam <= tileCullDist && _cullFrustum.intersectsSphere(_cullSphere);
-        a.group.visible = annVisible;
+        if (camMovedForCull) {
+          _cullSphere.center.set(a.group.position.x, a.group.position.y + 0.6, a.group.position.z);
+          _cullSphere.radius = 3.5;
+          const distToCamSq = camera.position.distanceToSquared(_cullSphere.center);
+          a.group.visible =
+            distToCamSq <= tileCullDistSq && _cullFrustum.intersectsSphere(_cullSphere);
+        }
+        const annVisible = a.group.visible;
         if (annVisible && a.crystalMesh) {
           const baseY = typeof a.crystalMesh.userData.baseY === 'number' ? a.crystalMesh.userData.baseY : 0.82;
           a.crystalMesh.position.y = baseY + Math.sin(elapsed * 2.4 + annIdx) * 0.065;
@@ -12239,22 +12559,38 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         let stillFaded = false;
         const followed = gameCameraFollowId ? miniEntries.get(gameCameraFollowId) : undefined;
         const support = followed?.bedMotion?.id ?? followed?.restingOnId;
-        miniEntries.forEach((entry, id) => {
-          if (entry.isCharacter) return;
+        shoulderColliderEntries.forEach((entry, id) => {
           // Se foi ocultado pelo culling de distância (não pela câmera), ignora
           if (!entry.group.visible && !entry.camHidden) return;
 
           let occluded = false;
           if (id !== support && shouldFadeOccluding && _occDist > 0.3) {
-            const boxKey = `${entry.group.position.x.toFixed(2)},${entry.group.position.y.toFixed(2)},${entry.group.position.z.toFixed(2)},${entry.group.children.length}`;
-            if (!entry.camOccBox || entry.camOccBoxKey !== boxKey) {
-              const wasVis = entry.group.visible;
-              entry.group.visible = true;
-              entry.group.updateMatrixWorld(true);
-              // O cilindro invisível de seleção pode ser mais alto que o próprio móvel.
-              entry.camOccBox = new THREE.Box3().setFromObject(entry.animVisual ?? entry.group);
-              entry.group.visible = wasVis;
-              entry.camOccBoxKey = boxKey;
+            const ex = entry.group.position.x;
+            const ey = entry.group.position.y;
+            const ez = entry.group.position.z;
+            const chLen = entry.group.children.length;
+            if (
+              !entry.camOccBox ||
+              entry.camOccBoxX !== ex ||
+              entry.camOccBoxY !== ey ||
+              entry.camOccBoxZ !== ez ||
+              entry.camOccBoxChildren !== chLen
+            ) {
+              const lb = entry.animVisual?.userData?.localBounds as LocalBounds | undefined;
+              if (lb) {
+                if (!entry.camOccBox) entry.camOccBox = new THREE.Box3();
+                computeWorldBoxFromLocalBounds(lb, ex, ey, ez, entry.group.rotation.y, entry.camOccBox);
+              } else {
+                const wasVis = entry.group.visible;
+                entry.group.visible = true;
+                entry.group.updateMatrixWorld(true);
+                entry.camOccBox = new THREE.Box3().setFromObject(entry.animVisual ?? entry.group);
+                entry.group.visible = wasVis;
+              }
+              entry.camOccBoxX = ex;
+              entry.camOccBoxY = ey;
+              entry.camOccBoxZ = ez;
+              entry.camOccBoxChildren = chLen;
             }
             const box = entry.camOccBox;
             if (!box.isEmpty()) {
@@ -12277,6 +12613,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           const curFade = entry.camFade ?? 1;
           const targetFade = occluded ? 0 : 1;
           if (!occluded && curFade >= 0.995 && !entry.camFadedActive) return;
+
+          if (propBatcher.isPropBatched(id)) {
+            propBatcher.clear();
+            propBatchesDirty = true;
+          }
+          propShadowsDirty = true;
 
           const nextFade = THREE.MathUtils.damp(curFade, targetFade, occluded ? 18 : 10, dt);
           entry.camFade = nextFade;
@@ -12311,6 +12653,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
                 }
               });
               entry.camFadedActive = false;
+              propBatchesDirty = true;
             }
           } else {
             entry.camFadedActive = true;
@@ -12441,47 +12784,52 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           activeCharEntry && activeCharEntry.isCharacter ? activeCharEntry.group.position : null;
         const rsHouses = propsRef.current.roomState?.miniatures;
         let roofVisibilityChanged = false;
-        miniEntries.forEach((mEntry, mId) => {
-          if (mEntry.isCeilingMounted && isInteriorNow) {
-            mEntry.group.visible = showInteriorCeiling;
-          }
-          if (!mEntry.roofObjects && !mEntry.doorObjects) return;
-          const mData = rsHouses?.[mId];
-          const halfSpan = Math.max(
-            1.8,
-            (mData?.footprint || 3) * (mData?.scaleMultiplier || 1) * 0.56
-          );
-          const playerInside = Boolean(
-            activeCharPos &&
-              Math.abs(activeCharPos.x - mEntry.group.position.x) <= halfSpan &&
-              Math.abs(activeCharPos.z - mEntry.group.position.z) <= halfSpan
-          );
-          if (mEntry.roofObjects) {
-            const shouldHideRoof = isTopDownView || playerInside;
-            if (Boolean(mEntry.roofHidden) !== shouldHideRoof) {
-              mEntry.roofHidden = shouldHideRoof;
-              for (const ro of mEntry.roofObjects) {
-                ro.visible = !shouldHideRoof;
-              }
-              roofVisibilityChanged = true;
-            }
-          }
-          if (mEntry.doorObjects && mData?.collision === false) {
-            const distToDoor = activeCharPos
-              ? Math.hypot(
-                  activeCharPos.x - mEntry.group.position.x,
-                  activeCharPos.z - mEntry.group.position.z
-                )
-              : Infinity;
-            const shouldOpenDoor = isTopDownView || distToDoor <= halfSpan + 1.4;
-            if (Boolean(mEntry.doorHidden) !== shouldOpenDoor) {
-              mEntry.doorHidden = shouldOpenDoor;
-              for (const doorObj of mEntry.doorObjects) {
-                doorObj.visible = !shouldOpenDoor;
+        if (roofOrDoorEntries.size > 0) {
+          roofOrDoorEntries.forEach((mEntry, mId) => {
+            if (mEntry.isCeilingMounted && isInteriorNow) {
+              if (mEntry.group.visible !== showInteriorCeiling) {
+                mEntry.group.visible = showInteriorCeiling;
+                if (mEntry.propShadowSize) propShadowsDirty = true;
               }
             }
-          }
-        });
+            if (!mEntry.roofObjects && !mEntry.doorObjects) return;
+            const mData = rsHouses?.[mId];
+            const halfSpan = Math.max(
+              1.8,
+              (mData?.footprint || 3) * (mData?.scaleMultiplier || 1) * 0.56
+            );
+            const playerInside = Boolean(
+              activeCharPos &&
+                Math.abs(activeCharPos.x - mEntry.group.position.x) <= halfSpan &&
+                Math.abs(activeCharPos.z - mEntry.group.position.z) <= halfSpan
+            );
+            if (mEntry.roofObjects) {
+              const shouldHideRoof = isTopDownView || playerInside;
+              if (Boolean(mEntry.roofHidden) !== shouldHideRoof) {
+                mEntry.roofHidden = shouldHideRoof;
+                for (const ro of mEntry.roofObjects) {
+                  ro.visible = !shouldHideRoof;
+                }
+                roofVisibilityChanged = true;
+              }
+            }
+            if (mEntry.doorObjects && mData?.collision === false) {
+              const distToDoor = activeCharPos
+                ? Math.hypot(
+                    activeCharPos.x - mEntry.group.position.x,
+                    activeCharPos.z - mEntry.group.position.z
+                  )
+                : Infinity;
+              const shouldOpenDoor = isTopDownView || distToDoor <= halfSpan + 1.4;
+              if (Boolean(mEntry.doorHidden) !== shouldOpenDoor) {
+                mEntry.doorHidden = shouldOpenDoor;
+                for (const doorObj of mEntry.doorObjects) {
+                  doorObj.visible = !shouldOpenDoor;
+                }
+              }
+            }
+          });
+        }
         if (roofVisibilityChanged) {
           markShadowsDirty();
         }
@@ -12493,18 +12841,24 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
         tool.dispose();
         activityToolEntries.delete(id);
       }
-      for (const [id, entry] of miniEntries) {
-        const mini = roomMinisMap?.[id];
-        if (!mini) continue;
-        if (mini.isPropOnly && mini.adventureStation?.kind === 'mining' && entry.animVisual) {
-          if (syncMiningRock(entry.animVisual, mini.adventureStation, activityCrackMat, dt)) {
-            entry.shoulderBox = undefined;
-            entry.camOccBox = undefined;
-            markShadowsDirty();
+      if (miningRockEntries.size > 0) {
+        miningRockEntries.forEach((entry, id) => {
+          const mini = roomMinisMap?.[id];
+          if (mini?.adventureStation?.kind === 'mining' && entry.animVisual) {
+            if (syncMiningRock(entry.animVisual, mini.adventureStation, activityCrackMat, dt)) {
+              entry.shoulderBox = undefined;
+              entry.shoulderBoxX = undefined;
+              entry.camOccBox = undefined;
+              entry.camOccBoxX = undefined;
+              markShadowsDirty();
+            }
           }
-        }
-        const target = mini.activityTarget;
-        if (mini.isPropOnly || !mini.activityPose || !target) continue;
+        });
+      }
+      characterEntries.forEach((entry, id) => {
+        const mini = roomMinisMap?.[id];
+        const target = mini?.activityTarget;
+        if (!mini || !mini.activityPose || !target) return;
         let tool = activityToolEntries.get(id);
         if (!tool) {
           tool = createGatheringVisual(createFish);
@@ -12520,8 +12874,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
           waterY: oceanSurfaceY, time: elapsed,
           camera: isFirstPersonActive && id === hiddenFirstPersonMiniId ? camera : undefined,
         });
-      }
+      });
 
+      rebuildPropBatchesIfDirty();
       syncPropShadows();
       const renderStart = performance.now();
       renderer.render(scene, camera);
@@ -12731,6 +13086,9 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       bluffMat.dispose();
       rootShadowGeo.dispose();
       rootShadowMat.dispose();
+      propBatcher.dispose();
+      sharedHitboxGeo.dispose();
+      sharedHitboxMat.dispose();
       propShadows?.dispose();
       propShadowMat.dispose();
       outerMountainGeo.dispose();
@@ -12837,7 +13195,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       roomState,
       (showCollisionAreas || sculptBrush.collisionOnly) && role === 'gm'
     );
-  }, [roomState, role, showCollisionAreas, sculptBrush.collisionOnly]);
+  }, [roomState?.tiles, roomState?.miniatures, role, showCollisionAreas, sculptBrush.collisionOnly]);
 
   useEffect(() => {
     sceneSyncRef.current?.updateLayerVisuals(gmLayer);
@@ -13007,4 +13365,4 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = ({
       )}
     </div>
   );
-};
+});

@@ -57,11 +57,15 @@ export function createContactShadow(
     transparent: true,
     depthWrite: false,
     opacity: 0.58,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.userData.isShadow = true;
   mesh.raycast = () => {};
-  mesh.position.y = 0.008;
+  mesh.position.y = 0.016;
+  mesh.renderOrder = 1;
   return mesh;
 }
 
@@ -103,7 +107,7 @@ export function createMiniBase(
     metalness: baseStyle === 'royal' ? 0.38 : 0.14,
   });
   const baseMesh = new THREE.Mesh(baseGeo, baseMat);
-  baseMesh.castShadow = true;
+  baseMesh.castShadow = false;
   baseMesh.receiveShadow = true;
   group.add(baseMesh);
 
@@ -783,8 +787,9 @@ export function createBuiltinMiniature(
 
   fig.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {
-      child.castShadow = true;
+      child.castShadow = false;
       child.receiveShadow = true;
+      child.frustumCulled = false;
     }
   });
 

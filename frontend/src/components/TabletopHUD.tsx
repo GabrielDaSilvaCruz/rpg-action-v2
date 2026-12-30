@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { InteractPrompt } from './InteractPrompt';
 import {
   computeStandUpPlacement,
@@ -466,7 +466,7 @@ const QUICK_ACTIVITY_STATIONS: Array<{
   { assetId: 'proc-brazier', kind: 'campfire', name: 'Fogueira', label: 'Fogueira', emoji: '🔥' },
 ];
 
-export const TabletopHUD: React.FC<TabletopHUDProps> = ({
+export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
   roomState,
   allMiniatures,
   aiRoomState,
@@ -693,8 +693,47 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   }, [quickActivityOpen, dockCollapsed]);
   const [assetSourceView, setAssetSourceView] = useState<'catalog' | 'import'>('catalog');
   const [catalogFilter, setCatalogFilter] = useState<'all' | 'scenery' | CatalogCategory>('all');
-  const charCount = Object.values(roomState?.miniatures || {}).filter((m) => !m.isPropOnly).length;
-  const propCount = Object.values(roomState?.miniatures || {}).filter((m) => !!m.isPropOnly).length;
+  const { allMinis, charCount, propCount, controllableMinis, playerOwnChars, myMini } = useMemo(() => {
+    const minis = Object.values(roomState?.miniatures || {});
+    let chars = 0;
+    let props = 0;
+    const lowerUser = userName.toLowerCase();
+    const controllable: MiniatureData[] = role === 'gm' ? minis : [];
+    const ownChars: MiniatureData[] = [];
+    let foundMyMini: MiniatureData | undefined;
+
+    for (let i = 0; i < minis.length; i += 1) {
+      const m = minis[i];
+      if (m.isPropOnly) {
+        props += 1;
+        continue;
+      }
+      chars += 1;
+      const ownerLower = m.ownerName ? m.ownerName.toLowerCase() : '';
+      if (role !== 'gm' && m.ownerName !== '__GM__' && (!ownerLower || ownerLower === lowerUser)) {
+        controllable.push(m);
+      }
+      if (!m.sheet?.isMonster && ownerLower && ownerLower === lowerUser) {
+        ownChars.push(m);
+      }
+      if (
+        !foundMyMini &&
+        !m.sheet?.isMonster &&
+        (m.name.toLowerCase() === lowerUser || ownerLower === lowerUser)
+      ) {
+        foundMyMini = m;
+      }
+    }
+
+    return {
+      allMinis: minis,
+      charCount: chars,
+      propCount: props,
+      controllableMinis: controllable,
+      playerOwnChars: ownChars,
+      myMini: ownChars[0] || foundMyMini,
+    };
+  }, [roomState?.miniatures, role, userName]);
   const [previewCatalogId, setPreviewCatalogId] = useState<string>(CURATED_3D_CATALOG[0]?.id || '');
   const [catalogRevision, setCatalogRevision] = useState(0);
   const [showHomologationEditor, setShowHomologationEditor] = useState(false);
@@ -2224,23 +2263,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
   };
 
   const latestRoll: DiceRollEvent | undefined = roomState?.recentRolls?.[0];
-  const allMinis = Object.values(roomState?.miniatures || {});
-  const controllableMinis =
-    role === 'gm'
-      ? allMinis
-      : allMinis.filter(
-          (m) =>
-            !m.isPropOnly &&
-            m.ownerName !== '__GM__' &&
-            (!m.ownerName || m.ownerName.toLowerCase() === userName.toLowerCase())
-        );
-  const playerOwnChars = allMinis.filter(
-    (m) =>
-      !m.isPropOnly &&
-      !m.sheet?.isMonster &&
-      m.ownerName &&
-      m.ownerName.toLowerCase() === userName.toLowerCase()
-  );
   const canPlayerAddOwnChar = role === 'player' && playerOwnChars.length === 0;
 
   const rulerDist = localRuler
@@ -2273,13 +2295,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
     return false;
   };
 
-  const myMini =
-    playerOwnChars[0] ||
-    allMinis.find(
-      (m) =>
-        (!m.isPropOnly && !m.sheet?.isMonster && m.name.toLowerCase() === userName.toLowerCase()) ||
-        (!m.isPropOnly && m.ownerName && m.ownerName.toLowerCase() === userName.toLowerCase())
-    );
   const playerEntry = roomState?.combat?.entries?.find(
     (e) =>
       (myMini && (e.miniId === myMini.id || e.id === myMini.id)) ||
@@ -8523,4 +8538,4 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = ({
       )}
     </>
   );
-};
+});

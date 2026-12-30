@@ -1762,12 +1762,24 @@ export function normalizeAndDimensionModel(
     ].join(':');
   }
 
+  // Para cenários densos com muitos objetos e corrida sem piscar:
+  // - Apenas estruturas e props maiores/altos projetam sombra direcional estática no shadow map.
+  // - Personagens/atores móveis recebem sombras do cenário (receiveShadow = true) e usam a
+  //   sombra de contato 120 FPS sob os pés (evitando auto-sombreamento congelado/piscando ao
+  //   correr e eliminando shadow passes durante a locomoção).
+  // - Props miúdos (flores, arbustos, canecas, pratos, caixotes, barris, cadeiras) usam a
+  //   sombra de contato instanciada em 1 draw call.
+  const propShouldCastShadow = (() => {
+    if (!options.isPropOnly) return false;
+    const effSize = (options.footprint || 1) * (options.scaleMultiplier || 1);
+    if (effSize <= 0.82) return false;
+    return true;
+  })();
+
   inner.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {
       const mesh = child as THREE.Mesh;
-      // Props miúdos (canecas, pratos, velas, flores) não precisam renderizar shadow pass
-      const shouldCastShadow = !(options.isPropOnly && options.footprint <= 0.65);
-      mesh.castShadow = shouldCastShadow;
+      mesh.castShadow = propShouldCastShadow;
       mesh.receiveShadow = true;
       if ((mesh as THREE.SkinnedMesh).isSkinnedMesh || !options.isPropOnly) {
         mesh.frustumCulled = false;
@@ -1865,10 +1877,29 @@ export function normalizeAndDimensionModel(
   inner.position.z -= scaledCenter.z;
   inner.position.y += baseOffsetY - scaledBox.min.y + wallMountOffsetY;
 
+  // Props baixos (< 1.15m de altura e footprint <= 1) já têm sombra de contato instanciada;
+  // pular o shadow pass direcional neles reduz drasticamente picos de GPU ao correr.
+  if (options.isPropOnly && propShouldCastShadow && scaledSize.y < 1.15 && (options.footprint || 1) <= 1.05) {
+    inner.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        (child as THREE.Mesh).castShadow = false;
+      }
+    });
+  }
+
   wrapper.add(inner);
   // Usado por posturas que giram o modelo em torno do pivô dos pés. Ao
   // deitar, metade desta altura compensa o corpo para mantê-lo centralizado.
   wrapper.userData.normalizedHeight = scaledSize.y;
+  // Limites locais já alinhados ao pivô do wrapper (evita Box3.setFromObject durante o jogo)
+  wrapper.userData.localBounds = {
+    minX: scaledBox.min.x - scaledCenter.x,
+    minY: baseOffsetY + wallMountOffsetY,
+    minZ: scaledBox.min.z - scaledCenter.z,
+    maxX: scaledBox.max.x - scaledCenter.x,
+    maxY: baseOffsetY + wallMountOffsetY + scaledSize.y,
+    maxZ: scaledBox.max.z - scaledCenter.z,
+  };
   if (frame) wrapper.userData.heroHeight = scaledSize.y;
   if (animControl) {
     wrapper.userData.animControl = animControl;

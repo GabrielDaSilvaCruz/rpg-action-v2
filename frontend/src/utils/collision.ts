@@ -108,6 +108,149 @@ function isArchOrDoorwayObstacle(mini: MiniatureData): boolean {
   );
 }
 
+const SPATIAL_CELL_SIZE = 4;
+
+interface PrecomputedObstacle {
+  id: string;
+  x: number;
+  z: number;
+  isPropOnly: boolean;
+  isArch: boolean;
+  hasBaseCollision: boolean;
+  miningRespawnsAt: number;
+  halfW: number;
+  halfD: number;
+  // Pré-calculado para pilares de arcos e portas (evita trig por frame)
+  p1x: number;
+  p1z: number;
+  p2x: number;
+  p2z: number;
+  pHalfW: number;
+  pHalfD: number;
+  // Referência ao dado original para atores móveis (cujas coords podem mudar)
+  mini: MiniatureData;
+}
+
+interface CollisionSpatialIndex {
+  propBuckets: Map<number, PrecomputedObstacle[]>;
+  dynamicActors: PrecomputedObstacle[];
+  maxPropHalfExtent: number;
+}
+
+const spatialIndexCache = new WeakMap<Record<string, MiniatureData>, CollisionSpatialIndex>();
+
+function spatialBucketKey(cx: number, cz: number): number {
+  // Coordenadas de célula ficam em [-1000..1000]; chave inteira evita alocar strings.
+  return ((cx + 4096) << 14) | (cz + 4096);
+}
+
+function buildObstacleEntry(obstacle: MiniatureData): PrecomputedObstacle {
+  const isPropOnly = Boolean(obstacle.isPropOnly);
+  const isArch = isArchOrDoorwayObstacle(obstacle);
+  const miningRespawnsAt =
+    obstacle.adventureStation?.kind === 'mining' ? obstacle.adventureStation.respawnsAt ?? 0 : 0;
+  const hasBaseCollision = obstacle.collision !== false;
+
+  if (isArch) {
+    const rot = Number.isFinite(obstacle.rotationY) ? obstacle.rotationY : 0;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    const pillarRot = getRotatedCollisionDimensions(0.38, 0.48, rot);
+    const pHalfW = pillarRot.width / 2;
+    const pHalfD = pillarRot.depth / 2;
+    return {
+      id: obstacle.id,
+      x: obstacle.x,
+      z: obstacle.z,
+      isPropOnly,
+      isArch: true,
+      hasBaseCollision,
+      miningRespawnsAt,
+      halfW: 0.82 + pHalfW,
+      halfD: 0.82 + pHalfD,
+      p1x: obstacle.x - 0.82 * cosR,
+      p1z: obstacle.z + 0.82 * sinR,
+      p2x: obstacle.x + 0.82 * cosR,
+      p2z: obstacle.z - 0.82 * sinR,
+      pHalfW,
+      pHalfD,
+      mini: obstacle,
+    };
+  }
+
+  const obsDim = getMiniCollisionDimensions(obstacle);
+  const obsRot = isPropOnly
+    ? getRotatedCollisionDimensions(obsDim.width, obsDim.depth, obstacle.rotationY)
+    : {
+        width: Math.min(obsDim.width, obsDim.depth) * 0.62,
+        depth: Math.min(obsDim.width, obsDim.depth) * 0.62,
+      };
+  return {
+    id: obstacle.id,
+    x: obstacle.x,
+    z: obstacle.z,
+    isPropOnly,
+    isArch: false,
+    hasBaseCollision,
+    miningRespawnsAt,
+    halfW: obsRot.width / 2,
+    halfD: obsRot.depth / 2,
+    p1x: 0,
+    p1z: 0,
+    p2x: 0,
+    p2z: 0,
+    pHalfW: 0,
+    pHalfD: 0,
+    mini: obstacle,
+  };
+}
+
+function getCollisionSpatialIndex(minis: Record<string, MiniatureData>): CollisionSpatialIndex {
+  const cached = spatialIndexCache.get(minis);
+  if (cached) return cached;
+
+  const propBuckets = new Map<number, PrecomputedObstacle[]>();
+  const dynamicActors: PrecomputedObstacle[] = [];
+  let maxPropHalfExtent = 1.5;
+
+  for (const key in minis) {
+    const obstacle = minis[key];
+    if (!obstacle) continue;
+    const entry = buildObstacleEntry(obstacle);
+    if (!entry.isPropOnly) {
+      dynamicActors.push(entry);
+      continue;
+    }
+    // Props sem colisão que não são arco/porta nunca bloqueiam movimento.
+    if (!entry.isArch && !entry.hasBaseCollision) continue;
+
+    const extent = Math.max(entry.halfW, entry.halfD);
+    if (extent > maxPropHalfExtent) maxPropHalfExtent = extent;
+
+    const minBx = Math.floor((entry.x - entry.halfW) / SPATIAL_CELL_SIZE);
+    const maxBx = Math.floor((entry.x + entry.halfW) / SPATIAL_CELL_SIZE);
+    const minBz = Math.floor((entry.z - entry.halfD) / SPATIAL_CELL_SIZE);
+    const maxBz = Math.floor((entry.z + entry.halfD) / SPATIAL_CELL_SIZE);
+    for (let bx = minBx; bx <= maxBx; bx += 1) {
+      for (let bz = minBz; bz <= maxBz; bz += 1) {
+        const bk = spatialBucketKey(bx, bz);
+        let list = propBuckets.get(bk);
+        if (!list) {
+          list = [];
+          propBuckets.set(bk, list);
+        }
+        list.push(entry);
+      }
+    }
+  }
+
+  const index: CollisionSpatialIndex = { propBuckets, dynamicActors, maxPropHalfExtent };
+  spatialIndexCache.set(minis, index);
+  return index;
+}
+
+export type LiveActorPositions = Map<string, { x: number; z: number }>;
+
 /**
  * Calcula a profundidade máxima de penetração (0 = posição livre) de um personagem/miniatura
  * em (x, z) contra tiles bloqueados, props de tile (lareiras, braseiros), pilares de arcos/portas,
@@ -120,10 +263,12 @@ export function getContinuousCollisionPenetration(
   state: Pick<RoomState, 'cols' | 'rows' | 'tiles' | 'miniatures'>,
   mini: MiniatureData,
   x: number,
-  z: number
+  z: number,
+  livePositions?: LiveActorPositions
 ): number {
-  const { width, depth } = getMiniCollisionDimensions(mini);
-  const playerRadius = Math.max(0.26, Math.min(width, depth) * 0.28);
+  const miniW = normalizeDimension(mini.collisionWidth, mini.footprint);
+  const miniD = normalizeDimension(mini.collisionDepth, mini.footprint);
+  const playerRadius = Math.max(0.26, Math.min(miniW, miniD) * 0.28);
   const cols = state.cols || 20;
   const rows = state.rows || 20;
   let maxPen = 0;
@@ -139,32 +284,38 @@ export function getContinuousCollisionPenetration(
   if (z > maxZ) maxPen = Math.max(maxPen, z - maxZ);
 
   // 1) Tiles marcados com colisão e props de tile sólidos (lareira, braseiro, coluna, etc.)
-  const minCellX = Math.floor(x - 0.5 - playerRadius);
-  const maxCellX = Math.ceil(x + 0.5 + playerRadius);
-  const minCellZ = Math.floor(z - 0.5 - playerRadius);
-  const maxCellZ = Math.ceil(z + 0.5 + playerRadius);
-  for (let cellX = minCellX; cellX <= maxCellX; cellX += 1) {
-    for (let cellZ = minCellZ; cellZ <= maxCellZ; cellZ += 1) {
-      if (cellX < 0 || cellZ < 0 || cellX >= cols || cellZ >= rows) continue;
-      const tile = state.tiles?.[tileKey(cellX, cellZ)];
-      if (!tile) continue;
-      if (tile.collision === true && tile.terrain !== 'water') {
-        const penX = 0.5 + playerRadius - Math.abs(x - cellX);
-        const penZ = 0.5 + playerRadius - Math.abs(z - cellZ);
-        if (penX > 0 && penZ > 0) {
-          maxPen = Math.max(maxPen, Math.min(penX, penZ));
-        }
-      } else if (tile.collision !== false && tile.prop && tile.prop !== 'none') {
-        const propHalf = SOLID_TILE_PROPS_LARGE.has(tile.prop)
-          ? 0.44
-          : SOLID_TILE_PROPS_SMALL.has(tile.prop)
-            ? 0.34
-            : 0;
-        if (propHalf > 0) {
-          const penX = propHalf + playerRadius - Math.abs(x - cellX);
-          const penZ = propHalf + playerRadius - Math.abs(z - cellZ);
+  const tiles = state.tiles;
+  if (tiles) {
+    const minCellX = Math.floor(x - 0.5 - playerRadius);
+    const maxCellX = Math.ceil(x + 0.5 + playerRadius);
+    const minCellZ = Math.floor(z - 0.5 - playerRadius);
+    const maxCellZ = Math.ceil(z + 0.5 + playerRadius);
+    for (let cellX = minCellX; cellX <= maxCellX; cellX += 1) {
+      if (cellX < 0 || cellX >= cols) continue;
+      for (let cellZ = minCellZ; cellZ <= maxCellZ; cellZ += 1) {
+        if (cellZ < 0 || cellZ >= rows) continue;
+        const tile = tiles[tileKey(cellX, cellZ)];
+        if (!tile) continue;
+        if (tile.collision === true && tile.terrain !== 'water') {
+          const penX = 0.5 + playerRadius - Math.abs(x - cellX);
+          const penZ = 0.5 + playerRadius - Math.abs(z - cellZ);
           if (penX > 0 && penZ > 0) {
-            maxPen = Math.max(maxPen, Math.min(penX, penZ));
+            const pen = penX < penZ ? penX : penZ;
+            if (pen > maxPen) maxPen = pen;
+          }
+        } else if (tile.collision !== false && tile.prop && tile.prop !== 'none') {
+          const propHalf = SOLID_TILE_PROPS_LARGE.has(tile.prop)
+            ? 0.44
+            : SOLID_TILE_PROPS_SMALL.has(tile.prop)
+              ? 0.34
+              : 0;
+          if (propHalf > 0) {
+            const penX = propHalf + playerRadius - Math.abs(x - cellX);
+            const penZ = propHalf + playerRadius - Math.abs(z - cellZ);
+            if (penX > 0 && penZ > 0) {
+              const pen = penX < penZ ? penX : penZ;
+              if (pen > maxPen) maxPen = pen;
+            }
           }
         }
       }
@@ -172,52 +323,80 @@ export function getContinuousCollisionPenetration(
   }
 
   // 2) Colisão contínua AABB exata contra paredes, casas, móveis, pilares de arcos/portas e NPCs
+  // Usa grade espacial pré-computada (O(1) em vez de varrer centenas de props por quadro).
   const minis = state.miniatures;
   if (minis) {
-    for (const obsKey in minis) {
-      const obstacle = minis[obsKey];
-      if (!obstacle || obstacle.id === mini.id) continue;
-      // Rejeição rápida por distância (evita trig/regex em objetos distantes a 120 FPS)
-      if (Math.abs(x - obstacle.x) > 5.5 || Math.abs(z - obstacle.z) > 5.5) continue;
-      // Se o jogador está atualmente sentado/deitado exatamente neste móvel, libera apenas este
-      if (mini.restingOnId && mini.restingOnId === obstacle.id) continue;
+    const index = getCollisionSpatialIndex(minis);
+    const miniId = mini.id;
+    const restingOnId = mini.restingOnId;
+    const miniHasCol = hasMiniCollision(mini);
+    let nowMs = 0;
 
-      // Arcos e paredes com porta têm passagem livre no meio, mas os dois pilares laterais são sólidos!
-      if (isArchOrDoorwayObstacle(obstacle)) {
-        const rot = Number.isFinite(obstacle.rotationY) ? obstacle.rotationY : 0;
-        const cosR = Math.cos(rot);
-        const sinR = Math.sin(rot);
-        const pillarRot = getRotatedCollisionDimensions(0.38, 0.48, rot);
-        const pHalfW = pillarRot.width / 2;
-        const pHalfD = pillarRot.depth / 2;
-        for (const side of [-0.82, 0.82]) {
-          const px = obstacle.x + side * cosR;
-          const pz = obstacle.z - side * sinR;
-          const penX = pHalfW + playerRadius - Math.abs(x - px);
-          const penZ = pHalfD + playerRadius - Math.abs(z - pz);
+    // 2a) Props estáticos apenas nas células espaciais ao redor de (x, z)
+    const minBx = Math.floor((x - playerRadius) / SPATIAL_CELL_SIZE);
+    const maxBx = Math.floor((x + playerRadius) / SPATIAL_CELL_SIZE);
+    const minBz = Math.floor((z - playerRadius) / SPATIAL_CELL_SIZE);
+    const maxBz = Math.floor((z + playerRadius) / SPATIAL_CELL_SIZE);
+
+    for (let bx = minBx; bx <= maxBx; bx += 1) {
+      for (let bz = minBz; bz <= maxBz; bz += 1) {
+        const bucket = index.propBuckets.get(spatialBucketKey(bx, bz));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i += 1) {
+          const obs = bucket[i];
+          if (obs.id === miniId) continue;
+          if (restingOnId && restingOnId === obs.id) continue;
+          if (Math.abs(x - obs.x) > 5.5 || Math.abs(z - obs.z) > 5.5) continue;
+
+          if (obs.isArch) {
+            const pen1X = obs.pHalfW + playerRadius - Math.abs(x - obs.p1x);
+            const pen1Z = obs.pHalfD + playerRadius - Math.abs(z - obs.p1z);
+            if (pen1X > 0 && pen1Z > 0) {
+              const p1 = pen1X < pen1Z ? pen1X : pen1Z;
+              if (p1 > maxPen) maxPen = p1;
+            }
+            const pen2X = obs.pHalfW + playerRadius - Math.abs(x - obs.p2x);
+            const pen2Z = obs.pHalfD + playerRadius - Math.abs(z - obs.p2z);
+            if (pen2X > 0 && pen2Z > 0) {
+              const p2 = pen2X < pen2Z ? pen2X : pen2Z;
+              if (p2 > maxPen) maxPen = p2;
+            }
+            continue;
+          }
+
+          if (obs.miningRespawnsAt > 0) {
+            if (nowMs === 0) nowMs = Date.now();
+            if (obs.miningRespawnsAt > nowMs) continue;
+          }
+          if (!obs.hasBaseCollision) continue;
+
+          const penX = obs.halfW + playerRadius - Math.abs(x - obs.x);
+          const penZ = obs.halfD + playerRadius - Math.abs(z - obs.z);
           if (penX > 0 && penZ > 0) {
-            maxPen = Math.max(maxPen, Math.min(penX, penZ));
+            const pen = penX < penZ ? penX : penZ;
+            if (pen > maxPen) maxPen = pen;
           }
         }
-        continue;
       }
+    }
 
-      if (!hasMiniCollision(obstacle) && (obstacle.isPropOnly || !hasMiniCollision(mini))) {
-        continue;
-      }
-      const obsDim = getMiniCollisionDimensions(obstacle);
-      const obsRot = obstacle.isPropOnly
-        ? getRotatedCollisionDimensions(obsDim.width, obsDim.depth, obstacle.rotationY)
-        : {
-            width: Math.min(obsDim.width, obsDim.depth) * 0.62,
-            depth: Math.min(obsDim.width, obsDim.depth) * 0.62,
-          };
-      const halfW = obsRot.width / 2;
-      const halfD = obsRot.depth / 2;
-      const penX = halfW + playerRadius - Math.abs(x - obstacle.x);
-      const penZ = halfD + playerRadius - Math.abs(z - obstacle.z);
+    // 2b) Atores vivos (personagens/NPCs/monstros — lista pequena, com suporte a posição ao vivo)
+    const actors = index.dynamicActors;
+    for (let i = 0; i < actors.length; i += 1) {
+      const obs = actors[i];
+      if (obs.id === miniId) continue;
+      if (restingOnId && restingOnId === obs.id) continue;
+      if (!obs.hasBaseCollision && !miniHasCol) continue;
+      const live = livePositions?.get(obs.id);
+      const ox = live ? live.x : obs.mini.x;
+      const oz = live ? live.z : obs.mini.z;
+      if (Math.abs(x - ox) > 5.5 || Math.abs(z - oz) > 5.5) continue;
+
+      const penX = obs.halfW + playerRadius - Math.abs(x - ox);
+      const penZ = obs.halfD + playerRadius - Math.abs(z - oz);
       if (penX > 0 && penZ > 0) {
-        maxPen = Math.max(maxPen, Math.min(penX, penZ));
+        const pen = penX < penZ ? penX : penZ;
+        if (pen > maxPen) maxPen = pen;
       }
     }
   }
@@ -234,9 +413,10 @@ export function computeDepenetrationStep(
   mini: MiniatureData,
   x: number,
   z: number,
-  maxStep = 0.22
+  maxStep = 0.22,
+  livePositions?: LiveActorPositions
 ): { x: number; z: number } | null {
-  const curPen = getContinuousCollisionPenetration(state, mini, x, z);
+  const curPen = getContinuousCollisionPenetration(state, mini, x, z, livePositions);
   if (curPen <= 1e-4) return null;
   const cols = state.cols || 20;
   const rows = state.rows || 20;
@@ -254,7 +434,7 @@ export function computeDepenetrationStep(
     const angle = (i * Math.PI * 2) / 16;
     const cx = Math.max(minX, Math.min(maxX, x + Math.sin(angle) * step));
     const cz = Math.max(minZ, Math.min(maxZ, z + Math.cos(angle) * step));
-    const pen = getContinuousCollisionPenetration(state, mini, cx, cz);
+    const pen = getContinuousCollisionPenetration(state, mini, cx, cz, livePositions);
     if (pen < bestPen - 1e-4) {
       bestPen = pen;
       bestX = cx;

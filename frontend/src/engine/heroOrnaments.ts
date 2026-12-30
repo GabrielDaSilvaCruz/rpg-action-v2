@@ -52,7 +52,9 @@ export class Ornament {
     });
     const mesh = new THREE.Mesh(geo, material);
     mesh.name = name;
-    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
     return mesh;
   }
 }
@@ -197,7 +199,9 @@ export function attachOrnaments(root: THREE.Object3D, bones: Map<string, THREE.B
       const template = build();
       template?.traverse(obj => {
         if (!(obj instanceof THREE.Mesh)) return;
-        obj.castShadow = obj.receiveShadow = true;
+        obj.castShadow = false;
+        obj.receiveShadow = true;
+        obj.frustumCulled = false;
         obj.material.userData.__heroOrnament = true;
       });
       ornaments.set(key,template);

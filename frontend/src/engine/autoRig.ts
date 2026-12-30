@@ -1059,7 +1059,7 @@ export function createAutoRig(
     geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeight, 4));
     const skinned = new THREE.SkinnedMesh(geo, mesh.material);
     skinned.name = mesh.name;
-    skinned.castShadow = true;
+    skinned.castShadow = false;
     skinned.receiveShadow = true;
     skinned.frustumCulled = false;
     skinnedMeshes.push(skinned);

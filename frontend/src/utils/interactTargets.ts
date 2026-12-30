@@ -717,101 +717,201 @@ export function findInteractTarget(
   sceneId: string
 ): InteractTarget | null {
   if (actor.pose === 'lying' || actor.pose === 'sitting') return { kind: 'stand', actor };
-  const inScene = (mini: MiniatureData) => (mini.sceneId || 'scene-default') === sceneId;
-  const all = Object.values(miniatures || {});
+  if (!miniatures) return null;
+
+  const ax = actor.x;
+  const az = actor.z;
+  const actorId = actor.id;
+  // Raio máximo entre todas as interações (pesca/estação = 2.8)
+  const MAX_INTERACT_RANGE = 2.85;
 
   let best: InteractTarget | null = null;
   let bestDist = Infinity;
+  let bestPrio = 99;
+  let nowMs = 0;
 
-  // Escolhe sempre o alvo MAIS PRÓXIMO dentro dos raios curtos (sem interferência de longe!)
-  for (const item of all) {
-    if (!item.isPropOnly || !item.pickupItem || !inScene(item)) continue;
-    const distance = Math.hypot(item.x - actor.x, item.z - actor.z);
-    const wildlifeKind = item.pickupItem.wildlifeLoot?.kind || item.wildlifeDrop?.kind;
-    const range = wildlifeKind === 'fish' ? 2.8 : wildlifeKind === 'bird' ? 2.15 : PICKUP_RANGE;
-    if (distance > range || distance >= bestDist) continue;
-    best = { kind: 'pickup', actor, item };
-    bestDist = distance;
-  }
+  const isBetter = (dist: number, prio: number) =>
+    dist < bestDist - 1e-6 || (Math.abs(dist - bestDist) <= 1e-6 && prio < bestPrio);
 
-  for (const dummy of all) {
-    if (dummy.id === actor.id || !inScene(dummy) || !isTrainingDummy(dummy)) continue;
-    const distance = Math.hypot(dummy.x - actor.x, dummy.z - actor.z);
-    if (distance > DUMMY_RANGE || distance >= bestDist) continue;
-    best = { kind: 'train', actor, dummy };
-    bestDist = distance;
-  }
+  // Coleta apenas objetos próximos e atores sentados/deitados numa única varredura O(N)
+  // em vez de 8 varreduras completas + múltiplos .filter() sobre todo o cenário.
+  let occupiedChairs: Map<string, Set<number>> | null = null;
+  let occupiedBeds: Map<string, Set<number>> | null = null;
+  const nearbyChairs: Array<{ chair: MiniatureData; dist: number }> = [];
+  const nearbyBeds: Array<{ bed: MiniatureData; dist: number }> = [];
 
-  for (const station of all) {
-    const activity = inferAdventureStationKind(station);
-    if (!activity || station.id === actor.id || !inScene(station)) continue;
-    if (activity === 'mining' && (station.adventureStation?.respawnsAt ?? 0) > Date.now()) continue;
-    if ((activity === 'merchant' || activity === 'blacksmith') && !station.isPropOnly && !isLivingNpc(station)) continue;
-    const rawDist = Math.hypot(station.x - actor.x, station.z - actor.z);
-    if (rawDist > ACTIVITY_RANGE) continue;
-    // Prioriza levemente o personagem atendente vivo sobre o objeto da barraca/bigorna
-    const effDist =
-      (activity === 'merchant' || activity === 'blacksmith') && !station.isPropOnly
-        ? Math.max(0, rawDist - 0.55)
-        : rawDist;
-    if (effDist >= bestDist) continue;
-    best = { kind: 'activity', actor, station, activity };
-    bestDist = effDist;
-  }
+  for (const key in miniatures) {
+    const m = miniatures[key];
+    if (!m || m.id === actorId) continue;
 
-  // Monstros abatidos ficam no cenário por alguns segundos para permitir a coleta.
-  // Personagens jogadores nunca entram nesse fluxo.
-  for (const creature of all) {
+    // Registra vagas ocupadas em cadeiras/camas (mesmo se o ocupante estiver no limite do raio)
+    if (!m.isPropOnly && m.restingOnId) {
+      if (m.pose === 'sitting') {
+        if (!occupiedChairs) occupiedChairs = new Map();
+        let set = occupiedChairs.get(m.restingOnId);
+        if (!set) {
+          set = new Set();
+          occupiedChairs.set(m.restingOnId, set);
+        }
+        set.add(Number(m.restingSlot) || 0);
+      } else if (m.pose === 'lying') {
+        if (!occupiedBeds) occupiedBeds = new Map();
+        let set = occupiedBeds.get(m.restingOnId);
+        if (!set) {
+          set = new Set();
+          occupiedBeds.set(m.restingOnId, set);
+        }
+        set.add(Number(m.restingSlot) || 0);
+      }
+    }
+
+    if ((m.sceneId || 'scene-default') !== sceneId) continue;
+
+    // Rejeição rápida por caixa AABB antes de chamar Math.hypot ou regex
+    const dx = m.x - ax;
+    const dz = m.z - az;
+    if (dx > MAX_INTERACT_RANGE || dx < -MAX_INTERACT_RANGE || dz > MAX_INTERACT_RANGE || dz < -MAX_INTERACT_RANGE) {
+      continue;
+    }
+
+    const distance = Math.hypot(dx, dz);
+    if (distance > MAX_INTERACT_RANGE) continue;
+
+    // 1) Item pegável / caça abatida no chão
+    if (m.isPropOnly && m.pickupItem) {
+      const wildlifeKind = m.pickupItem.wildlifeLoot?.kind || m.wildlifeDrop?.kind;
+      const range = wildlifeKind === 'fish' ? 2.8 : wildlifeKind === 'bird' ? 2.15 : PICKUP_RANGE;
+      if (distance <= range && isBetter(distance, 0)) {
+        best = { kind: 'pickup', actor, item: m };
+        bestDist = distance;
+        bestPrio = 0;
+      }
+    }
+
+    // 2) Boneco de treino
+    if (distance <= DUMMY_RANGE && isBetter(distance, 1) && isTrainingDummy(m)) {
+      best = { kind: 'train', actor, dummy: m };
+      bestDist = distance;
+      bestPrio = 1;
+    }
+
+    // 3) Estação de aventura (loja, forja, pesca, mineração, pomar, fogueira)
+    if (distance <= ACTIVITY_RANGE) {
+      const activity = inferAdventureStationKind(m);
+      if (activity) {
+        let stationValid = true;
+        if (activity === 'mining') {
+          const respawnsAt = m.adventureStation?.respawnsAt ?? 0;
+          if (respawnsAt > 0) {
+            if (nowMs === 0) nowMs = Date.now();
+            if (respawnsAt > nowMs) stationValid = false;
+          }
+        } else if ((activity === 'merchant' || activity === 'blacksmith') && !m.isPropOnly && !isLivingNpc(m)) {
+          stationValid = false;
+        }
+        if (stationValid) {
+          const effDist =
+            (activity === 'merchant' || activity === 'blacksmith') && !m.isPropOnly
+              ? Math.max(0, distance - 0.55)
+              : distance;
+          if (isBetter(effDist, 2)) {
+            best = { kind: 'activity', actor, station: m, activity };
+            bestDist = effDist;
+            bestPrio = 2;
+          }
+        }
+      }
+    }
+
+    // 4) Carcaça de monstro abatido (retirar couro e carne)
     if (
-      creature.id === actor.id ||
-      creature.isPropOnly ||
-      creature.carcassHarvested ||
-      !inScene(creature) ||
-      !(creature.sheet?.isMonster || /monster|slime|puglin|imp|dragon/i.test(`${creature.assetId || ''} ${creature.assetName || ''}`)) ||
-      !(creature.dead || (typeof creature.hp === 'number' && creature.hp <= 0))
-    ) continue;
-    const distance = Math.hypot(creature.x - actor.x, creature.z - actor.z);
-    if (distance > PICKUP_RANGE || distance >= bestDist) continue;
-    best = { kind: 'skin', actor, creature };
-    bestDist = distance;
+      !m.isPropOnly &&
+      !m.carcassHarvested &&
+      distance <= PICKUP_RANGE &&
+      isBetter(distance, 3) &&
+      (m.dead || (typeof m.hp === 'number' && m.hp <= 0)) &&
+      (m.sheet?.isMonster || /monster|slime|puglin|imp|dragon/i.test(`${m.assetId || ''} ${m.assetName || ''}`))
+    ) {
+      best = { kind: 'skin', actor, creature: m };
+      bestDist = distance;
+      bestPrio = 3;
+    }
+
+    // 5) Camas e cadeiras/bancos próximos (vagas conferidas após coletar todos os ocupantes)
+    if (m.isPropOnly) {
+      if (distance <= BED_RANGE && isBedProp(m)) {
+        nearbyBeds.push({ bed: m, dist: distance });
+      }
+      if (distance <= CHAIR_RANGE && isChairProp(m)) {
+        nearbyChairs.push({ chair: m, dist: distance });
+      }
+      // 6) Barril de cerveja / prateleira de vinhos
+      if (distance <= DRINK_RANGE && isBetter(distance, 6)) {
+        const shelf = isDrinkShelf(m);
+        const barrel = !shelf && isDrinkBarrel(m);
+        if (shelf || barrel) {
+          best = { kind: 'drink', actor, source: m, drinkKind: shelf ? 'wine' : 'beer' };
+          bestDist = distance;
+          bestPrio = 6;
+        }
+      }
+    } else if (
+      distance <= NPC_RANGE &&
+      isBetter(distance, 7) &&
+      !isTrainingDummy(m) &&
+      (m.aiControlled || m.sheet?.isMonster || m.ownerName === '__GM__')
+    ) {
+      // 7) NPC para conversar
+      best = { kind: 'npc', actor, npc: m };
+      bestDist = distance;
+      bestPrio = 7;
+    }
   }
 
-  const nearBed = findNearestBed(miniatures, actor, sceneId, BED_RANGE);
-  if (nearBed && nearBed.distance < bestDist) {
-    best = { kind: 'bed', actor, bed: nearBed.bed, slot: nearBed.slot, capacity: nearBed.capacity };
-    bestDist = nearBed.distance;
+  for (let i = 0; i < nearbyBeds.length; i += 1) {
+    const { bed, dist } = nearbyBeds[i];
+    if (!isBetter(dist, 4)) continue;
+    const capacity = getBedCapacity(bed);
+    const occ = occupiedBeds?.get(bed.id);
+    let slot = -1;
+    for (let s = 0; s < capacity; s += 1) {
+      if (!occ || !occ.has(s)) {
+        slot = s;
+        break;
+      }
+    }
+    if (slot >= 0) {
+      best = { kind: 'bed', actor, bed, slot, capacity };
+      bestDist = dist;
+      bestPrio = 4;
+    }
   }
 
-  const nearSeat = findNearestSeat(miniatures, actor, sceneId, CHAIR_RANGE);
-  if (nearSeat && nearSeat.distance < bestDist) {
-    best = {
-      kind: 'chair',
-      actor,
-      chair: nearSeat.chair,
-      slot: nearSeat.slot,
-      capacity: nearSeat.capacity,
-    };
-    bestDist = nearSeat.distance;
-  }
-
-  for (const src of all) {
-    if (!src.isPropOnly || !inScene(src)) continue;
-    const shelf = isDrinkShelf(src);
-    const barrel = !shelf && isDrinkBarrel(src);
-    if (!shelf && !barrel) continue;
-    const distance = Math.hypot(src.x - actor.x, src.z - actor.z);
-    if (distance > DRINK_RANGE || distance >= bestDist) continue;
-    best = { kind: 'drink', actor, source: src, drinkKind: shelf ? 'wine' : 'beer' };
-    bestDist = distance;
-  }
-
-  for (const npc of all) {
-    if (npc.id === actor.id || npc.isPropOnly || !inScene(npc) || isTrainingDummy(npc)) continue;
-    if (!(npc.aiControlled || npc.sheet?.isMonster || npc.ownerName === '__GM__')) continue;
-    const distance = Math.hypot(npc.x - actor.x, npc.z - actor.z);
-    if (distance > NPC_RANGE || distance >= bestDist) continue;
-    best = { kind: 'npc', actor, npc };
-    bestDist = distance;
+  for (let i = 0; i < nearbyChairs.length; i += 1) {
+    const { chair, dist } = nearbyChairs[i];
+    if (!isBetter(dist, 5)) continue;
+    const capacity = getSeatCapacity(chair);
+    const occ = occupiedChairs?.get(chair.id);
+    let chosenSlot = -1;
+    let bestSlotDist = Infinity;
+    for (let s = 0; s < capacity; s += 1) {
+      if (occ && occ.has(s)) continue;
+      if (capacity === 1) {
+        chosenSlot = s;
+        break;
+      }
+      const anchor = getSeatAnchor(chair, s, capacity);
+      const sd = Math.hypot(anchor.seatX - ax, anchor.seatZ - az);
+      if (sd < bestSlotDist) {
+        bestSlotDist = sd;
+        chosenSlot = s;
+      }
+    }
+    if (chosenSlot >= 0) {
+      best = { kind: 'chair', actor, chair, slot: chosenSlot, capacity };
+      bestDist = dist;
+      bestPrio = 5;
+    }
   }
 
   return best;

@@ -1003,7 +1003,7 @@ function createWeaponSlot(
   model.traverse((ch) => {
     if ((ch as THREE.Mesh).isMesh) {
       const m = ch as THREE.Mesh;
-      m.castShadow = true;
+      m.castShadow = false;
       m.receiveShadow = true;
       m.frustumCulled = false;
       m.userData.__modularWeapon = true;
@@ -1375,7 +1375,11 @@ export async function assembleQuaterniusCharacter(
       if (seq !== drinkLoadSeq) return;
       const cup = cloneSkinnedObject(rawCup);
       cup.traverse(child => {
-        if (child instanceof THREE.Mesh) child.castShadow = child.receiveShadow = true;
+        if (child instanceof THREE.Mesh) {
+          child.castShadow = false;
+          child.receiveShadow = true;
+          child.frustumCulled = false;
+        }
       });
       drinkPivot.add(cup);
     }).catch(() => {

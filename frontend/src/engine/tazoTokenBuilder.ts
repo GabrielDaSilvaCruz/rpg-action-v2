@@ -264,7 +264,7 @@ export async function createTazoTokenGroup(
       })
   );
   const bodyMesh = new THREE.Mesh(discGeo, bodyMat);
-  bodyMesh.castShadow = true;
+  bodyMesh.castShadow = false;
   bodyMesh.receiveShadow = true;
   group.add(bodyMesh);
 
@@ -282,7 +282,7 @@ export async function createTazoTokenGroup(
   );
   const rimMesh = new THREE.Mesh(rimGeo, rimMat);
   rimMesh.position.y = thickness * 0.78;
-  rimMesh.castShadow = true;
+  rimMesh.castShadow = false;
   group.add(rimMesh);
 
   // Glossy printed circular artwork cap on top (-Z is portrait "up")
