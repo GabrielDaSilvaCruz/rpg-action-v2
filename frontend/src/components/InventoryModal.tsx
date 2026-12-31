@@ -1,3 +1,5 @@
+import { canWearOutfit } from '../engine/outfits';
+import { capes, capeOf, equipOutfit } from '../engine/capeCatalog';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownToLine,
@@ -64,19 +66,24 @@ type OutfitPartKey =
   | 'bracers'
   | 'belts'
   | 'kneepads'
+  | 'capeStyle'
   | 'regalia'
   | 'adornment'
   | 'scarfTint';
 
 function buildWornOutfitItems(eq: ModularEquipmentConfig): InventoryItem[] {
   const items: InventoryItem[] = [];
+  const cape = capeOf(eq);
+  if (cape !== 'none') items.push({
+    id: 'eq-cloth-cape-' + cape, name: 'Capa ' + capes[cape].name,
+    kind: 'armor', quantity: 1, armorPatch: { capeStyle: cape },
+  });
   for (const key of ['regalia', 'adornment'] as const) {
     const style = eq[key];
     if (!isRelic(style)) continue;
-    const piece = key === 'regalia' ? 'Manto' : 'Elmo';
     items.push({
       id: `eq-cloth-${key}-${style}`,
-      name: RELIC_ARMOR[style].name.replace('Armadura', piece),
+      name: key === 'regalia' ? RELIC_ARMOR[style].name : RELIC_ARMOR[style].helm,
       kind: 'armor',
       quantity: 1,
       armorPatch: { [key]: style },
@@ -86,10 +93,10 @@ function buildWornOutfitItems(eq: ModularEquipmentConfig): InventoryItem[] {
   if (eq.torso && eq.torso !== 'none') {
     items.push({
       id: `eq-cloth-torso-${eq.torso}`,
-      name: eq.torso === 'short' ? 'Top Bordado' : eq.torso === 'ranger' ? 'Peitoral de Armadura' : 'Túnica de Tecido',
+      name: eq.torso === 'short' ? (eq.bodice === 'wrap' ? 'Faixa cruzada' : eq.bodice === 'vest' ? 'Colete curto' : 'Top bordado') : eq.torso === 'ranger' ? 'Peitoral de Armadura' : 'Túnica de Tecido',
       kind: 'armor',
       quantity: 1,
-      armorPatch: { torso: eq.torso },
+      armorPatch: { torso: eq.torso, ...(eq.torso === 'short' && { bodice: eq.bodice, tunicTint: eq.tunicTint }) },
       description: `Vestimenta superior (${styleLabel(eq.torso)}) equipada no torso.`,
     });
   }
@@ -106,10 +113,10 @@ function buildWornOutfitItems(eq: ModularEquipmentConfig): InventoryItem[] {
   if (eq.legs && eq.legs !== 'none') {
     items.push({
       id: `eq-cloth-legs-${eq.legs}`,
-      name: eq.legs === 'short' ? 'Short de Couro' : eq.legs === 'ranger' ? 'Calças Reforçadas' : 'Calças de Tecido',
+      name: eq.legs === 'short' ? (eq.skirt && eq.skirt !== 'none' ? 'Short e saia ' + capes[eq.skirt].name : 'Short de couro') : eq.legs === 'ranger' ? 'Calças Reforçadas' : 'Calças de Tecido',
       kind: 'armor',
       quantity: 1,
-      armorPatch: { legs: eq.legs },
+      armorPatch: { legs: eq.legs, ...(eq.legs === 'short' && { skirt: eq.skirt, legTint: eq.legTint }) },
       description: `Vestimenta inferior (${styleLabel(eq.legs)}) equipada nas pernas.`,
     });
   }
@@ -206,6 +213,8 @@ function buildUnequipArmorPatch(
   for (const key of Object.keys(patch) as OutfitPartKey[]) {
     if (key === 'torso' || key === 'arms' || key === 'legs' || key === 'boots') {
       out[key] = 'none';
+    } else if (key === 'capeStyle') {
+      out.capeStyle = 'none';
     } else if (key === 'regalia') {
       out.regalia = undefined;
     } else if (key === 'adornment') {
@@ -276,6 +285,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     () => ({
       ...getDefaultModularConfig(inferRaceFromUrl(mini.remoteUrl || mini.assetId)),
       ...(mini.modularEquipment || {}),
+      capeStyle: capeOf(mini.modularEquipment),
     }),
     [mini.remoteUrl, mini.assetId, mini.modularEquipment]
   );
@@ -335,6 +345,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   const selectedItem =
     filteredItems.find((i) => i.id === selectedId) || filteredItems[0] || null;
 
+  const selectedCape = capeOf({ capeStyle: selectedItem?.armorPatch?.capeStyle });
   const gold = mini.gold || 0;
   const hpPct = Math.max(0, Math.min(100, Math.round(((mini.hp || 0) / Math.max(1, mini.maxHp || 1)) * 100)));
   const weaponsOut = Boolean(inCombat || mini.weaponsDrawn);
@@ -419,6 +430,10 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       return;
     }
     if (item.kind === 'armor' && item.armorPatch) {
+      if (!canWearOutfit(currentEq.race, item.armorPatch)) {
+        notify('Este traje serve nas personagens femininas de todas as linhagens.');
+        return;
+      }
       const alreadyWearing = isArmorPatchEquipped(item.armorPatch, currentEq);
       if (alreadyWearing) {
         const removePatch = buildUnequipArmorPatch(item.armorPatch);
@@ -448,11 +463,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         notify(`Tirou ${item.name} e guardou na bolsa.`);
       } else {
         onUpdateMini(mini.id, {
-          modularEquipment: {
-            ...currentEq, ...item.armorPatch,
-            ...(item.armorPatch.regalia ? { pauldrons: false, scarfTint: '' } : {}),
-            ...(item.armorPatch.adornment ? { hood: false } : {}),
-          },
+          modularEquipment: equipOutfit(currentEq, item.armorPatch),
           actionAnim: { kind: 'interact', seq: Date.now() },
         });
         notify(`Vestiu ${item.name}!`);
@@ -670,7 +681,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       }
       onUpdateMini(mini.id, {
         modularEquipment: {
-          ...currentEq, ...UNDRESS_PATCH,
+          ...currentEq, ...UNDRESS_PATCH, capeStyle: 'none',
           ...(isRelic(currentEq.regalia) ? { regalia: undefined } : {}),
           ...(isRelic(currentEq.adornment) ? { adornment: 'none' } : {}),
         },
@@ -680,7 +691,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
       notify('Roupas tiradas e guardadas na bolsa!');
     } else {
       const savedArmorPatches = rawInventory
-        .filter((it) => it.kind === 'armor' && it.armorPatch)
+        .filter((it) => it.kind === 'armor' && it.armorPatch && canWearOutfit(currentEq.race, it.armorPatch))
         .map((it) => it.armorPatch!);
       const merged: Partial<ModularEquipmentConfig> =
         savedArmorPatches.length > 0
@@ -856,7 +867,9 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
             {selectedItem ? (
               <>
                 <div className="w-full flex flex-col items-center gap-3">
-                  <ModelPreview3D
+                  {selectedCape !== 'none' ? (
+                    <img src={`/ui/capes/${selectedCape}.webp`} alt={selectedItem.name} width={180} height={220} className="rounded-lg" />
+                  ) : <ModelPreview3D
                     key={`bag-prev-${selectedItem.id}`}
                     format="glb"
                     remoteUrl={resolveItemModelUrl(selectedItem)}
@@ -869,7 +882,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                     autoRotate={true}
                     sizePx={220}
                     label={selectedItem.name}
-                  />
+                  />}
 
                   <div className="w-full text-center space-y-1 border-t border-stone-800 pt-3">
                     <h4 className="text-sm font-bold tracking-wide text-amber-200 uppercase">

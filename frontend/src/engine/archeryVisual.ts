@@ -105,6 +105,17 @@ export function createArcheryVisual(parent: THREE.Group) {
   const tangent = v();
   return {
     bow,
+    embedded(pitch:number, ornate:boolean) {
+      const pivot = new THREE.Group();
+      const shaft = (ornate ? skullArrow : arrow).clone();
+      shaft.visible = true;
+      shaft.position.set(0,0,-.65);
+      shaft.quaternion.identity();
+      shaft.scale.set(1.3,1.3,1);
+      pivot.rotation.x = pitch;
+      pivot.add(shaft);
+      return pivot;
+    },
     restore(clear = false) {
       rig?.restore();
       if (clear) rig = undefined;
@@ -181,7 +192,7 @@ export function createArcheryVisual(parent: THREE.Group) {
           shot.landed = true;
           impact(effect);
         }
-        if (age >= flightMs + (!contact ? 0 : effect.targetId || effect.wildlifeHit ? 90 : 760)) {
+        if (age >= flightMs + (!contact || effect.wildlifeHit ? 0 : effect.targetId ? 90 : 120)) {
           parent.remove(mesh);
           shots.splice(i, 1);
         }

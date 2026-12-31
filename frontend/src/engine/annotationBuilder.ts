@@ -151,7 +151,7 @@ function createTextBillboard(
 
   const displayText = gmOnly ? `OCULTO · ${cleanText}` : cleanText;
   ctx.font = compact
-    ? '600 28px "Plus Jakarta Sans", sans-serif'
+    ? 'bold 29px Georgia, serif'
     : '600 32px "Plus Jakarta Sans", sans-serif';
   const measured = ctx.measureText(displayText);
   const boxW = Math.min(488, Math.max(170, measured.width + (compact ? 48 : 56)));
@@ -159,18 +159,27 @@ function createTextBillboard(
   const x = (512 - boxW) / 2;
   const y = (128 - boxH) / 2;
 
-  // Solid dark obsidian plaque
-  ctx.fillStyle = compact ? 'rgba(11, 15, 22, 0.84)' : 'rgba(13, 17, 24, 0.94)';
+  // The portal plaque uses the colour of its rune on two brass fittings.
+  ctx.fillStyle = compact ? 'rgba(34, 24, 27, 0.91)' : 'rgba(13, 17, 24, 0.94)';
   ctx.beginPath();
-  ctx.roundRect(x, y, boxW, boxH, compact ? 28 : 14);
+  ctx.roundRect(x, y, boxW, boxH, compact ? 7 : 14);
   ctx.fill();
 
   // Subtle colored border
-  ctx.strokeStyle = colorHex || '#f59e0b';
+  ctx.strokeStyle = compact ? '#c79854' : colorHex || '#f59e0b';
   ctx.lineWidth = compact ? 2.5 : 3;
-  ctx.beginPath();
-  ctx.roundRect(x, y, boxW, boxH, compact ? 28 : 14);
   ctx.stroke();
+  if (compact) {
+    ctx.fillStyle = colorHex || '#f59e0b';
+    for (const px of [x, x + boxW]) {
+      ctx.save();
+      ctx.translate(px, 64);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillRect(-7, -7, 14, 14);
+      ctx.strokeRect(-7, -7, 14, 14);
+      ctx.restore();
+    }
+  }
 
   // Label text
   ctx.fillStyle = gmOnly ? '#fcd34d' : '#f5f5f4';
@@ -378,7 +387,7 @@ export function createAnnotationVisual(
     group.add(ringMesh);
 
     // 2. Cortina translúcida de luz vertical (sem arco sólido feio bloqueando portas)
-    const beamH = 1.75;
+    const beamH = .86;
     const beamGeo = new THREE.CylinderGeometry(
       portalRadius * 0.56,
       portalRadius * 0.72,
@@ -402,14 +411,14 @@ export function createAnnotationVisual(
 
     // 3. Orbes luminosos delicados orbitando no feixe de luz
     portalWispsGroup = new THREE.Group();
-    const wispGeo = new THREE.SphereGeometry(0.055, 8, 8);
+    const wispGeo = new THREE.SphereGeometry(.029, 8, 8);
     const wispMat = new THREE.MeshBasicMaterial({
       color: brightColor,
       transparent: true,
       opacity: 0.92,
       depthWrite: false,
     });
-    const haloGeo = new THREE.SphereGeometry(0.11, 8, 8);
+    const haloGeo = new THREE.SphereGeometry(.062, 8, 8);
     const haloMat = new THREE.MeshBasicMaterial({
       color: portalColor,
       transparent: true,
@@ -420,7 +429,7 @@ export function createAnnotationVisual(
       const ang = (i * Math.PI * 2) / 3;
       const rad = portalRadius * 0.64;
       const wisp = new THREE.Mesh(wispGeo, wispMat);
-      wisp.position.set(Math.cos(ang) * rad, 0.45 + i * 0.42, Math.sin(ang) * rad);
+      wisp.position.set(Math.cos(ang) * rad, 0.25 + i * 0.22, Math.sin(ang) * rad);
       wisp.raycast = () => {};
       const halo = new THREE.Mesh(haloGeo, haloMat);
       halo.position.copy(wisp.position);
@@ -429,7 +438,7 @@ export function createAnnotationVisual(
     }
     group.add(portalWispsGroup);
 
-    labelY = beamH + 0.34;
+    labelY = 2.09;
   }
 
   const portalLabel =

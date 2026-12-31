@@ -1,4 +1,4 @@
-import { tileKey, type AdventureStationData, type MiniatureData, type RoomState } from '../types/vtt';
+import { tileKey, type AdventureStationData, type GatheringTarget, type MiniatureData, type RoomState } from '../types/vtt';
 import { getContinuousCollisionPenetration } from './collision';
 
 // A animação e os eventos do inventário compartilham a mesma linha do tempo, em ms.
@@ -7,10 +7,23 @@ export const GATHER = {
   strike: 1120, impact: 620, hits: 5,
 } as const;
 
+export function miningAngle(target: GatheringTarget) {
+  return Math.atan2(target.originX - target.x, target.originZ - target.z);
+}
+
+// Old saves have the damage counter only. Fill missing directions using the
+// same default as the renderer and drop the previous cycle at respawn.
+export function recordMiningHit(station: AdventureStationData | undefined, stage: number, target: GatheringTarget) {
+  const angles = Array.from({ length: stage }, (_, i) => station?.miningAngles?.[i] ?? 0);
+  angles.push(miningAngle(target));
+  return angles;
+}
+
 export function rockStage(station: AdventureStationData | undefined, now: number) {
   if (station?.respawnsAt) return station.respawnsAt > now ? GATHER.hits : 0;
   // Veios de salas antigas podiam ficar quebrados, com minério e sem data de retorno.
-  return station?.damageStage === GATHER.hits ? 0 : station?.damageStage ?? 0;
+  const stage = station?.damageStage ?? 0;
+  return Number.isInteger(stage) && stage > 0 && stage < GATHER.hits ? stage : 0;
 }
 
 export function findFishingSpot(scene: RoomState, actor: MiniatureData) {

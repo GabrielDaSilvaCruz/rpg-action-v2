@@ -29,7 +29,7 @@ const DUMMY_RANGE = 1.9;
 const CHAIR_RANGE = 1.55;
 const BED_RANGE = 1.75;
 const DRINK_RANGE = 1.65;
-const ACTIVITY_RANGE = 2.8;
+export const ACTIVITY_RANGE = 2.8;
 
 const _identityCache = new WeakMap<MiniatureData, string>();
 const identityOf = (mini: MiniatureData) => {

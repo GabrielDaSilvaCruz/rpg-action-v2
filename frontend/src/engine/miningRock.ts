@@ -1,89 +1,168 @@
-import * as THREE from 'three';
+import * as T from 'three';
 import { GATHER, rockStage } from '../utils/gathering';
 import type { AdventureStationData } from '../types/vtt';
+import { chipRock } from './rockFracture';
+import type { createRockDebris } from './rockDebris';
 
-const scales = [1, 0.88, 0.74, 0.59, 0.43, 0];
+type State = {
+  original: Map<T.Mesh,T.BufferGeometry>;
+  cracks?: T.Mesh;
+  stage: number;
+  angles: number[];
+};
+const rocks = new WeakMap<T.Object3D, State>();
+const up = new T.Vector3(0,1,0);
 
-// Projeta os ramos na própria malha uma vez, inclusive no topo e na face oposta.
-function makeCracks(root: THREE.Object3D, material: THREE.Material) {
-  const cracks = new THREE.Group();
-  root.updateWorldMatrix(true, true);
-  const box = new THREE.Box3().setFromObject(root, true);
-  if (box.isEmpty()) return cracks;
-  const center = box.getCenter(new THREE.Vector3());
-  const radius = box.getSize(new THREE.Vector3()).length();
-  const ray = new THREE.Raycaster();
-  const offset = new THREE.Vector3();
-  const source = new THREE.Vector3();
-  const inverse = root.matrixWorld.clone().invert();
-  const paths = [
-    [[0, 1.46], [0.12, 1.05], [-0.13, 0.68], [0.03, 0.35], [-0.09, 0.1]],
-    [[-0.13, 0.68], [0.25, 0.57], [0.47, 0.27], [0.68, 0.35]],
-    [[0.03, 0.35], [-0.27, 0.2], [-0.46, 0.24], [-0.69, -0.12]],
-    [[-0.09, 0.1], [0.07, -0.12], [-0.11, -0.42], [0.07, -0.74]],
-  ];
-  for (let side = 0; side < 4; side++) {
-    paths.forEach((path, index) => {
-      const points: THREE.Vector3[] = [];
-      for (let j = 0; j < path.length - 1; j++) {
-        const [az, el] = path[j];
-        const [nextAz, nextEl] = path[j + 1];
-        for (let step = j ? 1 : 0; step <= 3; step++) {
-          const angle = Math.PI * side / 2 + THREE.MathUtils.lerp(az, nextAz, step / 3) * (side % 2 ? 1 : -1);
-          const height = THREE.MathUtils.lerp(el, nextEl, step / 3);
-          offset.setFromSphericalCoords(1, Math.PI / 2 - height, angle);
-          source.copy(center).addScaledVector(offset, radius);
-          ray.set(source, offset.negate());
-          const hit = ray.intersectObject(root, true)[0];
-          if (hit) points.push(hit.point.addScaledVector(offset, -radius * 0.002).applyMatrix4(inverse));
-        }
-      }
-      if (points.length < 2) return;
-      const path3d = new THREE.CatmullRomCurve3(points);
-      const width = (index === 0 ? 0.006 : 0.004) * radius / root.scale.x;
-      const crack = new THREE.Mesh(new THREE.TubeGeometry(path3d, points.length * 2, width, 4), material);
-      crack.userData.crackStage = index + 1;
-      crack.raycast = () => {};
-      cracks.add(crack);
-    });
+// The tool and the fracture share one target, adjusted to the remaining face.
+export function miningContact(root: T.Object3D, angle: number, step = rocks.get(root)?.stage ?? 0) {
+  root.updateWorldMatrix(true,true);
+  const box = new T.Box3().setFromObject(root,true);
+  if (box.isEmpty()) return;
+  const center = box.getCenter(new T.Vector3());
+  const radius = box.getSize(new T.Vector3()).length() * .5;
+  const azimuth = angle + ([0,-.63,.62,-.16,0][step] ?? 0);
+  const normal = new T.Vector3(Math.sin(azimuth), [.89,.72,.86,1.52,.83][step] ?? .7, Math.cos(azimuth)).normalize();
+  const from = center.clone().addScaledVector(normal, 2*radius);
+  const ray = new T.Raycaster(from,normal.clone().negate());
+  const impact = ray.intersectObject(root,true).find(hit => hit.object instanceof T.Mesh)?.point ?? center.clone();
+  return { box, center, radius, normal, impact };
+}
+type Contact = NonNullable<ReturnType<typeof miningContact>>;
+
+function fracture(state: State, face: Contact) {
+  const { normal, impact, radius } = face;
+  // A glancing strike must not slice away the foot on an asymmetric vein.
+  const foot = face.center.clone().setY(face.box.min.y).dot(normal);
+  const depth = radius * (.044 + state.stage*.024);
+  const world = new T.Plane(normal, -Math.max(foot + radius*.085, normal.dot(impact)-depth));
+  for (const [mesh, original] of state.original) {
+    const local = world.clone().applyMatrix4(mesh.matrixWorld.clone().invert());
+    const previous = mesh.geometry;
+    mesh.geometry = chipRock(previous, local);
+    if (previous !== original && previous !== mesh.geometry) previous.dispose();
   }
+}
+
+// Project fissures from the newest cut, so no old line floats above lost rock.
+function makeCracks(root: T.Object3D, face: Contact, stage: number, material: T.Material) {
+  const { center, radius, normal } = face;
+  const across = new T.Vector3().crossVectors(up,normal).normalize();
+  const along = new T.Vector3().crossVectors(normal,across);
+  const inverse = root.matrixWorld.clone().invert();
+  const ray = new T.Raycaster(new T.Vector3(), normal.clone().negate());
+  const vertices: number[] = [];
+  const direction = new T.Vector3(), lateral = new T.Vector3();
+  // Angular, tapering ribbons instead of curves suspended above lost rock.
+  const trace = (start: T.Vector3, heading: number, steps: number, width: number) => {
+    const line: T.Vector3[] = [];
+    for (let j = 0; j <= steps; j++) {
+      const t = j * radius * .046;
+      const bend = heading + .19*Math.sin(heading*17 + j*2.4);
+      const from = start.clone().addScaledVector(normal,2*radius)
+        .addScaledVector(across,Math.cos(bend)*t).addScaledVector(along,Math.sin(bend)*t);
+      ray.ray.origin.copy(from);
+      const hit = ray.intersectObject(root,true)[0];
+      if (!hit) break;
+      line.push(hit.point.addScaledVector(normal,radius*.004));
+    }
+    if (line.length < 2) return line;
+    const left = new T.Vector3(), right = new T.Vector3();
+    for (let j = 0; j < line.length; j++) {
+      const point = line[j];
+      direction.subVectors(line[Math.min(j+1,line.length-1)],line[Math.max(j-1,0)]);
+      lateral.crossVectors(normal,direction).normalize().multiplyScalar(width*(1-j/(line.length-1)));
+      const a = point.clone().add(lateral).applyMatrix4(inverse);
+      const b = point.clone().sub(lateral).applyMatrix4(inverse);
+      if (j) {
+        for (const v of [left,right,a, a,right,b]) vertices.push(v.x,v.y,v.z);
+      }
+      left.copy(a);
+      right.copy(b);
+    }
+    return line;
+  };
+  const width = radius * (.0045 + .0016*stage);
+  for (let i = 0; i < stage + 2; i++) {
+    const angle = i*2.4 + stage*.79;
+    const line = trace(center,angle,8+i%4,width);
+    if (line[4]) trace(line[4],angle+.96,4,width*.62);
+  }
+  if (!vertices.length) return;
+  const geometry = new T.BufferGeometry();
+  geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3));
+  const cracks = new T.Mesh(geometry,material);
+  cracks.raycast = () => {};
+  root.add(cracks);
   return cracks;
 }
 
-export function disposeRockCracks(root: THREE.Object3D | undefined) {
-  const cracks = root?.userData.__miningCracks as THREE.Group | undefined;
-  if (!root || !cracks) return;
-  for (const crack of cracks.children) (crack as THREE.Mesh).geometry.dispose();
-  cracks.removeFromParent();
-  delete root.userData.__miningCracks;
+function reset(state: State) {
+  for (const [mesh, original] of state.original) {
+    if (mesh.geometry !== original) mesh.geometry.dispose();
+    mesh.geometry = original;
+  }
+  state.stage = 0;
+  state.angles.length = 0;
 }
 
-export function syncMiningRock(root: THREE.Object3D, station: AdventureStationData, material: THREE.Material, dt: number) {
-  const stage = rockStage(station, Date.now());
-  const state = root.userData;
-  const base = state.__miningBaseScale ??= root.scale.clone();
-  const changed = stage !== state.__miningStage;
-  const intact = stage === 0;
+export function disposeMiningRock(root?: T.Object3D) {
+  if (!root) return;
+  const state = rocks.get(root);
+  if (!state) return;
+  state.cracks?.removeFromParent();
+  state.cracks?.geometry.dispose();
+  reset(state);
+  rocks.delete(root);
+}
+
+export function syncMiningRock(root: T.Object3D, station: AdventureStationData, material: T.Material,
+  debris: ReturnType<typeof createRockDebris>) {
+  const stage = rockStage(station,Date.now());
+  let state = rocks.get(root);
+  const first = !state;
+  if (state?.stage === stage && (stage === 0 || stage === GATHER.hits)) return false;
+  if (!state) {
+    state = { stage: 0, angles: [], original: new Map() };
+    rocks.set(root,state);
+  }
+  const angleAt = (i: number) => {
+    const angle = station.miningAngles?.[i];
+    return Number.isFinite(angle) ? angle! : 0;
+  };
+  const changedSide = state.angles.some((a,i) => a !== angleAt(i));
+  if (!first && stage === state.stage && !changedSide) return false;
+  if (!state.original.size && stage > 0 && stage < GATHER.hits) {
+    root.traverse(mesh => {
+      if (mesh instanceof T.Mesh && !(mesh instanceof T.SkinnedMesh) && mesh.geometry.attributes.position) {
+        state!.original.set(mesh,mesh.geometry);
+      }
+    });
+  }
+  state.cracks?.removeFromParent();
+  state.cracks?.geometry.dispose();
+  state.cracks = undefined;
   const broken = stage === GATHER.hits;
-  if (changed) {
-    root.visible = !broken;
-    if (!intact && !broken && !state.__miningCracks) {
-      state.__miningCracks = makeCracks(root, material);
-      root.add(state.__miningCracks);
+  const live = !first && stage > state.stage;
+  if (stage < state.stage || changedSide) reset(state);
+  let face: Contact | undefined;
+  // Restore saved damage without replaying old particle bursts.
+  if (!broken || live) {
+    while (state.stage < stage) {
+      const angle = angleAt(state.stage);
+      face = miningContact(root,angle,state.stage);
+      state.angles.push(angle);
+      state.stage++;
+      if (face && state.stage < GATHER.hits) fracture(state,face);
     }
-    for (const branch of state.__miningCracks?.children ?? []) {
-      branch.visible = branch.userData.crackStage <= stage;
-    }
-    state.__miningStage = stage;
-  }
-  const desired = broken ? 1 : scales[stage];
-  const fraction = broken || intact ? 1 : THREE.MathUtils.damp(root.scale.x / base.x, desired, 16, dt);
-  root.scale.copy(base).multiplyScalar(fraction);
+  } else state.stage = stage;
+  if (face && live) debris.burst(face,stage);
+  if (broken) {
+    reset(state);
+    state.stage = stage;
+  } else if (face) state.cracks = makeCracks(root,face,stage,material);
+  root.visible = !broken;
   for (const child of root.parent?.children ?? []) {
-    if (!child.userData.isShadow && !child.userData.isHitbox) continue;
-    const original = child.userData.__miningBaseScale ??= child.scale.clone();
-    child.scale.copy(original).multiplyScalar(fraction);
-    child.visible = !broken;
+    if (child.userData.isShadow || child.userData.isHitbox) child.visible = !broken;
   }
-  return changed;
+  return true;
 }

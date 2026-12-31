@@ -1,3 +1,5 @@
+import { buildFirePit, createSpit } from './campfire';
+import { applySkylight, shadeProp } from './surfaceFinish';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
@@ -56,7 +58,7 @@ export function createContactShadow(
     map: contactShadowMap,
     transparent: true,
     depthWrite: false,
-    opacity: 0.58,
+    opacity: 0.83,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
@@ -259,6 +261,9 @@ export function createBuiltinMiniature(
     roughness: 0.78,
   });
 
+  for (const material of [bodyMat, darkMetal, brightSteel, clothMat, goldTrim, boneMat, woodMat]) {
+    applySkylight(material);
+  }
   const fig = new THREE.Group();
   fig.position.y = baseTopY;
 
@@ -1014,6 +1019,7 @@ function createStylizedFlameGroup(opts: {
   radius: number;
   height: number;
   tongues: number;
+  spread?: boolean;
   sparks: number;
   seed: number;
 }): THREE.Group {
@@ -1053,9 +1059,9 @@ function createStylizedFlameGroup(opts: {
   const subMesh = new THREE.Object3D();
   for (let i = 0; i < opts.tongues; i++) {
     const angle = (i / opts.tongues) * Math.PI * 2 + opts.seed * 0.4;
-    const dist = opts.radius * 0.48;
-    const subH = opts.height * (0.62 + ((i * 29) % 30) / 100);
-    const subR = opts.radius * (0.58 + ((i * 17) % 18) / 100);
+    const dist = opts.radius * (opts.spread ? .92 : .48);
+    const subH = opts.height * (opts.spread ? .54 + ((i * 17) % 53) / 100 : 0.62 + ((i * 29) % 30) / 100);
+    const subR = opts.radius * ((opts.spread ? .39 : .58) + ((i * 17) % 18) / 100);
     subMesh.scale.set(subR, subH, subR);
     subMesh.position.set(Math.cos(angle) * dist, 0.0, Math.sin(angle) * dist);
     subMesh.rotation.z = -Math.cos(angle) * 0.16;
@@ -1116,7 +1122,7 @@ function getSharedPropPalette(textures: {
     stoneMat: tag(
       new THREE.MeshStandardMaterial({
         map: textures.stoneMap,
-        color: 0xa4acb8,
+        color: 0xd1d2e0,
         roughness: 0.82,
         metalness: 0.08,
       })
@@ -1130,15 +1136,15 @@ function getSharedPropPalette(textures: {
     ),
     darkIron: tag(
       new THREE.MeshStandardMaterial({
-        color: 0x22262f,
-        roughness: 0.34,
-        metalness: 0.88,
+        color: 0x494857,
+        roughness: 0.41,
+        metalness: 0.64,
       })
     ),
     woodMat: tag(
       new THREE.MeshStandardMaterial({
         map: textures.woodMap,
-        color: 0xb27e50,
+        color: 0xf0d3c2,
         roughness: 0.76,
         metalness: 0.05,
       })
@@ -1192,9 +1198,9 @@ export function disposeTerrainProp(group: THREE.Object3D) {
 }
 
 export function createTerrainProp(
-  kind: PropKind,
+  kind: PropKind | 'campfire',
   textures: { stoneMap: THREE.Texture; woodMap: THREE.Texture }
-): { group: THREE.Group; pointLight?: THREE.PointLight; flameMesh?: THREE.Object3D } {
+): { group: THREE.Group; pointLight?: THREE.PointLight; flameMesh?: THREE.Object3D; spit?: ReturnType<typeof createSpit> } {
   const group = new THREE.Group();
   let pointLight: THREE.PointLight | undefined;
   let flameMesh: THREE.Object3D | undefined;
@@ -1273,6 +1279,13 @@ export function createTerrainProp(
     const capital = new THREE.Mesh(createBeveledRectGeo(0.56, 0.12, 0.56, 0.016), stoneMat);
     capital.position.y = 1.35;
     group.add(plinth, shaft, collarB, collarT, capital);
+  } else if (kind === 'campfire') {
+    buildFirePit(group, textures.stoneMap, textures.woodMap);
+    flameMesh = createStylizedFlameGroup({ radius: .214, height: .51, spread: true, tongues: 9, sparks: 17, seed: 1.9 });
+    flameMesh.position.y = .15;
+    pointLight = new THREE.PointLight(0xff892c, 2.9, 8.5, 1.6);
+    pointLight.position.set(0, .42, .07);
+    group.add(flameMesh, pointLight);
   } else if (kind === 'brazier') {
     const baseFoot = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.26, 0.08, 6), darkIron);
     baseFoot.position.y = 0.04;
@@ -1291,6 +1304,24 @@ export function createTerrainProp(
     const bowlRim = new THREE.Mesh(new THREE.TorusGeometry(0.29, 0.02, 8, 16), brassMat);
     bowlRim.rotation.x = Math.PI / 2;
     bowlRim.position.y = 0.56;
+    // Riveted bronze feet and a crown of forged leaves. The rings and fins
+    // merge with the existing opaque brass and iron batches below.
+    for (const [radius, y] of [[.19,.077],[.116,.31],[.267,.445]]) {
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius+.008, .027, 12), brassMat);
+      band.position.y = y;
+      group.add(band);
+    }
+    for (let i = 0; i < 8; i++) {
+      const angle = Math.PI*i/4;
+      const dx = Math.sin(angle), dz = Math.cos(angle);
+      const leaf = new THREE.Mesh(new THREE.OctahedronGeometry(.066), darkIron);
+      leaf.scale.set(.76, 1.75, .43);
+      leaf.rotation.set(.29,angle,0,'YXZ');
+      leaf.position.set(dx*.305,.544,dz*.305);
+      const stud = new THREE.Mesh(new THREE.OctahedronGeometry(.023), brassMat);
+      stud.position.set(dx*.334,.546,dz*.334);
+      group.add(leaf,stud);
+    }
     const coals = new THREE.Mesh(
       new THREE.DodecahedronGeometry(0.20, 1),
       new THREE.MeshStandardMaterial({
@@ -1798,14 +1829,22 @@ export function createTerrainProp(
     }
   }
 
+  const spit = kind === 'campfire' || kind === 'brazier' || kind === 'fireplace'
+    ? createSpit(kind, { darkIron, brassMat }) : undefined;
+  if (spit) {
+    mergePropParts(spit.rack);
+    mergePropParts(spit.spindle);
+    group.add(spit.rack);
+  }
   mergePropParts(group);
   group.userData.isTerrainProp = true;
   group.traverse((child) => {
     if (child instanceof THREE.Mesh && !(child.material instanceof THREE.ShaderMaterial)) {
+      if (child.material instanceof THREE.MeshStandardMaterial) shadeProp(child.material);
       child.castShadow = true;
       child.receiveShadow = true;
     }
   });
 
-  return { group, pointLight, flameMesh };
+  return { group, pointLight, flameMesh, spit };
 }

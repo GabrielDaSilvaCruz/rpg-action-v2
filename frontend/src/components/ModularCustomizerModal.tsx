@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
-  Footprints,
-  Play,
+  RotateCcw,
+  Shirt,
+  Search,
+  Wind,
   Shield,
   Sparkles,
   Swords,
@@ -27,6 +29,11 @@ import {
   QUATERNIUS_WEAPONS,
   type QuaterniusWeaponOption,
 } from '../engine/modularCharacter';
+import { capes, capeOf, capeStyles } from '../engine/capeCatalog';
+import { summerOutfits } from '../engine/outfits';
+import styles from './HeroStudio.module.css';
+import { CUSTOM_HERO_TEMPLATE } from '../utils/customHero';
+import { HERO_SHEET_TEMPLATES } from '../utils/sheetTemplates';
 import { magicFocus } from '../utils/archery';
 import { ModelPreview3D } from './ModelPreview3D';
 import { FANTASY_HEROES, HERO_DYES, LINEAGES, RELIC_ARMOR, lineageOf } from '../engine/heroLineages';
@@ -36,18 +43,32 @@ const heroChoices = [...FANTASY_HEROES, ...QUATERNIUS_PRESETS.filter(hero => !FA
 interface ModularCustomizerModalProps {
   mini: MiniatureData;
   onClose: () => void;
-  onApply: (patch: Partial<MiniatureData>) => void;
+  onApply: (patch: Partial<MiniatureData>, templateId: string) => void;
+  creation?: { name: string; templateId: string };
   defaultTab?: CustomizerTab;
   titleOverride?: string;
   confirmLabel?: string;
 }
 
-type CustomizerTab = 'presets' | 'body' | 'armor' | 'weapons';
+type CustomizerTab = 'presets' | 'body' | 'clothes' | 'armor' | 'capes' | 'weapons';
+
+const tabs = [
+  { id: 'presets', label: 'Heróis', icon: Sparkles },
+  { id: 'body', label: 'Corpo', icon: User },
+  { id: 'clothes', label: 'Roupas', icon: Shirt },
+  { id: 'armor', label: 'Armadura', icon: Shield },
+  { id: 'capes', label: 'Capas', icon: Wind },
+  { id: 'weapons', label: 'Armas', icon: Swords },
+] as const;
+
+function searchable(text: string) {
+  return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
 
 const OUTFIT_STYLES: Array<{ id: QuaterniusOutfitStyle; label: string }> = [
   { id: 'none', label: 'Sem peça' },
-  { id: 'ranger', label: 'Armadura / Patrulheiro' },
-  { id: 'peasant', label: 'Túnica / Leve' },
+  { id: 'ranger', label: 'Couro' },
+  { id: 'peasant', label: 'Leve' },
 ];
 
 function WeaponLabel({ weapon }: { weapon: QuaterniusWeaponOption }) {
@@ -76,6 +97,7 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
   mini,
   onClose,
   onApply,
+  creation,
   defaultTab,
   titleOverride,
   confirmLabel,
@@ -85,15 +107,32 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
     mini.modularEquipment?.race ||
     (alreadyModular ? inferRaceFromUrl(mini.remoteUrl || mini.assetId) : 'human_male');
 
-  const [draft, setDraft] = useState<ModularEquipmentConfig>(() => ({
+  const [initial] = useState<ModularEquipmentConfig>(() => ({
     ...getDefaultModularConfig(initialRace),
     ...(mini.modularEquipment || {}),
     race: initialRace,
+    capeStyle: capeOf(mini.modularEquipment),
   }));
-  const [tab, setTab] = useState<CustomizerTab>(defaultTab || 'weapons');
+  const [draft, setDraft] = useState(initial);
+  const [name, setName] = useState(creation?.name || '');
+  const [templateId, setTemplateId] = useState(creation?.templateId || CUSTOM_HERO_TEMPLATE);
+  const [hand, setHand] = useState<'rightHandWeapon' | 'leftHandWeapon'>('rightHandWeapon');
+  const [search, setSearch] = useState('');
+  const [genderFilter, setGenderFilter] = useState('');
+  const [tab, setTab] = useState<CustomizerTab>(defaultTab || 'body');
   const [animMode, setAnimMode] = useState<'idle' | 'walk' | 'run' | 'attack'>('idle');
   const [attackNonce, setAttackNonce] = useState(0);
-  const [portrait, setPortrait] = useState(false);
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', close, true);
+    return () => window.removeEventListener('keydown', close, true);
+  }, [onClose]);
+  const [view, setView] = useState<'front' | 'back' | 'portrait'>(defaultTab === 'capes' ? 'back' : 'front');
   const [chosenHero, setChosenHero] = useState<string>();
   const lineage = lineageOf(draft.race);
 
@@ -111,6 +150,23 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
     []
   );
 
+  const term = searchable(search.trim());
+  const heroes = heroChoices.filter(hero => {
+    const race = QUATERNIUS_RACES.find(r => r.id === hero.config.race);
+    return (!genderFilter || race?.gender === genderFilter)
+      && searchable(hero.name + ' ' + race?.label + ' ' + hero.description).includes(term);
+  });
+  const weapons = (hand === 'rightHandWeapon' ? rightWeapons : leftWeapons)
+    .filter(w => searchable(w.label + ' ' + w.category).includes(term));
+  const female = raceMeta.gender === 'female';
+  const currentHero = heroChoices.find(hero => hero.id === chosenHero);
+  const searchField = (placeholder: string) => (
+    <label className={styles.search}>
+      <Search size={16} />
+      <input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder={placeholder} aria-label={placeholder} />
+    </label>
+  );
+
   const updateDraft = (patch: Partial<ModularEquipmentConfig>) => {
     setChosenHero(undefined);
     setDraft((prev) => ({
@@ -125,6 +181,7 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
     const race: QuaterniusRaceId = `${id}_${gender}`;
     updateDraft({
       race,
+      ...(gender !== raceMeta.gender ? { beard: false, chestFit: 0 } : {}),
       ...(gender === 'male' && draft.torso === 'short' ? { torso: 'ranger' } : {}),
       ...(gender === 'male' && draft.legs === 'short' ? { legs: 'ranger' } : {}),
       ...(lineage.id !== id ? { hideHorns: id !== 'tiefling' } : {}),
@@ -139,6 +196,15 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
         : 'bg-[#161c28] border-stone-700 text-stone-300 hover:border-stone-500'}`}>
       {label}
     </button>
+  );
+  const fitChoices = (field: 'chestFit' | 'hipFit' | 'armFit', label: string) => (
+    <fieldset>
+      <legend className="mb-1.5 text-xs font-semibold text-stone-300">{label}</legend>
+      <div className="grid grid-cols-3 gap-1">
+        {([-1, 0, 1] as const).map(level => choice(['Menor', 'Padrão', 'Maior'][level + 1],
+          (draft[field] ?? 0) === level, () => updateDraft({ [field]: level })))}
+      </div>
+    </fieldset>
   );
   const swatches = (field: 'hairTint' | 'legTint' | 'tunicTint' | 'scarfTint', label: string) => (
     <fieldset>
@@ -175,180 +241,103 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
       autoRig: false,
       rigConfig: null,
       modularEquipment: { ...draft },
-    });
+      ...(creation && { name: name.trim() || currentHero?.name || mini.name }),
+    }, templateId);
     onClose();
   };
 
   const previewUrl = getRaceUrl(draft.race);
 
   const triggerAttackPreview = () => {
-    setAnimMode('idle');
-    setAttackNonce((n) => n + 1);
-    window.setTimeout(() => setAnimMode('attack'), 20);
+    setAnimMode('attack');
+    setAttackNonce(n => n + 1);
   };
 
   return (
     <div
-      className="dw-backdrop fixed inset-0 z-[120] flex items-center justify-center p-2 sm:p-3"
+      className={styles.backdrop}
       onClick={onClose}
     >
-      <div
-        className="dw-modal w-full max-w-4xl max-h-[92dvh] flex flex-col overflow-hidden text-stone-100"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header estilo Dragonwilds */}
-        <div className="dw-modal-header shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 shrink-0 rounded bg-[#d9be83]/14 border border-[#d9be83]/45 flex items-center justify-center text-[#f4dfac]">
-              <Swords className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <h3 className="font-display text-sm sm:text-base font-bold uppercase tracking-[0.1em] text-[#f6e6be] leading-tight truncate">
-                {titleOverride || `Personalizar Herói — ${mini.name}`}
-              </h3>
-              <p className="text-[11px] text-[#b8ad97] truncate">
-                {raceMeta.label} · Arraste a prévia 3D para girar
-              </p>
-            </div>
+      <div className={styles.studio} role="dialog" aria-modal="true" aria-labelledby="studio-heading"
+        onClick={e => e.stopPropagation()}>
+        <header className={styles.header}>
+          <div>
+            <div className={styles.eyebrow}>Ateliê de heróis</div>
+            <h2 id="studio-heading">{titleOverride || mini.name}</h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex items-center gap-1.5 px-2 py-1 shrink-0 rounded text-[#b8ad97] hover:text-[#fff3d2] hover:bg-white/[0.06] cursor-pointer transition-colors"
-          >
-            <span className="dw-kbd hidden sm:inline-flex">ESC</span>
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="flex-1 min-h-0 flex flex-col overflow-y-auto md:flex-row md:overflow-hidden">
-          {/* Left: Live 3D Preview + Animation Tester */}
-          <div className="dw-rail w-full md:w-[300px] lg:w-[320px] shrink-0 p-3 sm:p-4 border-b md:border-b-0 md:border-r flex flex-col items-center gap-3 md:overflow-y-auto">
-            <ModelPreview3D
-              key={`mod-preview-${attackNonce}`}
-              format="glb"
-              remoteUrl={previewUrl}
-              footprint={1}
-              scaleMultiplier={1}
-              showBase={mini.showBase}
-              baseStyle={mini.baseStyle || 'rune'}
-              finish="original"
-              color={mini.color || '#3b82f6'}
-              isPropOnly={false}
-              autoRotate={false}
-              portrait={portrait}
-              sizePx={288}
-              modularEquipment={draft}
-              previewAnimMode={animMode}
-              label="Arraste para girar"
-            />
-            <div className="grid grid-cols-2 gap-1 w-full">
-              {choice('Corpo inteiro', !portrait, () => setPortrait(false))}
-              {choice('Retrato', portrait, () => setPortrait(true))}
+          {creation && (
+            <div className={styles.character}>
+              <label>Nome do personagem
+                <input maxLength={32} value={name} placeholder={currentHero?.name || mini.name}
+                  onChange={event => setName(event.target.value)} />
+              </label>
+              <label>Classe
+                <select value={templateId} onChange={event => setTemplateId(event.target.value)}>
+                  {HERO_SHEET_TEMPLATES.map(t => (
+                    <option key={t.id} value={t.id}>{t.sheet.classOrRole} · {t.suggestedHp} PV</option>
+                  ))}
+                </select>
+              </label>
             </div>
+          )}
+          <button type="button" onClick={onClose} aria-label="Fechar personalização"><X size={20} /></button>
+        </header>
 
-            <div className="w-full">
-              <div className="text-[10px] uppercase tracking-wider text-stone-400 mb-1.5 font-semibold">
-                Testar animação
+        <div className={styles.body}>
+          <aside className={styles.preview}>
+            <div className={styles.identity}>
+              <strong>{currentHero?.name || raceMeta.label}</strong>
+              <p>{currentHero?.description || 'Arraste o modelo para girar'}</p>
+            </div>
+            <div className={styles.stage}>
+              <ModelPreview3D format="glb" remoteUrl={previewUrl} footprint={1} scaleMultiplier={1}
+                showBase={mini.showBase} baseStyle={mini.baseStyle || 'rune'} finish="original"
+                color={mini.color || '#3b82f6'} isPropOnly={false} autoRotate={false}
+                portrait={view === 'portrait'} rearView={view === 'back'} sizePx={480}
+                modularEquipment={draft} previewAnimMode={animMode} attackNonce={attackNonce}
+                label="Prévia do herói" />
+            </div>
+            <div className={styles.controls}>
+              <div role="group" aria-label="Vista do personagem">
+                {choice('Frente', view === 'front', () => setView('front'))}
+                {choice('Costas', view === 'back', () => setView('back'))}
+                {choice('Retrato', view === 'portrait', () => setView('portrait'))}
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setAnimMode('idle')}
-                  className={`px-2 py-1.5 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
-                    animMode === 'idle'
-                      ? 'bg-amber-600/30 border-amber-400 text-amber-200'
-                      : 'bg-[#161c28] border-stone-700 text-stone-300 hover:border-stone-500'
-                  }`}
-                >
-                  Parado
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAnimMode('walk')}
-                  className={`px-2 py-1.5 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
-                    animMode === 'walk'
-                      ? 'bg-emerald-600/30 border-emerald-400 text-emerald-200'
-                      : 'bg-[#161c28] border-stone-700 text-stone-300 hover:border-stone-500'
-                  }`}
-                >
-                  Andar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAnimMode('run')}
-                  className={`px-2 py-1.5 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer flex items-center justify-center gap-1 ${
-                    animMode === 'run'
-                      ? 'bg-sky-600/30 border-sky-400 text-sky-200'
-                      : 'bg-[#161c28] border-stone-700 text-stone-300 hover:border-stone-500'
-                  }`}
-                >
-                  <Footprints className="w-3 h-3" />
-                  Correr
-                </button>
-                <button
-                  type="button"
-                  onClick={triggerAttackPreview}
-                  className={`px-2 py-1.5 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer flex items-center justify-center gap-1 ${
-                    animMode === 'attack'
-                      ? 'bg-rose-600/30 border-rose-400 text-rose-200'
-                      : 'bg-[#161c28] border-stone-700 text-stone-300 hover:border-stone-500'
-                  }`}
-                >
-                  <Play className="w-3 h-3" />
-                  Atacar
-                </button>
+              <div role="group" aria-label="Animação">
+                {choice('Parado', animMode === 'idle', () => setAnimMode('idle'))}
+                {choice('Andar', animMode === 'walk', () => setAnimMode('walk'))}
+                {choice('Correr', animMode === 'run', () => setAnimMode('run'))}
+                {choice('Atacar', animMode === 'attack', triggerAttackPreview)}
               </div>
             </div>
-
-            {chosenHero && <p className="text-xs text-stone-300">
-              {QUATERNIUS_PRESETS.find(p => p.id === chosenHero)?.description}
-            </p>}
-            {!alreadyModular && (
-              <div className="w-full text-[11px] text-amber-200/90 bg-amber-950/40 border border-amber-700/50 rounded-lg px-2.5 py-2">
-                Ao salvar, <strong>{mini.name}</strong> passará a usar este boneco modular Quaternius com animações nativas e equipamento destacável.
-              </div>
-            )}
-          </div>
-
-          {/* Right: Controls */}
-          <div className="flex-1 min-w-0 flex flex-col md:min-h-0 md:overflow-hidden">
-            {/* Tabs estilo Dragonwilds */}
-            <div className="flex flex-wrap items-center gap-1 px-4 pt-2.5 pb-0 border-b border-[#d9be83]/20 bg-black/25 shrink-0" role="tablist">
-              {[
-                { id: 'weapons' as const, label: 'Armas', icon: Swords },
-                { id: 'armor' as const, label: 'Armadura', icon: Shield },
-                { id: 'body' as const, label: 'Raça & Cabelo', icon: User },
-                { id: 'presets' as const, label: 'Heróis', icon: Sparkles },
-              ].map((t, idx) => {
-                const Icon = t.icon;
-                const active = tab === t.id;
-                return (
-                  <React.Fragment key={t.id}>
-                    {idx > 0 && <span className="text-[9px] text-[#d9be83]/35 px-1 select-none">◇</span>}
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setTab(t.id)}
-                      className={`dw-tab flex items-center gap-1.5 px-2.5 py-2 text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
-                        active ? 'dw-tab-active' : ''
-                      }`}
-                    >
-                      <Icon className="w-3.5 h-3.5 shrink-0" />
-                      {t.label}
-                    </button>
-                  </React.Fragment>
-                );
-              })}
-            </div>
-
-            {/* Tab Content */}
-            <div className="flex-1 md:overflow-y-auto p-3 sm:p-4 space-y-4">
+          </aside>
+          <div className={styles.editor}>
+            <nav className={styles.tabs} aria-label="Personalização">
+              {tabs.map(({id, label, icon: Icon}) => (
+                <button key={id} type="button" aria-pressed={tab === id}
+                  onClick={() => {
+                    setTab(id);
+                    setSearch('');
+                    if (id === 'capes') setView('back');
+                    else if (tab === 'capes' || id !== 'body') setView('front');
+                  }}>
+                  <Icon size={18} />{label}
+                </button>
+              ))}
+            </nav>
+            <div key={tab} className={styles.scroll}>
+              {!alreadyModular && <p className="mb-3 text-xs text-amber-200">Salvar vai converter {mini.name} em um herói modular.</p>}
               {tab === 'presets' && (
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                  {heroChoices.map((preset) => (
+                <div>
+                  {searchField('Buscar por nome, linhagem ou equipamento')}
+                  <div className="my-3 flex gap-1.5">
+                    {choice('Todos', !genderFilter, () => setGenderFilter(''))}
+                    {choice('Feminino', genderFilter === 'female', () => setGenderFilter('female'))}
+                    {choice('Masculino', genderFilter === 'male', () => setGenderFilter('male'))}
+                  </div>
+                  {!heroes.length && <p>Nenhum herói encontrado.</p>}
+                  <div className={styles.gallery}>
+                  {heroes.map((preset) => (
                     <button
                       key={preset.id}
                       type="button"
@@ -356,12 +345,12 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                       aria-pressed={chosenHero === preset.id}
                       onClick={() => {
                         setChosenHero(preset.id);
-                        setDraft({ ...getDefaultModularConfig(preset.config.race), ...preset.config });
+                        setDraft({ ...getDefaultModularConfig(preset.config.race), ...preset.config, capeStyle: capeOf(preset.config) });
                       }}
                       className={`text-left rounded-lg overflow-hidden border transition-colors cursor-pointer flex flex-col ${chosenHero === preset.id
                         ? 'border-amber-400 bg-amber-950/60' : 'border-stone-700/80 bg-[#161c28] hover:border-amber-500/60'}`}
                     >
-                      <img src={`/ui/heroes/${preset.id}.webp`} alt="" width={256} height={256}
+                      <img src={`/ui/heroes/${preset.id}.webp`} alt="" width={320} height={320} loading="lazy"
                         className="aspect-square w-full object-cover" />
                       <span className="flex items-center gap-2 px-2.5 py-2">
                         <span className="text-xs font-semibold text-amber-100">{preset.name}</span>
@@ -369,9 +358,9 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                       </span>
                     </button>
                   ))}
+                  </div>
                 </div>
               )}
-
 
               {tab === 'body' && (
                 <div className="space-y-4">
@@ -391,7 +380,7 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
 
                   <fieldset>
                     <legend className="text-xs font-semibold text-stone-300 mb-2">Porte físico</legend>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
                       {choice('Atlético', draft.physique === 'athletic', () => updateDraft({ physique: 'athletic' }))}
                       {choice('Original', draft.physique === 'original', () => updateDraft({ physique: 'original' }))}
                       {choice(raceMeta.gender === 'female' ? 'Curvilínea' : 'Forte',
@@ -400,6 +389,11 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                         draft.physique === 'bold', () => updateDraft({ physique: 'bold' }))}
                     </div>
                   </fieldset>
+
+                  <div className="grid lg:grid-cols-2 gap-3 rounded-xl border border-amber-200/15 bg-black/20 p-3">
+                    {fitChoices('chestFit', raceMeta.gender === 'female' ? 'Busto' : 'Peitoral')}
+                    {raceMeta.gender === 'female' ? fitChoices('hipFit', 'Quadris e glúteos') : fitChoices('armFit', 'Ombros e braços')}
+                  </div>
 
                   {raceMeta.supportsSkinTone && (
                     <div>
@@ -453,9 +447,11 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                   <div>
                     <div className="text-xs font-semibold text-stone-300 mb-2">Adorno de cabeça</div>
                     <div className="flex flex-wrap gap-2">
-                      {(['none', 'diadem', 'antlers', 'goggles', 'astral', 'crimson', 'bone', 'eclipse', 'sun', 'skull', 'frost'] as const).map((style, i) =>
-                        choice(['Nenhum', 'Diadema', 'Galhada', 'Óculos', 'Chapéu astral', 'Chapéu carmesim', 'Coroa de osso', 'Elmo do eclipse', 'Elmo solar', 'Elmo da cripta', 'Elmo boreal'][i], (draft.adornment || 'none') === style,
+                      {(['none', 'diadem', 'antlers', 'goggles', 'astral', 'crimson', 'bone'] as const).map((style, i) =>
+                        choice(['Nenhum', 'Diadema', 'Galhada', 'Óculos', 'Chapéu astral', 'Chapéu carmesim', 'Coroa de osso'][i], (draft.adornment || 'none') === style,
                           () => updateDraft({ adornment: style, ...(style !== 'none' ? { hood: false } : {}) })))}
+                      {Object.values(RELIC_ARMOR).map(({id,helm}) => choice(helm, draft.adornment === id,
+                        () => updateDraft({ adornment: id, hood: false })))}
                     </div>
                     {draft.hood && <p className="mt-2 text-xs text-stone-400">Escolher um adorno remove o capuz.</p>}
                   </div>
@@ -469,116 +465,76 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                 </div>
               )}
 
-              {tab === 'armor' && (
-                <div className="space-y-4">
-                  <fieldset>
-                    <legend className="text-xs font-semibold text-stone-300 mb-2">Armaduras completas</legend>
-                    <div className="grid grid-cols-3 gap-2">
-                      {Object.values(RELIC_ARMOR).map(({ id, name, patch }) => (
-                        <button
-                          key={id}
-                          type="button"
-                          onClick={() => updateDraft(patch)}
-                          aria-pressed={Object.entries(patch).every(([k, v]) => draft[k as keyof ModularEquipmentConfig] === v)}
-                          className="overflow-hidden rounded-lg text-xs border border-stone-700 bg-[#161c28] hover:border-amber-300 aria-pressed:border-amber-400 cursor-pointer"
-                        >
-                          <img alt="" className="w-full aspect-square object-cover" src={`/ui/heroes/quaternius-${id}.webp`} />
-                          <span className="block py-1.5">{name}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </fieldset>
-                  <fieldset>
-                    <legend className="text-xs font-semibold text-stone-300 mb-2">Manto e ombreiras</legend>
-                    <p className="mb-2 text-xs text-stone-400">O manto substitui a gola e as ombreiras avulsas.</p>
-                    <div className="flex flex-wrap gap-2">
-                      {choice('Sem manto', !draft.regalia, () => updateDraft({ regalia: undefined }))}
-                      {(['astral', 'bone', 'crimson', 'obsidian', 'eclipse', 'sun', 'skull', 'frost'] as const).map((style,i) =>
-                        choice(['Astral', 'Osso', 'Carmesim', 'Obsidiana', 'Eclipse', 'Solar', 'Cripta', 'Boreal'][i], draft.regalia === style,
-                          () => updateDraft({ regalia: style, pauldrons: false, scarfTint: '' })))}
-                    </div>
-                  </fieldset>
-                  {raceMeta.gender === 'female' && (
-                    <fieldset>
-                      <legend className="mb-2 text-xs font-semibold text-stone-300">Traje curto</legend>
-                      <div className="flex flex-wrap gap-2">
-                        {choice('Top bordado', draft.torso === 'short',
-                          () => updateDraft({ torso: 'short', arms: 'none', scarfTint: '' }))}
-                        {choice('Short de couro', draft.legs === 'short',
-                          () => updateDraft({ legs: 'short', belts: false }))}
-                        {choice('Conjunto completo', draft.torso === 'short' && draft.legs === 'short',
-                          () => updateDraft({ torso: 'short', legs: 'short', arms: 'none', belts: false, scarfTint: '' }))}
-                      </div>
-                      <p className="mt-2 text-xs text-stone-400">Combine com um manto para acrescentar uma saia curta sobre o short.</p>
-                    </fieldset>
-                  )}
-                  {/* Ações rápidas de vestimenta */}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateDraft({
-                          regalia: undefined,
-                          adornment: 'none',
-                          torso: 'none',
-                          arms: 'none',
-                          legs: 'none',
-                          boots: 'none',
-                          hood: false,
-                          pauldrons: false,
-                          bracers: false,
-                          belts: false,
-                          kneepads: false,
-                          scarfTint: '',
-                        })
-                      }
-                      className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-rose-500/50 bg-rose-950/40 text-rose-200 hover:bg-rose-900/50 cursor-pointer"
-                    >
-                      Tirar todas as roupas
+              {tab === 'capes' && (
+                <fieldset>
+                  <legend className="font-display text-sm text-amber-100">Catálogo de capas</legend>
+                  <p className="mt-1 mb-3 text-xs text-stone-400">Escolha uma capa para qualquer armadura. Use Andar ou Correr para ver o caimento.</p>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button type="button" aria-pressed={draft.capeStyle === 'none'}
+                      onClick={() => updateDraft({ capeStyle: 'none' })}
+                      className="flex flex-col items-center justify-center gap-2 rounded-lg border border-stone-700 bg-[#161c28] text-xs text-stone-300 hover:border-amber-300 aria-pressed:border-amber-400">
+                      <X className="h-6 w-6" />Sem capa
                     </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateDraft({
-                          regalia: undefined,
-                          adornment: 'none',
-                          torso: 'peasant',
-                          arms: 'peasant',
-                          legs: 'peasant',
-                          boots: 'peasant',
-                          hood: false,
-                          pauldrons: false,
-                          bracers: false,
-                          belts: false,
-                          kneepads: false,
-                        })
-                      }
-                      className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-amber-500/40 bg-amber-950/30 text-amber-200 hover:bg-amber-900/40 cursor-pointer"
-                    >
-                      Vestir túnica leve
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateDraft({
-                          regalia: undefined,
-                          adornment: 'none',
-                          torso: 'ranger',
-                          arms: 'ranger',
-                          legs: 'ranger',
-                          boots: 'ranger',
-                          pauldrons: true,
-                          bracers: true,
-                          belts: true,
-                          kneepads: true,
-                        })
-                      }
-                      className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-emerald-500/40 bg-emerald-950/30 text-emerald-200 hover:bg-emerald-900/40 cursor-pointer"
-                    >
-                      Vestir armadura completa
-                    </button>
+                    {capeStyles.map(style => (
+                      <button key={style} type="button" aria-pressed={draft.capeStyle === style}
+                        onClick={() => updateDraft({ capeStyle: style })}
+                        className="relative overflow-hidden rounded-lg border border-stone-700 bg-[#161c28] text-xs hover:border-amber-300 aria-pressed:border-amber-400">
+                        <img alt="" src={`/ui/capes/${style}.webp`} width={252} height={308} className="w-full aspect-square object-cover" />
+                        {draft.capeStyle === style && <Check className="absolute right-1.5 top-1.5 w-5 h-5 rounded-full bg-amber-300 text-stone-950 p-0.5" />}
+                        <span className="block py-1.5 text-amber-100">{capes[style].name}</span>
+                      </button>
+                    ))}
                   </div>
+                </fieldset>
+              )}
 
+              {tab === 'clothes' && (
+                <div className="space-y-5">
+                  {female && <>
+                    <fieldset>
+                      <legend>Trajes curtos</legend>
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                        {summerOutfits.map(({id, name, detail, patch}) => (
+                          <button key={id} type="button" className={styles.set}
+                            aria-pressed={Object.entries(patch).every(([key, v]) => draft[key as keyof ModularEquipmentConfig] === v)}
+                            onClick={() => updateDraft(patch)}>
+                            <img src={`/ui/outfits/${id}.webp`} alt="" width={320} height={320} />
+                            <strong>{name}</strong><small>{detail}</small>
+                          </button>
+                        ))}
+                      </div>
+                    </fieldset>
+                    <fieldset>
+                      <legend>Parte de cima</legend>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(['lace', 'wrap', 'vest'] as const).map((bodice,i) =>
+                          choice(['Top bordado','Faixa cruzada','Colete curto'][i], draft.torso === 'short' && (draft.bodice || 'lace') === bodice,
+                            () => updateDraft({ torso: 'short', bodice, arms: 'none' })))}
+                      </div>
+                    </fieldset>
+                    <fieldset>
+                      <legend>Short e saia sobreposta</legend>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(['none','crimson','frost','obsidian'] as const).map(skirt =>
+                          choice(skirt === 'none' ? 'Só short' : 'Saia ' + capes[skirt].name,
+                            draft.legs === 'short' && (draft.skirt ?? draft.regalia ?? 'none') === skirt,
+                            () => updateDraft({ legs: 'short', skirt, belts: false })))}
+                      </div>
+                    </fieldset>
+                  </>}
+                  <fieldset>
+                    <legend>Conjuntos básicos</legend>
+                    <div className="flex gap-2 flex-wrap">
+                      {(['peasant','ranger','none'] as const).map((kit, i) =>
+                        choice(['Túnica leve','Patrulheiro','Remover roupas'][i],
+                          draft.legs === kit && draft.arms === kit && draft.torso === kit && draft.boots === kit,
+                          () => updateDraft({
+                            legs: kit, arms: kit, torso: kit, boots: kit, hood: false,
+                            belts: kit === 'ranger', bracers: kit === 'ranger', kneepads: kit === 'ranger',
+                            pauldrons: kit === 'ranger', scarfTint: '', regalia: undefined, adornment: 'none',
+                          })))}
+                    </div>
+                  </fieldset>
                   {/* Main armor slots */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {(
@@ -591,7 +547,10 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                     ).map((slot) => (
                       <div key={slot.key} className="bg-[#151b27] border border-stone-800 rounded-xl p-2.5">
                         <div className="text-[11px] font-semibold text-stone-300 mb-1.5">{slot.label}</div>
-                        <div className="grid grid-cols-3 gap-1">
+                        <div className="flex flex-wrap gap-1">
+                          {female && (slot.key === 'torso' || slot.key === 'legs') &&
+                            choice(slot.key === 'torso' ? 'Top' : 'Short', draft[slot.key] === 'short',
+                              () => updateDraft({ [slot.key]: 'short' }))}
                           {OUTFIT_STYLES.map((st) => (
                             <button
                               key={st.id}
@@ -603,7 +562,7 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                                   : 'bg-[#10141d] border-stone-700/80 text-stone-400 hover:text-stone-200'
                               }`}
                             >
-                              {st.id === 'none' ? 'Nenhum' : st.id === 'ranger' ? 'Armadura' : 'Túnica'}
+                              {st.label}
                             </button>
                           ))}
                         </div>
@@ -611,6 +570,52 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                     ))}
                   </div>
 
+                  {swatches('tunicTint', draft.torso === 'short' ? 'Top bordado' : 'Túnica e mangas')}
+                  {swatches('legTint', draft.legs === 'short' ? 'Short e meias' : 'Calças')}
+                  {swatches('scarfTint', 'Gola com broche')}
+                </div>
+              )}
+
+              {tab === 'armor' && (
+                <div className="space-y-4">
+                  <fieldset>
+                    <legend className="text-xs font-semibold text-stone-300 mb-2">Armaduras medievais</legend>
+                    <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
+                      {Object.values(RELIC_ARMOR).map(({ id, name, helm, patch }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => updateDraft(patch)}
+                          aria-pressed={Object.entries(patch).every(([k, v]) => draft[k as keyof ModularEquipmentConfig] === v)}
+                          className="overflow-hidden rounded-lg text-xs border border-stone-700 bg-[#161c28] hover:border-amber-300 aria-pressed:border-amber-400 cursor-pointer"
+                        >
+                          <img alt="" className="w-full aspect-square object-cover" src={`/ui/armor/${id}.webp`} />
+                          <strong className="block mt-2">{name}</strong>
+                          <span className="block pb-2 text-stone-400">{helm}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </fieldset>
+                  <fieldset>
+                    <legend className="text-xs font-semibold text-stone-300 mb-2">Elmo</legend>
+                    <div className="flex flex-wrap gap-2">
+                      {choice('Sem elmo', !draft.adornment || draft.adornment === 'none', () => updateDraft({ adornment: 'none', hood: false }))}
+                      {Object.values(RELIC_ARMOR).map(({id,helm}) => choice(helm, draft.adornment === id,
+                        () => updateDraft({ adornment: id, hood: false })))}
+                    </div>
+                  </fieldset>
+                  <fieldset>
+                    <legend className="text-xs font-semibold text-stone-300 mb-2">Proteção do corpo</legend>
+                    <p className="mb-2 text-xs text-stone-400">A capa é escolhida separadamente na aba Capas.</p>
+                    <div className="flex flex-wrap gap-2">
+                      {choice('Sem conjunto', !draft.regalia, () => updateDraft({ regalia: undefined }))}
+                      {Object.values(RELIC_ARMOR).map(({id,name}) => choice(name, draft.regalia === id,
+                        () => updateDraft({ regalia: id, pauldrons: false, scarfTint: '' })))}
+                      {(['astral', 'bone', 'crimson'] as const).map((style,i) =>
+                        choice(['Astral', 'Osso', 'Carmesim'][i], draft.regalia === style,
+                          () => updateDraft({ regalia: style, pauldrons: false, scarfTint: '' })))}
+                    </div>
+                  </fieldset>
                   {/* Extra modular armor plates */}
                   <div>
                     <div className="text-xs font-semibold text-stone-300 mb-2">
@@ -687,9 +692,6 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                     </div>
                   </div>
 
-                  {swatches('tunicTint', draft.torso === 'short' ? 'Top bordado' : 'Túnica e mangas')}
-                  {swatches('legTint', draft.legs === 'short' ? 'Short e meias' : 'Calças')}
-                  {swatches('scarfTint', 'Gola com broche')}
                   {/* Color tint */}
                   <div>
                     <div className="text-xs font-semibold text-stone-300 mb-2">Cor geral da armadura</div>
@@ -734,82 +736,25 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
                       <span>O Arco da Cripta usa Flechas de Caça e adiciona uma caveira à ponta de cada flecha.</span>
                     </div>
                   )}
-                  {/* Right Hand */}
-                  <div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                      <span className="text-xs font-bold text-amber-200">
-                        ⚔️ Mão Direita (Arma Principal)
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => updateDraft({ rightHandWeapon: 'none' })}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] border cursor-pointer ${
-                          !draft.rightHandWeapon || draft.rightHandWeapon === 'none'
-                            ? 'bg-rose-600/25 border-rose-400 text-rose-100'
-                            : 'bg-[#161c28] border-stone-700 text-stone-400 hover:text-stone-200'
-                        }`}
-                      >
-                        Destacar / Desarmado
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                      {rightWeapons.map((w) => {
-                        const active = draft.rightHandWeapon === w.id;
-                        return (
-                          <button
-                            key={w.id}
-                            type="button"
-                            onClick={() => updateDraft({ rightHandWeapon: w.id })}
-                            className={`px-2.5 py-2 rounded-lg text-left border transition-colors cursor-pointer ${
-                              active
-                                ? 'bg-amber-600/25 border-amber-400 text-amber-100'
-                                : 'bg-[#161c28] border-stone-700/80 text-stone-300 hover:border-stone-500'
-                            }`}
-                          >
-                            <WeaponLabel weapon={w} />
-                          </button>
-                        );
-                      })}
-                    </div>
+                  <div className="flex flex-wrap gap-2">
+                    {choice('Mão direita', hand === 'rightHandWeapon', () => { setHand('rightHandWeapon'); setSearch(''); })}
+                    {choice('Mão esquerda', hand === 'leftHandWeapon', () => { setHand('leftHandWeapon'); setSearch(''); })}
+                    <button className="ml-auto text-xs px-2 text-amber-200" type="button"
+                      onClick={() => updateDraft({ [hand]: 'none' })}>Desarmar</button>
                   </div>
-
-                  {/* Left Hand */}
-                  <div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                      <span className="text-xs font-bold text-sky-200">
-                        🛡️ Mão Esquerda (Escudo / Arma Secundária)
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => updateDraft({ leftHandWeapon: 'none' })}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] border cursor-pointer ${
-                          !draft.leftHandWeapon || draft.leftHandWeapon === 'none'
-                            ? 'bg-rose-600/25 border-rose-400 text-rose-100'
-                            : 'bg-[#161c28] border-stone-700 text-stone-400 hover:text-stone-200'
-                        }`}
-                      >
-                        Destacar / Mão Livre
+                  <p className="text-xs text-stone-300">
+                    {QUATERNIUS_WEAPONS.find(w => w.id === draft[hand])?.label || 'Mão livre'}
+                  </p>
+                  {searchField('Buscar arma ou categoria')}
+                  {!weapons.length && <p>Nenhuma arma encontrada para esta mão.</p>}
+                  <div className={styles.gallery}>
+                    {weapons.map(w => (
+                      <button key={w.id} type="button" aria-pressed={draft[hand] === w.id}
+                        onClick={() => updateDraft({ [hand]: w.id })}
+                        className="min-w-0 text-left p-2 rounded-lg border border-stone-700 bg-black/20">
+                        <WeaponLabel weapon={w} />
                       </button>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                      {leftWeapons.map((w) => {
-                        const active = draft.leftHandWeapon === w.id;
-                        return (
-                          <button
-                            key={w.id}
-                            type="button"
-                            onClick={() => updateDraft({ leftHandWeapon: w.id })}
-                            className={`px-2.5 py-2 rounded-lg text-left border transition-colors cursor-pointer ${
-                              active
-                                ? 'bg-sky-600/25 border-sky-400 text-sky-100'
-                                : 'bg-[#161c28] border-stone-700/80 text-stone-300 hover:border-stone-500'
-                            }`}
-                          >
-                            <WeaponLabel weapon={w} />
-                          </button>
-                        );
-                      })}
-                    </div>
+                    ))}
                   </div>
                 </div>
               )}
@@ -817,29 +762,15 @@ export const ModularCustomizerModal: React.FC<ModularCustomizerModalProps> = ({
           </div>
         </div>
 
-        {/* Footer estilo Dragonwilds */}
-        <div className="dw-modal-footer shrink-0 flex flex-wrap items-center justify-between gap-2.5 px-4 sm:px-5 py-3">
-          <div className="text-[11px] text-[#b8ad97]">
-            Visual e equipamento sincronizam em tempo real para toda a mesa.
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5 ml-auto">
-            <button
-              type="button"
-              onClick={onClose}
-              className="dw-btn px-4 py-2 text-xs cursor-pointer"
-            >
-              Cancelar
-            </button>
-            <button
-              type="button"
-              onClick={handleSave}
-              className="dw-btn-primary flex items-center gap-1.5 px-5 py-2 text-xs cursor-pointer"
-            >
-              <Check className="w-4 h-4" />
-              {confirmLabel || 'Aplicar na Mesa'}
-            </button>
-          </div>
-        </div>
+        <footer className={styles.footer}>
+          <button type="button" onClick={() => {
+            setDraft(initial); setChosenHero(undefined); setView('front'); setAnimMode('idle');
+          }}><RotateCcw size={14}/> Restaurar</button>
+          <button type="button" onClick={onClose}>Cancelar</button>
+          <button type="button" className="dw-btn-primary" onClick={handleSave}>
+            <Check size={16} />{confirmLabel || 'Aplicar na mesa'}
+          </button>
+        </footer>
       </div>
     </div>
   );

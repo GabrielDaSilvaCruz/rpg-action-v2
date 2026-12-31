@@ -1,3 +1,4 @@
+import { CampfireHUD } from './CampfireHUD';
 import { fish as fishSpecies, selectFish } from '../engine/wildlifeModels';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -26,7 +27,7 @@ import type {
 
 import { addInventoryItem, countItem, takeItems } from '../utils/inventory';
 import { ARROW } from '../utils/archery';
-import { GATHER, rockStage } from '../utils/gathering';
+import { GATHER, recordMiningHit, rockStage } from '../utils/gathering';
 import {
   pickVendorDialogue,
   type VendorDialogueEvent,
@@ -510,6 +511,7 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
         ...stationState,
         kind,
         remaining: nextCount,
+        ...(isMining && target && { miningAngles: recordMiningHit(stationState, GATHER.hits - 1, target) }),
         damageStage: isMining ? GATHER.hits : stationState?.damageStage,
         respawnsAt,
       },
@@ -559,7 +561,10 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
         completeGather.current();
       } else {
         onUpdateMini(station.id, {
-          adventureStation: { ...stationState, kind: 'mining', remaining: resourceCount, damageStage: nextStage, respawnsAt: undefined },
+          adventureStation: {
+            ...stationState, kind: 'mining', remaining: resourceCount, damageStage: nextStage, respawnsAt: undefined,
+            miningAngles: recordMiningHit(stationState, stage, target),
+          },
         });
       }
     }, GATHER.impact));
@@ -587,7 +592,7 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
     const onActivityEnter = () => activityEnterRef.current();
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      if (kind === 'fishing' || kind === 'mining') {
+      if (kind === 'fishing' || kind === 'mining' || kind === 'campfire') {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -657,24 +662,6 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
     notify(`Armadura fabricada: ${recipe.name} (${finalGold} ouro). Fabricação +35 XP.${quest.rewardGold ? ' Contrato de Arne completo: +50 ouro!' : ''}`);
   };
 
-  const cookMeat = () => {
-    if (countItem(inventory, 'Carne Crua') <= 0) {
-      notify('Você precisa de Carne Crua. Cace uma criatura e recolha a carcaça.');
-      return;
-    }
-    const nextInventory = addInventoryItem(
-      takeItems(inventory, [{ name: 'Carne Crua', quantity: 1 }]),
-      { name: 'Carne Assada', kind: 'misc', foodValue: 45, description: 'Carne cozida na lareira. Recupera bastante fome.' }
-    );
-    onUpdateMini(actor.id, {
-      inventory: nextInventory,
-      adventureProgress: { ...progress, craftingXp: craftingXp + 15 },
-      ...survivalPatch(1, 2),
-      actionAnim: { kind: 'craft', seq: Date.now() },
-    });
-    notify('Carne assada pronta. Fabricação +15 XP.');
-  };
-
   const tanHide = () => {
     if (countItem(inventory, 'Couro Cru') < 2) {
       speakVendor('tan_missing');
@@ -722,6 +709,10 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
     ['Caça', skillLevel(progress, 'huntingXp'), huntingXp],
     ['Persuasão', skillLevel(progress, 'persuasionXp'), persuasionXp],
   ], [craftingXp, fishXp, foragingXp, huntingXp, miningXp, persuasionXp, progress]);
+
+  if (kind === 'campfire') {
+    return <CampfireHUD {...{ actor, station, onUpdateMini, onClose, onNotice }} />;
+  }
 
   const activityPhase = actor.activityPhase;
   const displayedMiningStage = rockStage(stationState, clock);
@@ -909,32 +900,6 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
 
           {page === 'home' && (
             <div className="space-y-4">
-              {/* Ação principal da estação SEMPRE no topo (fluxo imediato de jogo) */}
-              {kind === 'campfire' && (
-                <div className="dw-card border-orange-400/35 bg-gradient-to-br from-orange-950/35 to-black/25 p-4">
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 font-display text-sm font-bold uppercase tracking-[0.08em] text-[#f6e6be]">
-                      <Sparkles className="h-4 w-4 text-orange-300" />
-                      <span>Cozinhar na Fogueira</span>
-                    </div>
-                    <span className="rounded border border-[#d9be83]/25 bg-black/35 px-2 py-0.5 font-mono-tabular text-xs text-[#f4dfac]">
-                      Carne Crua: <b>{countItem(inventory, 'Carne Crua')}</b>
-                    </span>
-                  </div>
-                  <p className="mb-3.5 text-xs leading-relaxed text-[#cec2aa]">
-                    Asse carne crua para preparar uma refeição quente que sustenta muito mais na exploração.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={countItem(inventory, 'Carne Crua') < 1}
-                    onClick={cookMeat}
-                    className="dw-btn-primary flex min-h-11 w-full items-center justify-center gap-2 px-4 py-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-                  >
-                    Assar 1 Carne · +15 XP
-                  </button>
-                </div>
-              )}
-
               {kind === 'fruit' && (
                 <div className="dw-card border-emerald-400/35 bg-gradient-to-br from-emerald-950/30 to-black/25 p-4">
                   <div className="mb-2 flex items-center justify-between gap-3">

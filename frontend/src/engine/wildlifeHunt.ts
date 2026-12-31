@@ -4,7 +4,7 @@ import { SPELL_STATS } from '../utils/archery';
 
 type Point = { x: number; y: number; z: number };
 type Animal = { id: string; kind: WildlifeTarget['kind']; group: Group };
-type Catch = Point & { impact: number; until: number };
+type Catch = Point & { start: number; impact: number; until: number };
 
 export function wildlifeHunt() {
   const catches = new Map<string,Catch>();
@@ -27,7 +27,7 @@ export function wildlifeHunt() {
       const impact = now+effect.arrow.flightMs;
       catches.set(scene+'/'+hit.id, {
         x: effect.toX, y: effect.arrow.toY, z: effect.toZ,
-        impact, until: impact+(hit.kind==='bird' ? 28000 : 22000),
+        start: now, impact, until: impact+(hit.kind==='bird' ? 28000 : 22000),
       });
     },
     update(now: number) {
@@ -36,10 +36,14 @@ export function wildlifeHunt() {
         const caught = catches.get(scene+'/'+animal.id);
         if (!caught) continue;
         animal.group.visible = now < caught.impact || now >= caught.until;
-        // Keep the moving animal at the validated point until the projectile arrives.
+        // The bird keeps flying. Blend out clock/network drift near impact.
         if (now < caught.impact) {
           const p = animal.group.position;
-          p.set(caught.x,animal.kind === 'fish' ? p.y : caught.y,caught.z);
+          const progress = Math.max(0, (now-caught.start)/(caught.impact-caught.start));
+          const weight = progress ** 3;
+          p.x += (caught.x-p.x)*weight;
+          p.z += (caught.z-p.z)*weight;
+          if (animal.kind === 'bird') p.y += (caught.y-p.y)*weight;
         }
       }
       for (const [key, caught] of catches) if (now>=caught.until) catches.delete(key);

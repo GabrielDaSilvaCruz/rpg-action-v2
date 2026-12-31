@@ -47,6 +47,7 @@ import {
 } from './npc-ai/npc-personality';
 import { canMiniOccupy } from './npc-ai/collision';
 import { BowShot, canShoot, spellDamage, spendArrow, surprisedBy, traceArrow } from './archery';
+import { resolveBirdFallLanding, resolveFishDropLanding } from './wildlife';
 import type { MiniatureData, RoomScene, RoomState } from './npc-ai/npc-ai.types';
 import { limitNpcSpeech } from './npc-ai/npc-speech-policy';
 
@@ -873,6 +874,36 @@ export class RoomsGateway
     };
     this.broadcast(room.roomId, { type: 'attack:triggered', payload: { sceneId, effect } });
 
+    // A ponta fica na coordenada validada pelo servidor, com a inclinação
+    // da tangente no fim do arco. Só flechas que fizeram contato deixam item.
+    const ornate = [actor.modularEquipment?.leftHandWeapon,actor.modularEquipment?.rightHandWeapon].includes('bow_skull');
+    if (!spell && !wildlifeHit && path.arrow.contact) {
+      const dx = path.toX - path.fromX, dz = path.toZ - path.fromZ;
+      const { fromY, toY, arc, flightMs } = path.arrow;
+      setTimeout(() => {
+        const board = this.combatBoardOf(room,sceneId);
+        const x = path.toX, z = path.toZ;
+        if (x < -.5 || z < -.5 || x >= board.cols-.5 || z >= board.rows-.5) return;
+        const cell = board.tiles[`${Math.round(x)},${Math.round(z)}`];
+        if (cell?.terrain === 'void') return;
+        const ground = cell ? (Number(cell.elevation)||0)*.45 +
+          (cell.prop==='bridge' ? .28 : cell.terrain==='water' ? .06 : .14) : 0;
+        const id = 'embedded-' + effect.id;
+        const pitch = target ? .85 : Math.atan2(fromY+arc-toY,Math.hypot(dx,dz));
+        const mini = {
+          id, sceneId, x, z, rotationY: Math.atan2(dx,dz),
+          name:'Flecha de Caça', format:'builtin', remoteUrl:'embedded-arrow',
+          color:'#ffc454', footprint:.25, scaleMultiplier:1, isPropOnly:true,
+          ownerName:'__GM__', collision:false, showBase:false,
+          embeddedArrow:{ y:target ? ground : toY, pitch, ornate },
+          pickupItem:{ kind:'misc', description:'Flecha recuperada para usar no arco.' },
+        };
+        room.miniatures[id] = mini;
+        this.broadcast(room.roomId,{ type:'mini:added',payload:{mini} });
+        this.schedulePersistToPostgres(room.roomId);
+      },flightMs);
+    }
+
     // Ao acertar uma ave ou peixe: a ave cai do céu até o chão e o peixe sobe para boiar na água,
     // esperando o jogador ir até lá para recolher/capturar como na realidade.
     if (wildlifeHit) {
@@ -882,59 +913,27 @@ export class RoomsGateway
         const source = room.miniatures?.[actor.id];
         if (!source || source.dead || source.hp <= 0 || this.combatSceneOf(room, source) !== sceneId) return;
         const board = this.combatBoardOf(room, sceneId);
-        const cols = Number(board.cols) || 20;
-        const rows = Number(board.rows) || 20;
-        const tileAt = (x: number, z: number) => board.tiles?.[`${Math.round(x)},${Math.round(z)}`];
-        const groundAt = (x: number, z: number) => {
-          const tile = tileAt(x, z);
-          if (!tile || tile.terrain === 'void') return 0;
-          return (
-            (Number(tile.elevation) || 0) * 0.45 +
-            (tile.prop === 'bridge' ? 0.28 : tile.terrain === 'water' || tile.terrain === 'lava' ? 0.06 : 0.14)
-          );
-        };
 
         let landX = path.toX;
         let landZ = path.toZ;
         let fallMs = 420;
 
         if (hitMeta.kind === 'bird') {
-          const hdx = path.toX - path.fromX;
-          const hdz = path.toZ - path.fromZ;
-          const hLen = Math.hypot(hdx, hdz) || 1;
-          const clampX = (v: number) => Math.max(0.5, Math.min(cols - 1.5, v));
-          const clampZ = (v: number) => Math.max(0.5, Math.min(rows - 1.5, v));
-          const isBlockedLanding = (x: number, z: number) => {
-            const tile = tileAt(x, z);
-            if (tile?.collision && tile.terrain !== 'water') return true;
-            for (const m of Object.values(board.miniatures || {})) {
-              if (!m || !m.isPropOnly || m.collision === false || m.pickupItem) continue;
-              const hw = Math.max(0.5, Number(m.collisionWidth) || m.footprint || 1) * 0.5;
-              const hd = Math.max(0.5, Number(m.collisionDepth) || m.footprint || 1) * 0.5;
-              if (Math.abs(x - m.x) < hw && Math.abs(z - m.z) < hd) return true;
-            }
-            return false;
-          };
-
-          const driftX = clampX(path.toX + (hdx / hLen) * 0.7);
-          const driftZ = clampZ(path.toZ + (hdz / hLen) * 0.7);
-          if (!isBlockedLanding(driftX, driftZ)) {
-            landX = driftX;
-            landZ = driftZ;
-          } else if (isBlockedLanding(landX, landZ)) {
-            // Se a ave foi abatida sobre um telhado/parede, desliza para o ponto livre mais próximo na direção do caçador.
-            for (let step = 1; step <= 6; step++) {
-              const candX = clampX(path.toX - (hdx / hLen) * (step * 0.65));
-              const candZ = clampZ(path.toZ - (hdz / hLen) * (step * 0.65));
-              if (!isBlockedLanding(candX, candZ)) {
-                landX = candX;
-                landZ = candZ;
-                break;
-              }
-            }
-          }
-          const dropHeight = Math.max(0.6, path.arrow.toY - groundAt(landX, landZ));
-          fallMs = Math.max(520, Math.min(1450, Math.round(Math.sqrt((2 * dropHeight) / 9.8) * 1000)));
+          const landing = resolveBirdFallLanding(
+            board,
+            path.toX,
+            path.arrow.toY,
+            path.toZ,
+            path.fromX,
+            path.fromZ
+          );
+          landX = landing.landX;
+          landZ = landing.landZ;
+          fallMs = landing.fallMs;
+        } else {
+          const landing = resolveFishDropLanding(board, path.toX, path.toZ);
+          landX = landing.landX;
+          landZ = landing.landZ;
         }
 
         const safeTargetName = hitMeta.name;
@@ -980,6 +979,14 @@ export class RoomsGateway
                 ],
               };
 
+        if (!spell) {
+          wildlifeLoot.items.push({name:'Flecha de Caça',kind:'misc',quantity:1,
+            description:'Flecha recuperada para usar no arco.'} as any);
+          wildlifeLoot.lootSummary += ' · +1 Flecha de Caça';
+        }
+        const dx = path.toX-path.fromX, dz = path.toZ-path.fromZ;
+        const yaw = Math.atan2(dx,dz);
+        const heading = hitMeta.heading ?? (spell ? yaw : yaw + 1.1);
         const dropMini: any = {
           id: dropId,
           name: safeTargetName,
@@ -991,13 +998,19 @@ export class RoomsGateway
           scaleMultiplier: hitMeta.kind === 'fish' ? 1.15 : 1,
           x: Number(landX.toFixed(3)),
           z: Number(landZ.toFixed(3)),
-          rotationY: Math.atan2(path.toX - path.fromX, path.toZ - path.fromZ),
+          rotationY: heading,
           sceneId,
           isPropOnly: true,
-          collision: false,
+          collision: true,
+          collisionWidth: 0.42,
+          collisionDepth: 0.42,
           showBase: false,
           ownerName: '__GM__',
           wildlifeDrop: {
+            arrow: spell ? undefined : {
+              ornate, yaw: yaw-heading,
+              pitch: Math.atan2(path.arrow.fromY+path.arrow.arc-path.arrow.toY,Math.hypot(dx,dz)),
+            },
             kind: hitMeta.kind,
             slot,
             startX: Number(path.toX.toFixed(3)),
@@ -1103,6 +1116,25 @@ export class RoomsGateway
   private pickupItem(room: RoomEntity, session: ClientSession, itemMiniId?: string, actorMiniId?: string) {
     const itemMini = itemMiniId ? room.miniatures[itemMiniId] : null;
     if (!itemMini || !itemMini.isPropOnly || !itemMini.pickupItem) return;
+    if (itemMini.embeddedArrow) {
+      const collector = actorMiniId && room.miniatures[actorMiniId];
+      if (!collector || collector.isPropOnly || collector.dead || collector.hp <= 0 ||
+          (session.user.role !== 'gm' && !this.ownsCombatant(session,collector)) ||
+          this.combatSceneOf(room,collector) !== this.combatSceneOf(room,itemMini) ||
+          Math.hypot(collector.x-itemMini.x,collector.z-itemMini.z)>1.8) return;
+      const inventory = [...(collector.inventory || [])];
+      const index = inventory.findIndex(it=>it.kind==='misc' && it.name==='Flecha de Caça');
+      if (index >= 0) inventory[index] = {...inventory[index],quantity:inventory[index].quantity+1};
+      else inventory.push({id:itemMini.id, name:'Flecha de Caça',kind:'misc',quantity:1});
+      delete room.miniatures[itemMini.id];
+      this.broadcast(room.roomId,{type:'mini:deleted',payload:{id:itemMini.id}});
+      this.broadcastMiniPatch(room,collector,{inventory,actionAnim:{kind:'pickup',seq:Date.now()}});
+      if (session.ws.readyState === WebSocket.OPEN) session.ws.send(JSON.stringify({
+        type:'bow:impact',payload:{sceneId:this.combatSceneOf(room,collector),targetName:itemMini.name,
+          damage:0,surprise:false,notice:'+1 Flecha de Caça recuperada'},
+      }));
+      return;
+    }
     const wildlifeLoot = itemMini.pickupItem.wildlifeLoot;
     if (wildlifeLoot) {
       const collector = actorMiniId ? room.miniatures[actorMiniId] : null;
@@ -1240,6 +1272,8 @@ export class RoomsGateway
       payload: {
         sceneId,
         effect: {
+          attackName: room.combat?.action?.attackName,
+          hit: room.combat?.action?.hit,
           id: `atk-cb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           fromX: attacker.x,
           fromZ: attacker.z,
@@ -1820,6 +1854,7 @@ export class RoomsGateway
     }
     if (c.action?.stage === 'hit') this.rollCombatHit(room, false);
     if (c.action?.stage === 'damage') this.rollCombatDamage(room, false);
+    return c.action;
   }
 
   private rememberBattle(roomId: string, event: Omit<BattleMemoryEvent, 'at'>) {
@@ -2011,7 +2046,7 @@ export class RoomsGateway
         if (!room.combat?.active) this.startCombatFromFight(room, atk.attackerId, atk.targetId, true);
         this.noteCombatEnemy(room, atk.attackerId, atk.targetId);
         // Na vez dele no combate: rola acerto e dano de verdade.
-        this.autoCombatAttack(room, atk.attackerId, atk.targetId);
+        const resolvedAttack = this.autoCombatAttack(room, atk.attackerId, atk.targetId);
         this.rememberBattle(roomId, {
           sceneId: atk.sceneId,
           attackerId: atk.attackerId,
@@ -2024,6 +2059,8 @@ export class RoomsGateway
           payload: {
             sceneId: atk.sceneId,
             effect: {
+              attackName: resolvedAttack?.attackName,
+              hit: resolvedAttack?.hit,
               id: `atk-ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
               fromX: atk.fromX,
               fromZ: atk.fromZ,

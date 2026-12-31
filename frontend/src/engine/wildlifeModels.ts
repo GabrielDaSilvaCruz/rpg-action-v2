@@ -1,3 +1,4 @@
+import { applySkylight } from './surfaceFinish';
 import * as T from 'three';
 
 // Slot order is also used by the room when awarding a catch.
@@ -186,7 +187,8 @@ function fishShape(i:number) {
 }
 
 export function wildlifeModels() {
-  const material = new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide,roughness:.62});
+  const material = new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide,roughness:.72});
+  applySkylight(material,.15);
   const cache = new Map<string,T.BufferGeometry[]>();
   function shape(kind:'fish'|'bird', i:number) {
     const key = kind+i;

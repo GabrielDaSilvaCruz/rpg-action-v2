@@ -1,6 +1,8 @@
+import { shadeProp } from './surfaceFinish';
 import * as THREE from 'three';
 import type { MiniatureData } from '../types/vtt';
-import { GATHER } from '../utils/gathering';
+import { miningContact } from './miningRock';
+import { GATHER, miningAngle } from '../utils/gathering';
 import { createGatheringRig } from './gatheringRig';
 import { loadAndParseAsset } from './modelNormalizer';
 
@@ -52,7 +54,9 @@ export function createGatheringVisual(makeFish: (index: number) => FishModel) {
     return part;
   }
   function surface(color: number, metalness = 0, roughness = 0.58) {
-    return new THREE.MeshStandardMaterial({ color, metalness, roughness });
+    const mat = new THREE.MeshStandardMaterial({ color, metalness, roughness });
+    shadeProp(mat);
+    return mat;
   }
   const dark = surface(0x192835, 0.32);
   const brass = surface(0xffbd56, 0.56, 0.32);
@@ -140,27 +144,22 @@ export function createGatheringVisual(makeFish: (index: number) => FishModel) {
         bronze.add(source.clone(true));
       }).catch(() => { /* O modelo de reserva mantém a mesma empunhadura e ponta. */ });
   }
-  const chips = new THREE.Group();
-  group.add(chips);
-  const spark = new THREE.MeshBasicMaterial({ color: 0xffce62 });
+  const drops = new THREE.Group();
+  fishing.add(drops);
   const spray = new THREE.MeshBasicMaterial({ color: 0xc8f8ff });
-  const stone = surface(0x756655);
-  const chipGeo = new THREE.OctahedronGeometry(1);
-  for (let i = 0; i < 14; i++) mesh(chips, chipGeo, i % 2 ? stone : spark);
-  own(spray);
-  function burst(origin: THREE.Vector3, t: number, water: boolean) {
-    chips.visible = t >= 0 && t < 1;
-    if (!chips.visible) return;
-    chips.position.copy(origin);
-    chips.children.forEach((part, i) => {
+  const dropGeo = new THREE.OctahedronGeometry(1);
+  for (let i = 0; i < 14; i++) mesh(drops, dropGeo, spray);
+  function splashWater(origin: THREE.Vector3, t: number) {
+    drops.visible = t >= 0 && t < 1;
+    if (!drops.visible) return;
+    drops.position.copy(origin);
+    drops.children.forEach((part, i) => {
       const angle = i * 2.4;
       const radius = (0.21 + (i % 5) * 0.135) * t;
-      const height = (0.62 + (i % 3) * 0.4) * t - (water ? 1.42 : 1.8) * t * t;
+      const height = (0.62 + (i % 3) * 0.4) * t - 1.42 * t * t;
       part.position.set(Math.sin(angle) * radius, height, Math.cos(angle) * radius);
-      const hot = i % 2 === 0;
-      (part as THREE.Mesh).material = water ? spray : hot ? spark : stone;
-      const size = (1 - t) * (water ? 0.025 : hot ? 0.023 : 0.065);
-      part.scale.set(size, size * (water ? 1.6 : hot ? 3.8 : 1.2), size);
+      const size = (1 - t) * 0.025;
+      part.scale.set(size, size * 1.6, size);
       part.rotation.set(i + t * 9, angle, t * 6);
     });
   }
@@ -170,8 +169,7 @@ export function createGatheringVisual(makeFish: (index: number) => FishModel) {
   let released = false;
   const front = vec(), across = vec(), origin = vec(), direction = vec();
   const yawQ = new THREE.Quaternion(), pitchQ = new THREE.Quaternion();
-  const impact = vec(), contact = vec(), center = vec();
-  const raycaster = new THREE.Raycaster();
+  const impact = vec(), contact = vec();
   let lastStrike = -1;
   let equippedAt: number | undefined;
   let rig: ReturnType<typeof createGatheringRig> | undefined;
@@ -281,7 +279,7 @@ export function createGatheringVisual(makeFish: (index: number) => FishModel) {
 
     const splash = phase === 'waiting' || biting || reeling;
     const splashAge = reeling ? age - 155 : age;
-    burst(water, splash ? splashAge / 480 : -1, true);
+    splashWater(water, splash ? splashAge / 480 : -1);
     rings.forEach(({ ring, material }, i) => {
       const t = (age - i * 360) / (biting ? 840 : 1480);
       ring.visible = splash && t >= 0 && (!reeling || t < 1 && !i);
@@ -321,30 +319,16 @@ export function createGatheringVisual(makeFish: (index: number) => FishModel) {
     fish.finR.rotation.x = -fish.finL.rotation.x;
   }
 
-  // Mira a face exposta do modelo na escala anterior ao impacto. Um alvo por golpe.
-  function findContact(frame: VisualFrame, sequence: number) {
-    const { rock, actor } = frame;
-    const target = actor.activityTarget!;
-    impact.set(target.x, origin.y + 0.38, target.z);
-    if (!rock) return;
-    rock.updateWorldMatrix(true, true);
-    const box = new THREE.Box3().setFromObject(rock, true);
-    if (box.isEmpty()) return;
-    box.getCenter(center);
-    center.y = lerp(box.min.y, box.max.y, 0.55);
-    center.addScaledVector(across, Math.sin(sequence) * 0.06);
-    local(contact, 0, 1.65, 0.35);
-    raycaster.set(contact, direction.subVectors(center, contact).normalize());
-    const hit = raycaster.intersectObject(rock, true).find(h => (h.object as THREE.Mesh).isMesh && !h.object.userData.crackStage);
-    impact.copy(hit?.point ?? center);
-  }
   function animateMining(frame: VisualFrame, age: number) {
     const { actor, camera } = frame;
     if (!loading) loadPick();
     const ready = actor.activityPhase === 'ready';
     const sequence = actor.activityPhaseStartedAt || 0;
     if (!ready && sequence !== lastStrike) {
-      findContact(frame, sequence);
+      const target = actor.activityTarget!;
+      const face = frame.rock && miningContact(frame.rock, miningAngle(target));
+      if (face) impact.copy(face.impact);
+      else impact.set(target.x, origin.y + .38, target.z);
       lastStrike = sequence;
     }
     const lift = ready ? 0 : ease(age, 0, 420);
@@ -359,7 +343,7 @@ export function createGatheringVisual(makeFish: (index: number) => FishModel) {
     local(grip, -0.11 - 0.08 * wind, 0.85 + 0.42 * wind, 0.32 - 0.09 * wind);
     if (camera) grip.set(0.24, -0.24 + 0.22 * wind, -0.42).applyMatrix4(camera.matrixWorld);
     if (!ready) {
-      // Mantém o cabo rígido e desliza a pegada ao longo dele conforme a pedra diminui.
+      // Ajusta a pegada ao ponto de contato na face restante da pedra.
       const distance = direction.subVectors(impact, origin).dot(front) / size;
       local(contact, -0.2, 0.84, clamp(distance - 0.66, 0.16, 0.49));
       grip.lerp(contact, hit);
@@ -387,7 +371,6 @@ export function createGatheringVisual(makeFish: (index: number) => FishModel) {
       rig?.left(second, blend);
       rig?.holdTool(pick.quaternion, blend, blend);
     }
-    burst(impact, ready ? -1 : (age - GATHER.impact) / 490, false);
   }
 
   return {

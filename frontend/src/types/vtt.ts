@@ -166,9 +166,9 @@ export interface RigConfig {
 
 export type HeroLineage = 'human' | 'elf' | 'orc' | 'dwarf' | 'halfling' | 'drow' | 'tiefling' | 'aasimar' | 'goblin';
 export type QuaterniusRaceId = `${HeroLineage}_${'male' | 'female'}`;
-export type RelicStyle = 'sun' | 'skull' | 'frost';
-export type HeroAdornment = RelicStyle | 'none' | 'diadem' | 'antlers' | 'goggles' | 'astral' | 'crimson' | 'bone' | 'eclipse';
-export type Regalia = RelicStyle | 'astral' | 'crimson' | 'bone' | 'eclipse' | 'obsidian';
+export type RelicStyle = 'sun' | 'skull' | 'frost' | 'eclipse' | 'obsidian';
+export type HeroAdornment = RelicStyle | 'none' | 'diadem' | 'antlers' | 'goggles' | 'astral' | 'crimson' | 'bone';
+export type Regalia = RelicStyle | 'astral' | 'crimson' | 'bone';
 
 export type QuaterniusOutfitStyle = 'none' | 'ranger' | 'peasant';
 
@@ -182,6 +182,12 @@ export interface ModularEquipmentConfig {
   scarfTint?: string;
   adornment?: HeroAdornment;
   regalia?: Regalia;
+  capeStyle?: Regalia | 'none';
+  bodice?: 'lace' | 'wrap' | 'vest';
+  skirt?: Regalia | 'none';
+  chestFit?: -1 | 0 | 1;
+  hipFit?: -1 | 0 | 1;
+  armFit?: -1 | 0 | 1;
   /** Tom de pele para humanos ('light' | 'dark') */
   skinTone?: 'light' | 'dark';
   /** Penteado acoplado na cabeca ('none' | 'hair_long' | 'hair_braid' | 'hair_parted' | 'hair_buns' | 'hair_buzzed' | 'hair_buzzed_female') */
@@ -295,12 +301,20 @@ export interface SurvivalStats {
   lastUpdated: number;
 }
 
+export interface Roast {
+  stationId: string;
+  ingredient: string;
+  startedAt: number;
+}
+
 export interface AdventureStationData {
   kind: AdventureStationKind;
   remaining?: number;
   respawnsAt?: number;
   /** Um estágio por impacto, de inteira (0) até quebrada (5). */
   damageStage?: 0 | 1 | 2 | 3 | 4 | 5;
+  /** Direção de cada golpe para reconstruir as faces quebradas ao entrar na sala. */
+  miningAngles?: number[];
 }
 
 export interface GatheringTarget {
@@ -425,7 +439,9 @@ export interface MiniatureData {
   /** Quando preenchido num prop no chao, permite ao personagem pegar o item apertando Enter. */
   pickupItem?: PickupItemData | null;
   /** Metadados visuais de queda (ave abatida) ou boia na superfície (peixe atingido). */
+  embeddedArrow?: { y: number; pitch: number; ornate: boolean };
   wildlifeDrop?: {
+    arrow?: { ornate: boolean; yaw: number; pitch: number };
     kind: 'bird' | 'fish';
     slot: number;
     startX: number;
@@ -442,6 +458,7 @@ export interface MiniatureData {
   adventureStation?: AdventureStationData;
   /** Experiência das atividades de exploração, coleta e fabricação. */
   adventureProgress?: AdventureProgress;
+  roast?: Roast | null;
   /** Necessidades do modo sobrevivência. */
   survival?: SurvivalStats;
   /** Impede coletar a mesma criatura derrotada mais de uma vez. */
@@ -519,6 +536,8 @@ export interface BowShot {
 }
 
 export interface AttackEffectEvent {
+  attackName?: string;
+  hit?: boolean;
   spell?: Spell;
   arrow?: { fromY: number; toY: number; arc: number; flightMs: number; charge: number; contact: boolean;
     orbit?: { x: number; z: number; size: number };

@@ -10,6 +10,11 @@ const top = `
   float neckline = 1.361 + 0.051*smoothstep(0.,0.085,x) - 0.058*smoothstep(0.10,0.19,x);
   float hem = 1.174 + 0.045*smoothstep(0.,0.16,x);
   float strap = 0.014 - abs(x - (0.082 - 0.35*(y-1.4)));
+  if (cut > 0.5) {
+    neckline = cut > 1.5 ? 1.412 + 0.036*smoothstep(0.,.092,x) : 1.412 + .14*tailor.x;
+    hem = cut > 1.5 ? 1.118 + .065*smoothstep(.0,.16,x) : 1.193 - .10*tailor.x;
+    strap = cut > 1.5 ? .048 - abs(x - .092) : .026 - abs(tailor.x - .094);
+  }
   float bodice = min(y-hem, mix(1.36,neckline,front)-y);
   float edge = max(bodice, min(strap, y-1.338));
   float seam = abs(x - (0.05 + 0.36*(y-1.18)));
@@ -18,6 +23,14 @@ const top = `
   float stitch = max(1.-smoothstep(.003,.006,edge),1.-smoothstep(.001,.003,seam));
   float lacing = abs(fract((y+0.67*x)*55.)-0.5);
   stitch = max(stitch, (1.-smoothstep(.045,.10,lacing))*step(x,.023)*step(y,1.28));
+  if (cut > .5) {
+    float band = cut > 1.5 ? abs(x-.036) : abs(y-1.306+.41*tailor.x);
+    float piping = 1.-smoothstep(.002,.006,abs(band-.024));
+    float inner = smoothstep(.022,.026,band);
+    fabric = mix(topDye*.36,topDye*(.9+.09*cos(88.*y)),inner);
+    stitch = max(piping,1.-smoothstep(.003,.007,edge));
+    if (cut > 1.5) stitch = max(stitch,(1.-smoothstep(.006,.011,x))*step(.70,fract(26.*y)));
+  }
   trimLine = stitch * step(0.,edge);
   clothMask = smoothstep(-.001,.001,edge);
   diffuseColor.rgb = mix(diffuseColor.rgb, mix(fabric,thread,stitch), clothMask);
@@ -50,6 +63,7 @@ export function fitShortPieces(mat: T.MeshStandardMaterial, mesh: string, config
   const cuffs = mesh === 'Base_Legs' && (config.boots === 'ranger' || config.boots === 'peasant');
   mat.onBeforeCompile = (shader, renderer) => {
     previous.call(mat, shader, renderer);
+    shader.uniforms.cut = { value: config.bodice === 'wrap' ? 1 : config.bodice === 'vest' ? 2 : 0 };
     shader.uniforms.topDye = { value: new T.Color(config.tunicTint || '#772244') };
     shader.uniforms.legDye = { value: new T.Color(config.legTint || '#432536') };
     shader.uniforms.thread = { value: new T.Color(silver ? '#cbc4ff' : '#ffc566') };
@@ -58,7 +72,7 @@ export function fitShortPieces(mat: T.MeshStandardMaterial, mesh: string, config
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n tailor=position;');
     // After the existing skin dyes and before lighting, so skin colour never tints the trim.
     shader.fragmentShader =
-      'varying vec3 tailor; uniform vec3 thread,topDye,legDye;\n' +
+      'varying vec3 tailor; uniform vec3 thread,topDye,legDye; uniform float cut;\n' +
       shader.fragmentShader
         .replace(
           '#include <roughnessmap_fragment>',
@@ -101,7 +115,7 @@ export function softenPortrait(mat: T.MeshStandardMaterial, part: 'skin' | 'hair
           outgoingLight += vec3(.055,.019,.011)*dwRim*dwLight;`,
     hair: `float sheen = pow(max(0.,1.0-abs(dwWorld.y-.39)),6.);
           outgoingLight += (diffuseColor.rgb + vec3(.13,.092,.075))*sheen*.32*dwLight;`,
-    eye: `float glint = pow(max(0.,dot(dwN,normalize(vec3(-.23,.36,1.)))),130.);
+    eye: `float glint = pow(max(0.,dot(dwN,normalize(vec3(-.23,.32,1.)))),83.);
          outgoingLight += vec3(1.,.95,.85)*glint*.73;`,
   }[part];
   mat.onBeforeCompile = (shader, renderer) => {
@@ -141,8 +155,8 @@ export function tuckCalves(mesh: T.Mesh) {
 // The falloff excludes the neck, waist and arm seams, leaving the rig unchanged.
 const tailoredTops = new WeakMap<T.BufferGeometry, T.BufferGeometry>();
 const tuckedTops = new WeakMap<T.BufferGeometry, T.BufferGeometry>();
-export function smoothBodice(root: T.Object3D, trousers: boolean) {
-  const torso = root.getObjectByName('Base_Torso');
+export function smoothBodice(root: T.Object3D, trousers: boolean, part = 'Base_Torso') {
+  const torso = root.getObjectByName(part);
   if (!(torso instanceof T.SkinnedMesh)) return;
   const source = torso.geometry;
   if (!source.index) return;
@@ -172,6 +186,8 @@ export function smoothBodice(root: T.Object3D, trousers: boolean) {
     for (let pass = 0; pass < 3; pass++) {
       const prev = p.clone();
       for (let i = 0; i < p.count; i++) {
+        // Keep the attached straps and studs rigid while relaxing the cloth.
+        if (fit.attributes.pattern?.getW(i)) continue;
         point.fromBufferAttribute(prev, i);
         const t =
           T.MathUtils.smoothstep(point.z, 0.07, 0.13) *
@@ -181,6 +197,15 @@ export function smoothBodice(root: T.Object3D, trousers: boolean) {
         for (const j of adjacent[i]) center.add(neighbor.fromBufferAttribute(prev, j));
         point.lerp(center.divideScalar(adjacent[i].size), t * 0.55);
         p.setXYZ(i, point.x, point.y, point.z);
+      }
+    }
+    const panel = fit.attributes.pattern;
+    if (panel) {
+      for (let i = 0; i < p.count; i++) {
+        if (!panel.getW(i) || panel.getZ(i) < .02) continue;
+        const lift = T.MathUtils.smoothstep(panel.getY(i), 1.26, 1.32)
+          * (1 - T.MathUtils.smoothstep(panel.getY(i), 1.36, 1.41));
+        p.setZ(i, p.getZ(i) + .008 * lift);
       }
     }
     if (trousers) {
@@ -201,7 +226,7 @@ export function smoothBodice(root: T.Object3D, trousers: boolean) {
 // O cabelo é rígido no osso da cabeça. A pele sob ele precisa seguir o
 // mesmo osso, inclusive quando o pescoço se dobra durante a mira.
 const headFits = new WeakMap<T.BufferGeometry, Map<string, T.BufferGeometry>>();
-export function fitHead(mesh: T.SkinnedMesh, ranger: boolean) {
+export function fitHead(mesh: T.SkinnedMesh, collared: boolean) {
   const rig = mesh.skeleton;
   const head = rig.bones.findIndex(b => b.name === 'Head');
   const neck = rig.bones.findIndex(b => b.name === 'neck_01');
@@ -209,7 +234,7 @@ export function fitHead(mesh: T.SkinnedMesh, ranger: boolean) {
   const source = mesh.geometry;
   let variants = headFits.get(source);
   if (!variants) headFits.set(source, variants = new Map());
-  const key = head + '/' + neck + '/' + ranger;
+  const key = head + '/' + neck + '/' + collared;
   const cached = variants.get(key);
   if (cached) {
     mesh.geometry = cached;
@@ -226,7 +251,7 @@ export function fitHead(mesh: T.SkinnedMesh, ranger: boolean) {
       skinWeight.setXYZW(i, 1, 0, 0, 0);
     }
     // A base da nuca termina dentro da gola e afunila só na parte coberta.
-    if (ranger && y < pivot.y) {
+    if (collared && y < pivot.y) {
       const tuck = 1 - T.MathUtils.smoothstep(y, base.y, pivot.y);
       p.setXYZ(i, p.getX(i) * (1 - .38*tuck), y - .025*tuck,
         T.MathUtils.lerp(p.getZ(i), base.z, .48*tuck));
@@ -291,4 +316,52 @@ export function fitHair(hair: T.SkinnedMesh, face: T.SkinnedMesh) {
   const fit = source.clone().scale(margin, 1, margin).translate(0, dy, dz - .002);
   variants.set(face.geometry, fit);
   hair.geometry = fit;
+}
+
+// The orc eye atlas leaves the front of both eyeballs white. Paint the iris
+// in eye-local space, so it turns with the head and follows the eyelids.
+export function finishOrcEyes(mat: T.MeshStandardMaterial, female: boolean) {
+  const previous = mat.onBeforeCompile, key = mat.customProgramCacheKey();
+  mat.onBeforeCompile = (shader, renderer) => {
+    previous.call(mat, shader, renderer);
+    shader.uniforms.irisCenter = { value: female ? new T.Vector2(.034,1.632) : new T.Vector2(.043,1.712) };
+    shader.vertexShader = 'varying vec2 eyePosition;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\n eyePosition=position.xy;'
+    );
+    shader.fragmentShader = 'varying vec2 eyePosition; uniform vec2 irisCenter;\n' + shader.fragmentShader.replace(
+      '#include <color_fragment>', `#include <color_fragment>
+       vec2 iris = (vec2(abs(eyePosition.x),eyePosition.y) - irisCenter)*100.;
+       float r = length(iris);
+       float aa = clamp(fwidth(r)*.5,.045,.38);
+       vec3 amber = mix(vec3(.92,.41,.053),vec3(.39,.11,.012),smoothstep(-.8,.6,iris.y));
+       vec3 ink = vec3(.024,.012,.009);
+       vec3 eye = mix(ink,amber,smoothstep(.4-aa,.4+aa,r)*(1.-smoothstep(.79-aa,.79+aa,r)));
+       diffuseColor.rgb = mix(eye,diffuseColor.rgb,smoothstep(.98-aa,.98+aa,r));`
+    );
+  };
+  mat.customProgramCacheKey = () => key + '-amber';
+}
+
+// Elf heads lack the separate brow meshes present on the human rig.
+export function finishElfBrows(mat: T.MeshStandardMaterial, female: boolean, tint?: string) {
+  const previous = mat.onBeforeCompile, key = mat.customProgramCacheKey();
+  mat.onBeforeCompile = (shader, renderer) => {
+    previous.call(mat, shader, renderer);
+    shader.uniforms.browTint = { value: new T.Color(tint || '#56332b').multiplyScalar(.36) };
+    shader.uniforms.browCenter = { value: female ? new T.Vector2(1.637,-.005) : new T.Vector2(1.699,.045) };
+    shader.vertexShader = 'varying vec3 facePoint;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\n facePoint=position;'
+    );
+    shader.fragmentShader = 'varying vec3 facePoint; uniform vec3 browTint; uniform vec2 browCenter;\n'
+      + shader.fragmentShader.replace('#include <roughnessmap_fragment>', `
+        float bx = abs(facePoint.x);
+        float by = facePoint.y - browCenter.x - .33*(bx-.012) + .59*max(bx-.042,0.);
+        float width = (.0041 - .0036*smoothstep(.025,.057,bx))*smoothstep(.008,.015,bx);
+        float edge = max(abs(by)-width,max(.010-bx,bx-.058));
+        float aa = max(.0007,.55*fwidth(edge));
+        float brow = (1.-smoothstep(-aa,aa,edge))*smoothstep(browCenter.y-.01,browCenter.y,facePoint.z);
+        diffuseColor.rgb = mix(diffuseColor.rgb,browTint*(.9+.25*smoothstep(-.003,.003,by)),brow*.94);
+        #include <roughnessmap_fragment>`);
+  };
+  mat.customProgramCacheKey = () => key + '-brows';
 }

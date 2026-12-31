@@ -12,6 +12,7 @@ export interface WeaponAttachmentSlot {
   backRot: THREE.Euler;
   side: number;
   shield: boolean;
+  bow: boolean;
 }
 
 export function applySlotState(slot: WeaponAttachmentSlot, drawn: boolean) {

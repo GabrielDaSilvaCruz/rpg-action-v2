@@ -3,6 +3,7 @@ import type { GameHudMode } from './utils/gameHud';
 import { ROLL_SECONDS } from './utils/rollMotion';
 import { buildSpellShotPayload, canAim, SPELLS, usesMagic } from './utils/archery';
 import {
+  ACTIVITY_RANGE,
   computeBedApproachPlan,
   computeSeatApproachPlan,
   computeStandUpPlacement,
@@ -74,6 +75,8 @@ import {
   inferRaceFromUrl,
   isQuaterniusModularUrl,
 } from './engine/modularCharacter';
+import { canWearOutfit } from './engine/outfits';
+import { equipOutfit } from './engine/capeCatalog';
 import {
   getSavedScenarios,
   saveScenario,
@@ -99,6 +102,7 @@ import {
 import { canUserEditSheet, parseDiceFormula, resolveMiniSheet } from './utils/sheetTemplates';
 import { BOARD_COLS, BOARD_ROWS, buildConnectedDemoWorld, buildMapPreset } from './utils/mapPresets';
 import {
+  type JumpClearance,
   findNearestClearPosition,
   getContinuousCollisionPenetration,
   getMiniCollisionDimensions,
@@ -2407,7 +2411,7 @@ export default function App() {
   );
 
   const handleMoveMini = useCallback(
-    (id: string, x: number, z: number, rotationY?: number, immediate = false) => {
+    (id: string, x: number, z: number, rotationY?: number, immediate = false, jump?: JumpClearance) => {
       const baseExisting = roomStateRef.current.miniatures[id];
       if (!baseExisting) return;
       const pendingPos = pendingMiniMovesRef.current[id];
@@ -2453,13 +2457,13 @@ export default function App() {
           sceneFilteredRoomState,
           existing,
           refCurX,
-          refCurZ
+          refCurZ, undefined, undefined, jump
         );
         const nextPen = getContinuousCollisionPenetration(
           sceneFilteredRoomState,
           existing,
           x,
-          z
+          z, undefined, undefined, jump
         );
         const moveAllowed = curPen <= 1e-4 ? nextPen <= 1e-4 : nextPen < curPen - 1e-4;
         if (!moveAllowed) {
@@ -5867,7 +5871,7 @@ export default function App() {
         openVendorStation(station, actor, kind);
         return;
       }
-      if (kind !== 'fishing' && kind !== 'mining') {
+      if (kind !== 'fishing' && kind !== 'mining' && kind !== 'campfire') {
         setAdventureActivity({ stationId: station.id, actorId: actor.id, kind });
         return;
       }
@@ -5964,7 +5968,7 @@ export default function App() {
       if (!pickup) return;
 
       // Remove o item do chao imediatamente (local + servidor para todos na sala)
-      if (pickup.wildlifeLoot) {
+      if (item.embeddedArrow || pickup.wildlifeLoot) {
         flushPendingMiniMoves();
         sendWs({ type: 'item:pickup', payload: { itemMiniId: item.id, actorMiniId: actor.id } });
         return;
@@ -6033,8 +6037,8 @@ export default function App() {
         } else if (pickup.kind === 'shield' && pickup.weaponId && (!curEq.leftHandWeapon || curEq.leftHandWeapon === 'none')) {
           patch.modularEquipment = { ...curEq, leftHandWeapon: pickup.weaponId };
           notice = `Pegou e equipou na mão esquerda: ${item.name.replace(/\s*\(Item\)\s*$/i, '')}!`;
-        } else if (pickup.kind === 'armor' && pickup.armorPatch) {
-          patch.modularEquipment = { ...curEq, ...pickup.armorPatch };
+        } else if (pickup.kind === 'armor' && pickup.armorPatch && canWearOutfit(curEq.race, pickup.armorPatch)) {
+          patch.modularEquipment = equipOutfit(curEq, pickup.armorPatch);
           notice = `Vestiu: ${item.name.replace(/^Kit:\s*/i, '')}!`;
         }
       }
@@ -6110,13 +6114,15 @@ export default function App() {
   const canInteractWithEnter =
     !inLobby && ((role === 'player' && toolMode === 'interact') || toolMode === 'game');
   useEffect(() => {
-    if (!gathering || !adventureActivity?.target) return;
+    if (!adventureActivity?.target || (!gathering && adventureActivity.kind !== 'campfire')) return;
     const { actorId, stationId, target, kind } = adventureActivity;
     const actor = sceneFilteredRoomState.miniatures[actorId];
     const station = sceneFilteredRoomState.miniatures[stationId];
     if (!canInteractWithEnter || !actor || !station || actor.dead || actor.hp <= 0 || sceneFilteredRoomState.combat?.active ||
         (selectedMiniId && selectedMiniId !== actorId && !sceneFilteredRoomState.miniatures[selectedMiniId]?.isPropOnly) ||
-        Math.hypot(actor.x - target.originX, actor.z - target.originZ) > 0.4 ||
+        (kind === 'campfire'
+          ? Math.hypot(actor.x - station.x, actor.z - station.z) > ACTIVITY_RANGE
+          : Math.hypot(actor.x - target.originX, actor.z - target.originZ) > 0.4) ||
         (kind === 'fishing' && sceneFilteredRoomState.tiles[tileKey(target.x, target.z)]?.terrain !== 'water') ||
         (kind === 'mining' && Math.hypot(station.x - target.x, station.z - target.z) > 0.15)) {
       setAdventureActivity(null);

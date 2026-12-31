@@ -1,3 +1,4 @@
+import { configureWorldColor, finishModel } from '../engine/surfaceFinish';
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Loader2 } from 'lucide-react';
@@ -41,9 +42,7 @@ function getSharedPreviewRenderer(): THREE.WebGLRenderer {
       alpha: false,
       powerPreference: 'low-power',
     });
-    sharedPreviewRenderer.toneMapping = THREE.ACESFilmicToneMapping;
-    sharedPreviewRenderer.toneMappingExposure = 1.15;
-    sharedPreviewRenderer.outputColorSpace = THREE.SRGBColorSpace;
+    configureWorldColor(sharedPreviewRenderer);
   }
   return sharedPreviewRenderer;
 }
@@ -73,8 +72,10 @@ interface ModelPreview3DProps {
   label?: string;
   sizePx?: number;
   portrait?: boolean;
+  rearView?: boolean;
   className?: string;
   modularEquipment?: ModularEquipmentConfig | null;
+  attackNonce?: number;
   previewAnimMode?: 'idle' | 'walk' | 'run' | 'attack';
 }
 
@@ -127,9 +128,11 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
   label,
   sizePx = 128,
   portrait = false,
+  rearView = false,
   className = '',
   modularEquipment,
   previewAnimMode = 'idle',
+  attackNonce = 0,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const animControlRef = useRef<MiniAnimationControl | null>(null);
@@ -158,7 +161,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
       ctrl.setRunning(false);
       ctrl.setAlert(false);
     }
-  }, [previewAnimMode]);
+  }, [previewAnimMode, attackNonce]);
 
   useEffect(() => {
     if (format === 'image' || imagePreviewUrl) {
@@ -178,6 +181,26 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     const hero = !isPropOnly && isQuaterniusModularUrl(remoteUrl || assetId);
     scene.background = new THREE.Color(hero ? '#212e41' : '#0c1018');
 
+    const studio = hero && !autoRotate && !showFrontIndicator;
+    if (studio) {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 512;
+      const ctx = canvas.getContext('2d')!;
+      const glow = ctx.createRadialGradient(256,220,10,256,230,326);
+      glow.addColorStop(0, '#506565');
+      glow.addColorStop(.6, '#263737');
+      glow.addColorStop(1, '#10191a');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0,0,512,512);
+      ctx.strokeStyle = '#d8b97955';
+      for (const radius of [171,180]) {
+        ctx.beginPath();
+        ctx.arc(256,222,radius,0,Math.PI * 2);
+        ctx.stroke();
+      }
+      scene.background = new THREE.CanvasTexture(canvas);
+      scene.background.colorSpace = THREE.SRGBColorSpace;
+    }
     const camera = new THREE.PerspectiveCamera(36, 1, 0.05, 60);
     const renderer = getSharedPreviewRenderer();
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
@@ -189,7 +212,6 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
       renderer.domElement.parentElement.removeChild(renderer.domElement);
     }
     host.innerHTML = '';
-    renderer.domElement.style.filter = hero ? 'none' : 'saturate(1.24) contrast(1.06)';
     host.appendChild(renderer.domElement);
 
     // Studio lighting tailored for carved gray chess-stone detail
@@ -232,6 +254,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     );
     gridEdges.position.y = -0.02;
     scene.add(gridEdges);
+    if (studio) gridEdges.visible = tilePad.visible = false;
 
     const turret = new THREE.Group();
     scene.add(turret);
@@ -294,7 +317,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     let dragActive = false;
     let lastX = 0;
     let lastY = 0;
-    let userYaw = showFrontIndicator ? 0.32 : portrait ? -0.14 : 0.38;
+    let userYaw = rearView ? Math.PI : showFrontIndicator ? 0.32 : portrait ? -0.14 : studio ? -.22 : 0.38;
     let userPitch = 0.0;
 
     const onPointerDown = (e: PointerEvent) => {
@@ -396,6 +419,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
           enableWalkAnimation: isModularModel || isDragon,
         });
         if (isDragon) enhanceDragonwildsCreatureLook(normalizedRoot);
+        finishModel(normalizedRoot, srcStr, Boolean(isPropOnly));
         turret.add(normalizedRoot);
         activeAnimControl = (normalizedRoot.userData?.animControl as MiniAnimationControl) || null;
         animControlRef.current = activeAnimControl;
@@ -422,12 +446,12 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
 
         const maxDim = Math.max(fpUnits * (showFrontIndicator ? 1.3 : 1.05), size.x, size.y, size.z, 0.85);
         const dist = maxDim * 1.95;
-        const height = normalizedRoot.userData.normalizedHeight;
+        const height = normalizedRoot.userData.heroHeight || normalizedRoot.userData.normalizedHeight;
         if (hero && height && !showFrontIndicator && (portrait || !autoRotate)) {
           // Keep the face in frame regardless of weapon length and stature.
           const tall = ['antlers','astral','crimson','bone','eclipse','sun','skull','frost'].includes(modularEquipment?.adornment || '') || modularEquipment?.race?.startsWith('tiefling');
-          const y = (showBase ? 0.085 : 0) + height * (portrait ? (tall ? 0.94 : 0.89) : 0.535);
-          camera.position.set(0, y + height * (portrait ? 0.04 : 0.17), height * (portrait ? 0.76 : 2.07));
+          const y = (showBase ? 0.085 : 0) + height * (portrait ? (tall ? 0.94 : 0.89) : tall ? .56 : .50);
+          camera.position.set(0, y + height * (portrait ? 0.04 : 0.17), height * (portrait ? 0.76 : tall ? 2.23 : 2.12));
           camera.lookAt(0, y, 0);
         } else {
           camera.position.set(0, center.y + maxDim * 0.72, dist);
@@ -500,6 +524,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
           disposePreviewOwned(ch, ownedHere);
         }
       };
+      if (scene.background instanceof THREE.Texture) scene.background.dispose();
       disposePreviewOwned(turret);
       tilePad.geometry.dispose();
       (tilePad.material as THREE.Material).dispose();
@@ -536,6 +561,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     collisionDepth,
     sizePx,
     portrait,
+    rearView,
     modularSig,
   ]);
 
@@ -588,7 +614,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
           {error}
         </div>
       )}
-      {!loading && !error && (
+      {!loading && !error && (autoRotate || showFrontIndicator || isPropOnly) && (
         <span className="absolute bottom-1 right-1.5 text-[9px] font-mono-tabular px-1.5 py-0.5 rounded bg-black/60 text-stone-300 pointer-events-none">
           {footprint}x{footprint} · 3D
         </span>

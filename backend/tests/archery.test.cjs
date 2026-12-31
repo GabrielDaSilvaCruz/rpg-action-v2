@@ -1,9 +1,10 @@
 // No backend, execute com node --test tests/archery.test.cjs
-require('ts-node/register/transpile-only');
+const root = process.env.TEST_COMPILED ? '../dist' : '../src';
+if (!process.env.TEST_COMPILED) require('ts-node/register/transpile-only');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { traceArrow, canShoot, spendArrow, surprisedBy } = require('../src/modules/rooms/archery');
-const { RoomsGateway } = require('../src/modules/rooms/rooms.gateway');
+const { traceArrow, canShoot, spendArrow, surprisedBy } = require(root + '/modules/rooms/archery');
+const { RoomsGateway } = require(root + '/modules/rooms/rooms.gateway');
 
 function hunt() {
   const actor = {
@@ -240,7 +241,7 @@ function wildlifeShot(board, actor, kind, spell) {
   board.tiles['5,9'] = { terrain:'water', elevation:0 };
   if (spell) actor.modularEquipment = { rightHandWeapon: 'staff_astral' };
   const camera = [actor.x,.81,actor.z];
-  const point = kind === 'fish' ? [5,-.065,9] : [19*.28+4.5,6.2,19*.28];
+  const point = kind === 'fish' ? [5,-.065,9] : [19*.28+4.5,8.2,19*.28];
   const ray = point.map((v,i)=>v-camera[i]);
   return {
     sceneId:'forest', attackerId:actor.id, charge:1, camera, spell,
@@ -266,6 +267,18 @@ for (const spell of [undefined,'fire','water','wind','poison']) for (const kind 
     const drop=board.miniatures[dropKey];
     assert.equal(drop.remoteUrl,`wildlife:${kind}:0`);
     assert.equal(drop.wildlifeDrop.kind,kind);
+    assert.equal(!!drop.wildlifeDrop.arrow,!spell);
+    if (!spell) {
+      const {yaw,pitch}=drop.wildlifeDrop.arrow;
+      assert.ok(Number.isFinite(pitch));
+      assert.ok(Math.abs(yaw+drop.rotationY-Math.atan2(effect.toX-actor.x,effect.toZ-actor.z))<1e-6);
+    }
+    if (kind==='bird') {
+      const angle=.18*1.18*effect.arrow.flightMs/1000;
+      assert.ok(Math.abs(effect.toZ-(19*.28+5.2*Math.sin(angle)))<.003);
+      assert.ok(effect.toZ>input.wildlifeTarget.z);
+      assert.equal(drop.wildlifeDrop.startZ,Number(effect.toZ.toFixed(3)));
+    }
     assert.equal(actor.inventory.length,1);
     // Tentar pegar de longe é bloqueado.
     pickup(dropKey);
@@ -277,6 +290,7 @@ for (const spell of [undefined,'fire','water','wind','poison']) for (const kind 
     pickup(dropKey);
     assert.equal(board.miniatures[dropKey],undefined);
     const qty=name=>actor.inventory.find(it=>it.name===name)?.quantity;
+    assert.equal(qty('Flecha de Caça'),2);
     assert.equal(actor.adventureProgress.huntingXp,kind==='bird'?20:15);
     if(kind==='bird'){
       assert.equal(qty('Pena de Ave'),2);
@@ -338,4 +352,55 @@ test('a magia acerta a superfície junto à margem mas uma parede ainda protege 
   assert.equal(splash.arrow.toY,.092);
   board.tiles['5,8'].collision=true;
   assert.equal(traceArrow(board,actor,input).wildlifeHit,undefined);
+});
+
+test('flecha fica no muro e volta uma única vez para a mochila de quem se aproximar', t => {
+  const { actor, board, shoot, events, pickup, session } = game(t);
+  board.tiles['5,8'] = { terrain:'grass', collision:true };
+  shoot({ camera:[5,.81,4], direction:[0,0,1] });
+  const effect = events.find(e=>e.type==='attack:triggered').payload.effect;
+  const arrows = () => Object.values(board.miniatures).filter(m=>m.embeddedArrow);
+  t.mock.timers.tick(effect.arrow.flightMs-1);
+  assert.equal(arrows().length,0);
+  t.mock.timers.tick(1);
+  const [arrow] = arrows();
+  assert.equal(arrow.z,effect.toZ);
+  assert.equal(arrow.embeddedArrow.y,effect.arrow.toY);
+  assert.ok(Number.isFinite(arrow.embeddedArrow.pitch));
+  pickup(arrow.id);
+  assert.equal(actor.inventory[0].quantity,1);
+  actor.z=arrow.z-.6;
+  session.user.name='Outro';
+  pickup(arrow.id);
+  assert.equal(arrows().length,1);
+  session.user.name='Ana';
+  pickup(arrow.id);
+  pickup(arrow.id);
+  assert.equal(arrows().length,0);
+  assert.equal(actor.inventory[0].quantity,2);
+});
+
+test('magias não deixam flechas no terreno',t=>{
+  const {actor, board, shoot}=game(t);
+  actor.modularEquipment={rightHandWeapon:'staff_ruby'};
+  shoot({spell:'wind',camera:[5,.81,4],direction:[0,-.6,.8]});
+  t.mock.timers.tick(1200);
+  assert.ok(!Object.values(board.miniatures).some(m=>m.embeddedArrow));
+});
+
+test('efeito do turno leva o ataque escolhido e preserva erro mesmo com arco equipado', () => {
+  const { actor, monster, board } = hunt();
+  actor.sceneId = 'forest';
+  const gateway = Object.create(RoomsGateway.prototype);
+  const effects = [];
+  gateway.broadcast = (_, msg) => effects.push(msg.payload.effect);
+  for (const [attackName, hit] of [['Machado Grande de Batalha', true], ['Arco Curto', false]]) {
+    board.combat = { active: true, action: { attackName, hit } };
+    gateway.broadcastAttackVisual(board, actor, monster);
+    const effect = effects.at(-1);
+    assert.equal(effect.attackName, attackName);
+    assert.equal(effect.hit, hit);
+    assert.equal(effect.attackerId, actor.id);
+  }
+  assert.equal(actor.inventory[0].quantity, 2);
 });

@@ -2,17 +2,10 @@ import * as T from 'three';
 import type { ModularEquipmentConfig, Regalia } from '../types/vtt';
 import { Ornament } from './heroOrnaments';
 
-import { surface, jewel, type Palette } from './ornamentSurface';
+import { surface, jewel } from './ornamentSurface';
 import { closedHelm, isRelic } from './heroLineages';
-import { relicDyes, makeVisor, makeCuirass, addCape } from './relicArmor';
-const dyes: Record<Regalia, Palette> = {
-  ...relicDyes,
-  astral: { cloth: 0x244e93, lining: 0x151d42, metal: 0xf2bd67, stone: 0x5cfaff },
-  crimson: { cloth: 0xab1737, lining: 0x46132c, metal: 0xffbb56, stone: 0xff4874 },
-  bone: { cloth: 0x174844, lining: 0x16142b, metal: 0xdbc699, stone: 0x43ffbc },
-  obsidian: { cloth: 0x373451, lining: 0x151224, metal: 0x9394bd, stone: 0xd875ff },
-  eclipse: { cloth: 0x513042, lining: 0x211d29, metal: 0xcd905e, stone: 0xff662d },
-};
+import { makeVisor, makeCuirass, makeFauld, makeSpaulder, makeLimb, addCape } from './relicArmor';
+import { capes as dyes, capeOf } from './capeCatalog';
 const { sin, cos, PI } = Math;
 const sides = [-1, 1];
 
@@ -78,7 +71,11 @@ function hat(style: 'astral' | 'crimson') {
     );
     for (let i = 1; i <= 5; i++) {
       const a = s * i * 0.46;
-      item.add(new T.OctahedronGeometry(0.01).scale(1, 1.45, 1), metal, [sin(a) * 0.148, 0.216, cos(a) * 0.149]);
+      item.add(new T.OctahedronGeometry(0.01).scale(1, 1.45, 1), metal, [
+        sin(a) * 0.148,
+        0.216,
+        cos(a) * 0.149,
+      ]);
     }
   }
   if (!red) {
@@ -106,7 +103,7 @@ function hat(style: 'astral' | 'crimson') {
   return mesh;
 }
 
-function helm(style: 'bone' | 'eclipse') {
+function helm(style: 'bone') {
   const item = new Ornament();
   const dye = dyes[style],
     { metal, stone, lining } = dye;
@@ -206,7 +203,7 @@ function mantle(style: Regalia, female: boolean, light: boolean) {
   const item = new Ornament();
   const dye = dyes[style],
     { metal, cloth, lining } = dye;
-  const armor = style === 'obsidian' || style === 'eclipse';
+
   const wide = female ? 0.93 : 1.19;
   if (light) {
     item.add(new T.CylinderGeometry(0.063, 0.073, 0.036, 32, 1, true), lining, [0, 0.022, 0]);
@@ -241,7 +238,10 @@ function mantle(style: Regalia, female: boolean, light: boolean) {
         return [
           [
             sin(a) * r * wide,
-            height - 0.148 * fall * front ** 4 - 0.16 * fall * Math.max(0, -cos(a)) ** 3 + 0.008 * sin(6 * a) * fall,
+            height -
+              0.148 * fall * front ** 4 -
+              0.16 * fall * Math.max(0, -cos(a)) ** 3 +
+              0.008 * sin(6 * a) * fall,
             cos(a) * r * 0.92 +
               0.053 * front +
               0.011 * fall +
@@ -257,10 +257,12 @@ function mantle(style: Regalia, female: boolean, light: boolean) {
     jewel(item, [0, -0.157, 0.298], 0.045, dye);
     // The insignia is also visible from the follow camera.
     item.add(new T.TorusGeometry(0.043, 0.005, 6, 24), metal, [0, -0.156, -0.186], [-0.58, 0, 0]);
-    item.add(new T.OctahedronGeometry(0.031).scale(0.75, 1.3, 0.55), dye.stone, [0, -0.156, -0.189], [-0.58, 0, 0]);
-    if (style === 'eclipse') {
-      item.add(new T.TorusGeometry(0.059, 0.008, 6, 32), metal, [0, -0.149, 0.29], [0.56, 0, 0]);
-    }
+    item.add(
+      new T.OctahedronGeometry(0.031).scale(0.75, 1.3, 0.55),
+      dye.stone,
+      [0, -0.156, -0.189],
+      [-0.58, 0, 0],
+    );
   }
   for (const s of sides) {
     if (!light)
@@ -287,7 +289,7 @@ function mantle(style: Regalia, female: boolean, light: boolean) {
       item.add(new T.TorusGeometry(0.054, 0.008, 6, 20), metal, [s * 0.254, -0.043, 0.119], [0, s * 0.9, 0]);
       jewel(item, [s * 0.258, -0.042, 0.131], 0.033, dye);
     }
-    if (armor || (style === 'bone' && s === 1)) {
+    if (style === 'bone' && s === 1) {
       const x = (female ? 0.19 : 0.252) * s;
       for (let i = 0; i < 3; i++) {
         const radius = (female ? 0.126 : 0.148) - i * 0.013;
@@ -306,43 +308,42 @@ function mantle(style: Regalia, female: boolean, light: boolean) {
         });
         item.add(plate, cloth);
       }
-      if (style !== 'eclipse')
-        for (let i = 0; i < 3; i++) {
-          const z = (i - 1) * 0.075;
-          item.branch(
-            [
-              [x, -0.04, z],
-              [x + s * 0.06, 0.04, z],
-              [x + s * (i === 1 ? 0.138 : 0.105), i === 1 ? 0.182 : 0.09, z - 0.061],
-            ],
-            0.046,
-            style === 'bone' ? metal : 0x423d54,
-          );
-        }
+      for (let i = 0; i < 3; i++) {
+        const z = (i - 1) * 0.075;
+        item.branch(
+          [
+            [x, -0.04, z],
+            [x + s * 0.06, 0.04, z],
+            [x + s * (i === 1 ? 0.138 : 0.105), i === 1 ? 0.182 : 0.09, z - 0.061],
+          ],
+          0.046,
+          metal,
+        );
+      }
       jewel(item, [x, -0.051, 0.145], 0.032, dye);
     }
   }
-  return item.finish('Gorjal', !armor)!;
+  return item.finish('Gorjal', true)!;
 }
 
 // Separate panels can follow opposite thighs in a stride without stretching across the knees.
 function buildCoat(style: Regalia, female: boolean, short: boolean) {
   const { cloth, lining, metal } = dyes[style];
-  const armored = style === 'obsidian' || style === 'eclipse' || isRelic(style);
+  const armored = isRelic(style);
   const item = new Ornament();
   for (const s of sides) {
     const rows = [0, 0.02, 0.09, 0.17, 0.27, 0.42, 0.57, 0.73, 0.83, 0.89, 0.905, 0.92, 0.96, 0.975, 1];
     item.add(
       surface(40, rows.length, (u, j) => {
         const t = rows[j],
-          a = 0.055 + t * 0.48 + u * ((isRelic(style) ? 2.04 : PI) - 0.055 - t * 0.5);
+          a = 0.055 + t * 0.48 + u * (PI - 0.055 - t * 0.5);
         if (short) {
-          const angle = 0.035 + t * 0.36 + u * ((isRelic(style) ? 2.04 : PI) - 0.035 - t * 0.34);
+          const angle = 0.008 + t * 0.14 + u * (PI - 0.008 - t * 0.14);
           const pleat = cos(10 * angle + 0.5 * t);
           const cascade = style === 'crimson' ? 0.16 : 0.045;
-          const drop = 0.19 + cascade * u + 0.044 * sin(5 * PI * u);
-          const flare = T.MathUtils.smoothstep(t, 0, 0.38);
-          const radius = 0.181 + 0.089 * flare + t * (0.034 + 0.013 * pleat);
+          const drop = 0.27 + cascade * u + 0.026 * sin(5 * PI * u);
+          const flare = T.MathUtils.smoothstep(t * drop, -0.014, 0.128);
+          const radius = 0.208 + 0.105 * flare + t * (0.036 + 0.012 * pleat);
           const maxBack = Math.max(0, -cos(angle));
           const edge = u < 0.045 || j === 10 || j === 13;
           const color = edge ? metal : j === 14 || j === 11 || u < 0.08 ? lining : cloth;
@@ -350,7 +351,7 @@ function buildCoat(style: Regalia, female: boolean, short: boolean) {
             [
               s * radius * sin(angle),
               1.052 - t * drop,
-              radius * 0.85 * cos(angle) - 0.033 - t * 0.03 - 0.023 * maxBack,
+              radius * 0.76 * cos(angle) - 0.036 - t * 0.024 - 0.031 * maxBack,
             ],
             color,
             0.84 + 0.16 * pleat,
@@ -365,11 +366,18 @@ function buildCoat(style: Regalia, female: boolean, short: boolean) {
         const fold = cos(u * PI * 12 + 0.4 * t);
         const waist = female ? 0.11 : 0.133;
         const r =
-          waist + T.MathUtils.smoothstep(t, 0, 0.25) * (0.245 - waist) + t * 0.113 + 0.012 * fold * Math.min(1, t * 7);
+          waist +
+          T.MathUtils.smoothstep(t, 0, 0.25) * (0.245 - waist) +
+          t * 0.113 +
+          0.012 * fold * Math.min(1, t * 7);
         const border = u < 0.04 || u > 0.96 || j === 10 || j === 13;
         const c = border ? metal : j === 14 || j === 11 || j === 9 || u < 0.09 || u > 0.9 ? lining : cloth;
         return [
-          [s * r * sin(a), 1.136 - t * depth * (armored ? 0.83 : 1.13), cos(a) * r * 0.91 - 0.017 - t * 0.048],
+          [
+            s * r * sin(a),
+            1.136 - t * depth * (armored ? 0.83 : 1.13),
+            cos(a) * r * 0.91 - 0.017 - t * 0.048,
+          ],
           c,
           0.85 + 0.15 * fold - (j === 0 ? 0.32 : 0),
         ];
@@ -377,7 +385,7 @@ function buildCoat(style: Regalia, female: boolean, short: boolean) {
       cloth,
     );
   }
-  if (!short && (isRelic(style) || style === 'astral' || style === 'bone' || style === 'eclipse')) {
+  if (!short && (style === 'astral' || style === 'bone')) {
     // Embroidered tabard. The centre strip shares both thigh weights.
     const rows = [0, 0.11, 0.21, 0.36, 0.52, 0.68, 0.74, 0.77, 0.83, 0.88, 0.92, 0.94, 1];
     item.add(
@@ -385,7 +393,7 @@ function buildCoat(style: Regalia, female: boolean, short: boolean) {
         const t = rows[j],
           x = u * 2 - 1;
         const width = 0.074 + 0.043 * sin(t * PI);
-        const hem = t * (style === 'eclipse' ? 0.43 : 0.58) - Math.abs(x) * 0.095 * t ** 3;
+        const hem = t * 0.58 - Math.abs(x) * 0.095 * t ** 3;
         const edge = Math.abs(x);
         const stripe = edge > 0.8 || j === 11 || (j === 7 && edge < 0.75);
         const rune = (j === 6 && edge < 0.2) || (j === 8 && edge < 0.31) || (j === 9 && edge < 0.2);
@@ -398,7 +406,6 @@ function buildCoat(style: Regalia, female: boolean, short: boolean) {
       cloth,
     );
   }
-  if (isRelic(style)) addCape(item, style, female);
   // Sash sits over the top seam, with a fastener at the front.
   item.add(
     surface(36, 6, (u, j) => {
@@ -420,17 +427,23 @@ function buildCoat(style: Regalia, female: boolean, short: boolean) {
   return item.finish('Abas', !armored)!;
 }
 
-function coat(legs: T.SkinnedMesh, style: Regalia, female: boolean, short: boolean) {
+function drape(legs: T.SkinnedMesh, part: 'Abas' | 'Capa', style: Regalia, female: boolean, short = false) {
   const index = legs.skeleton.bones.map((b) => b.name);
   const pelvis = index.indexOf('pelvis'),
     left = index.indexOf('thigh_l'),
     right = index.indexOf('thigh_r'),
     chest = index.indexOf('spine_03');
   if (Math.min(pelvis, left, right) < 0) return;
-  const key = ['coat', style, female, short, pelvis, left, right, chest].join('/');
+  const key = [part, style, female, short, pelvis, left, right, chest].join('/');
   let mesh = templates.get(key);
   if (!mesh) {
-    mesh = buildCoat(style, female, short);
+    if (part === 'Capa') {
+      const item = new Ornament();
+      addCape(item, style, female);
+      mesh = item.finish(part, true)!;
+    } else {
+      mesh = !short && isRelic(style) ? makeFauld(style, female) : buildCoat(style, female, short);
+    }
     const geometry = mesh.geometry,
       p = geometry.attributes.position;
     const joints = [],
@@ -447,7 +460,7 @@ function coat(legs: T.SkinnedMesh, style: Regalia, female: boolean, short: boole
     templates.set(key, mesh);
   }
   const panels = new T.SkinnedMesh(mesh.geometry, mesh.material);
-  panels.name = 'Abas';
+  panels.name = part;
   panels.frustumCulled = false;
   panels.castShadow = false;
   panels.receiveShadow = true;
@@ -456,8 +469,10 @@ function coat(legs: T.SkinnedMesh, style: Regalia, female: boolean, short: boole
 }
 
 // Taper the ranger trousers around each leg, keeping the waistband and boot seams.
-const tailored = new WeakMap<T.BufferGeometry, T.BufferGeometry>();
-function taperLegs(mesh: T.SkinnedMesh) {
+const trouserFits = new WeakMap<T.BufferGeometry, T.BufferGeometry>();
+const plateFits = new WeakMap<T.BufferGeometry, T.BufferGeometry>();
+function taperLegs(mesh: T.SkinnedMesh, underPlate: boolean) {
+  const tailored = underPlate ? plateFits : trouserFits;
   const source = mesh.geometry;
   let fit = tailored.get(source);
   if (!fit) {
@@ -467,9 +482,25 @@ function taperLegs(mesh: T.SkinnedMesh) {
       const x = p.getX(i),
         y = p.getY(i),
         z = p.getZ(i);
+      if (mesh.name === 'Part_Boots') {
+        const t = T.MathUtils.smoothstep(y, 0.1, 0.19);
+        p.setXYZ(
+          i,
+          T.MathUtils.lerp(x, Math.sign(x) * 0.1, 0.31 * t),
+          y,
+          T.MathUtils.lerp(z, -0.073, 0.37 * t),
+        );
+        continue;
+      }
+      const hip = underPlate ? T.MathUtils.smoothstep(y, 0.7, 0.95) : 0;
       const amount = T.MathUtils.smoothstep(y, 0.4, 0.51) * (1 - T.MathUtils.smoothstep(y, 0.55, 0.98));
       const center = Math.sign(x) * 0.104;
-      p.setXYZ(i, T.MathUtils.lerp(x, center, 0.42 * amount), y, T.MathUtils.lerp(z, -0.041, 0.46 * amount));
+      p.setXYZ(
+        i,
+        T.MathUtils.lerp(x, center, 0.42 * amount + 0.28 * hip),
+        y,
+        T.MathUtils.lerp(z, -0.041, 0.46 * amount + 0.31 * hip),
+      );
     }
     fit.computeBoundingBox();
     fit.computeBoundingSphere();
@@ -491,18 +522,25 @@ export function attachRegalia(root: T.Object3D, bones: Map<string, T.Bone>, conf
     const torso = flexible && root.getObjectByName('Base_Torso');
     const skeleton = torso instanceof T.SkinnedMesh ? torso.skeleton : undefined;
     const chest = skeleton?.bones.indexOf(pivot) ?? -1;
-    const neck = skeleton?.bones.indexOf(ref) ?? -1;
-    const skin = chest >= 0 && neck >= 0;
-    if (skin) key += '/' + chest + '/' + neck;
+    const plate = flexible && isRelic(style);
+    const secondary = plate
+      ? (skeleton?.bones.findIndex((b) => b.name === 'pelvis') ?? -1)
+      : (skeleton?.bones.indexOf(ref) ?? -1);
+    const skin = chest >= 0 && secondary >= 0;
+    if (skin) key += '/' + chest + '/' + secondary;
     if (!templates.has(key)) {
       const template = build();
       if (skin) {
-        // A borda alta acompanha a nuca. O tecido sobre os ombros fica preso ao peito.
+        // As placas inferiores encaixam na cintura. A gola de tecido
+        // acompanha a nuca, mantendo os ombros presos ao peito.
         const p = template.geometry.attributes.position;
-        const joints = [], weights = [];
+        const joints = [],
+          weights = [];
         for (let i = 0; i < p.count; i++) {
-          const w = T.MathUtils.smoothstep(p.getY(i), -0.035, 0.095);
-          joints.push(chest, neck, 0, 0);
+          const w = plate
+            ? 1 - T.MathUtils.smoothstep(p.getY(i), -0.38, -0.24)
+            : T.MathUtils.smoothstep(p.getY(i), -0.035, 0.095);
+          joints.push(chest, secondary, 0, 0);
           weights.push(1 - w, w, 0, 0);
         }
         template.geometry.setAttribute('skinIndex', new T.Uint16BufferAttribute(joints, 4));
@@ -526,9 +564,18 @@ export function attachRegalia(root: T.Object3D, bones: Map<string, T.Bone>, conf
   if (head === 'astral' || head === 'crimson') mount(head, () => hat(head), 'Head', 'Head');
   if (closedHelm(head)) {
     root.traverse((o) => {
-      if (o instanceof T.Mesh && /^(Base_Head|Eyes|Eyebrows)|hair|beard|horn/i.test(o.name)) o.visible = false;
+      if (o instanceof T.Mesh && /^(Base_Head|Eyes|Eyebrows)|hair|beard|horn/i.test(o.name))
+        o.visible = false;
     });
     mount(head, () => (isRelic(head) ? makeVisor(head) : helm(head)), 'Head', 'Head');
+  }
+  const legs = root.getObjectByName('Base_Legs');
+  const cape = capeOf(config);
+  if (cape !== 'none' && legs instanceof T.SkinnedMesh) drape(legs, 'Capa', cape, female);
+  const short = female && config.legs === 'short';
+  const panels = short ? (config.skirt ?? style) : style;
+  if (panels && panels !== 'none' && Object.hasOwn(dyes, panels) && legs instanceof T.SkinnedMesh) {
+    drape(legs, 'Abas', panels, female, short);
   }
   if (!style || !Object.hasOwn(dyes, style)) {
     if (female && config.torso === 'short' && !config.scarfTint) {
@@ -544,7 +591,7 @@ export function attachRegalia(root: T.Object3D, bones: Map<string, T.Bone>, conf
         'spine_03',
       );
     }
-    if (female && config.legs === 'short' && !config.belts) {
+    if (short && (!panels || panels === 'none') && !config.belts) {
       mount(
         'belt',
         () => {
@@ -585,10 +632,34 @@ export function attachRegalia(root: T.Object3D, bones: Map<string, T.Bone>, conf
     () => (isRelic(style) ? makeCuirass(style, female, light) : mantle(style, female, light)),
     'neck_01',
     'spine_03',
-    !light && !isRelic(style),
+    !light,
   );
+  if (isRelic(style)) {
+    for (const side of sides) {
+      const arm = 'upperarm_' + (side > 0 ? 'l' : 'r');
+      mount('spauld/' + style + female + side, () => makeSpaulder(style, female, side), arm, arm);
+      const protect = (part: 'calf' | 'thigh' | 'lowerarm') => {
+        const bone = part + (side > 0 ? '_l' : '_r');
+        mount(part + style + female + side, () => makeLimb(style, female, side, part), bone, bone);
+      };
+      if (!light && config.bracers && style !== 'obsidian') protect('lowerarm');
+      if (!short && config.kneepads && style !== 'obsidian') {
+        protect('calf');
+        if (style !== 'skull') protect('thigh');
+      }
+    }
+    if (!short && config.kneepads && style !== 'obsidian') {
+      const boots = root.getObjectByName('Part_Boots');
+      if (boots instanceof T.SkinnedMesh) taperLegs(boots, true);
+    }
+    if (!light) {
+      // A couraça fechada já cobre a túnica e o cinturão do kit de couro.
+      for (const name of ['Part_Body', 'Part_Belts']) {
+        const inner = root.getObjectByName(name);
+        if (inner) inner.visible = false;
+      }
+    }
+  }
   const pants = root.getObjectByName('Part_Legs');
-  if (config.legs === 'ranger' && pants instanceof T.SkinnedMesh) taperLegs(pants);
-  const legs = root.getObjectByName('Base_Legs');
-  if (legs instanceof T.SkinnedMesh) coat(legs, style, female, female && config.legs === 'short');
+  if (config.legs === 'ranger' && pants instanceof T.SkinnedMesh) taperLegs(pants, isRelic(style));
 }

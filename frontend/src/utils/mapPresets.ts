@@ -379,8 +379,8 @@ function buildValeCompleto(): BuiltMapPreset {
   place('q-tavern-chair', 17.3, 8.2, { rotDeg: -90 });
   place('q-item-beer-mug', 15.1, 8.2);
   place('q-item-wine-chalice', 16.1, 8.2);
-  place('proc-brazier', 13.0, 7.2, {
-    name: 'Braseiro da Praça',
+  place('proc-campfire', 13.0, 7.2, {
+    name: 'Fogueira da Praça',
     adventureStation: { kind: 'campfire' },
   });
   place('quaternius-adventurer', 15.5, 6.9, {
@@ -391,7 +391,7 @@ function buildValeCompleto(): BuiltMapPreset {
     aiDescription:
       'Estalajadeiro alegre que atende os viajantes no terraço da Taverna e cuida do salão interno.',
     aiContext:
-      'Você é o Taverneiro de Arne. Convida os aventureiros para pegar cerveja no barril, sentar às mesas, cozinhar no braseiro ou entrar pela porta da Taverna para ver o salão completo e o quarto de descanso.',
+      'Você é o Taverneiro de Arne. Convida os aventureiros para pegar cerveja no barril, sentar às mesas, cozinhar na fogueira ou entrar pela porta da Taverna para ver o salão completo e o quarto de descanso.',
   });
 
   // === FORJA, MESTRE FERREIRO (RE4), BONECO DE TREINO & BANCADA DA FERRARIA ===
@@ -528,7 +528,7 @@ function buildValeCompleto(): BuiltMapPreset {
   place('q-home-fence-wood', 2, 16.5, { rotDeg: 90 });
   place('q-tavern-barrel', 2.0, 15.2);
   place('q-tavern-crate-wood', 6.1, 15.5);
-  place('proc-brazier', 7.5, 17.5, {
+  place('proc-campfire', 7.5, 17.5, {
     name: 'Fogueira do Caçador',
     adventureStation: { kind: 'campfire' },
   });
@@ -764,12 +764,12 @@ function buildVilaArne(): BuiltMapPreset {
     name: 'Torre de Vigia de Arne',
   });
 
-  // Entrada da Taverna & Casa (estandartes parafusados direto na parede da fachada + barril + braseiro)
+  // Entrada da Taverna & Casa (estandartes parafusados direto na parede da fachada + barril + fogueira)
   place('q-tavern-banner', 8.05, 6.35, { rotDeg: -90 });
   place('q-tavern-banner', 9.95, 6.35, { rotDeg: -90 });
   place('q-tavern-banner', 19.0, 5.5, { rotDeg: -90 });
   place('q-tavern-barrel', 11, 6);
-  place('proc-brazier', 12, 7, { adventureStation: { kind: 'campfire' } });
+  place('proc-campfire', 12, 7, { adventureStation: { kind: 'campfire' } });
 
   // Pátio externo da Forja (somente itens de ferraria e treino!)
   place('q-home-anvil', 6, 11);

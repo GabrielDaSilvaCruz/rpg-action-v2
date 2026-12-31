@@ -1,3 +1,5 @@
+import { enhanceDragonwildsCreatureLook, isQuaterniusDragonUrl } from '../engine/dragonwildsCreature';
+import { configureWorldColor, finishModel } from '../engine/surfaceFinish';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { MiniatureData } from '../types/vtt';
@@ -31,9 +33,7 @@ function getPortraitRenderer(): THREE.WebGLRenderer | null {
     });
     sharedRenderer.setSize(160, 160, false);
     sharedRenderer.setPixelRatio(1);
-    sharedRenderer.outputColorSpace = THREE.SRGBColorSpace;
-    sharedRenderer.toneMapping = THREE.ACESFilmicToneMapping;
-    sharedRenderer.toneMappingExposure = 1.15;
+    configureWorldColor(sharedRenderer);
     return sharedRenderer;
   } catch {
     return null;
@@ -82,6 +82,8 @@ async function renderGlbHeadshot(mini: MiniatureData): Promise<string | null> {
       root = await assembleQuaterniusCharacter(baseRaw, cfg, baseUrl, loadScene, false);
     } else if (mini.remoteUrl) {
       root = await loadScene(mini.remoteUrl);
+      if (isQuaterniusDragonUrl(mini.remoteUrl)) enhanceDragonwildsCreatureLook(root);
+      finishModel(root, mini.remoteUrl, Boolean(mini.isPropOnly));
     } else {
       return null;
     }

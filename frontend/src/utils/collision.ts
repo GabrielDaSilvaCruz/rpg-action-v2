@@ -108,9 +108,36 @@ function isArchOrDoorwayObstacle(mini: MiniatureData): boolean {
   );
 }
 
+export interface JumpClearance {
+  feet: number;
+  heightOf?: (id:string) => number | undefined;
+  boundsOf?: (id:string) => {maxX:number;maxZ:number} | undefined;
+  support?: {height:number};
+}
+
+// Tile heights and fallback heights while a prop model is loading.
+const lowProps = new Map<string,number>([
+  ['bench',.42],['stool',.45],['stump',.48],['bush',.54],['chest',.55],
+  ['crate',.75],['barrel',.86],['fence',.72],['rock',.68],['anvil',.58],
+]);
+function propTop(m:MiniatureData) {
+  if (!m.isPropOnly || m.pickupItem) return Infinity;
+  const id = (m.assetId || m.remoteUrl || '').toLowerCase();
+  if (/wall|tower|pillar|gate|house|large|stack|tall|cliff|mountain|tree|door/.test(id)) return Infinity;
+  const key = id.match(/(?:^|[^a-z])(bench|stool|stump|bush|chest|crate|barrel|fence|rock|anvil)(?:[^a-z]|$)/)?.[1];
+  return key ? (lowProps.get(key) ?? Infinity)*(m.scaleMultiplier || 1)*(m.footprint || 1) : undefined;
+}
+function clears(top:number, feet:number, support?:{height:number}) {
+  if (top > .95 || feet < top) return false;
+  if (support) support.height = Math.max(support.height,top);
+  return true;
+}
+
 const SPATIAL_CELL_SIZE = 4;
 
 interface PrecomputedObstacle {
+  roundTop?: boolean;
+  top?: number;
   id: string;
   x: number;
   z: number;
@@ -160,6 +187,7 @@ function buildObstacleEntry(obstacle: MiniatureData): PrecomputedObstacle {
     const pHalfD = pillarRot.depth / 2;
     return {
       id: obstacle.id,
+      top: Infinity,
       x: obstacle.x,
       z: obstacle.z,
       isPropOnly,
@@ -187,6 +215,8 @@ function buildObstacleEntry(obstacle: MiniatureData): PrecomputedObstacle {
       };
   return {
     id: obstacle.id,
+    top: propTop(obstacle),
+    roundTop: /barrel|stump|stool/.test(obstacle.assetId || obstacle.remoteUrl || ''),
     x: obstacle.x,
     z: obstacle.z,
     isPropOnly,
@@ -251,10 +281,109 @@ function getCollisionSpatialIndex(minis: Record<string, MiniatureData>): Collisi
 
 export type LiveActorPositions = Map<string, { x: number; z: number }>;
 
+export interface ExtraCircleObstacle {
+  x: number;
+  z: number;
+  radius: number;
+}
+
+/**
+ * Testa em O(1) (via CollisionSpatialIndex) se um círculo (x, z, radius) colide com
+ * muros, paredes, casas, rochas, pilares de arcos ou tiles/props de tile sólidos.
+ * Usado pela física de peixes e pela queda balística de aves para nunca entrarem em muros.
+ */
+export function isPointBlockedByStaticWorld(
+  state: Pick<RoomState, 'cols' | 'rows' | 'tiles' | 'miniatures'>,
+  x: number,
+  z: number,
+  radius: number,
+  ignoreMiniId?: string
+): boolean {
+  const cols = state.cols || 20;
+  const rows = state.rows || 20;
+  if (x < -0.32 + radius || x > cols - 0.68 - radius || z < -0.32 + radius || z > rows - 0.68 - radius) {
+    return true;
+  }
+
+  const tiles = state.tiles;
+  if (tiles) {
+    const minCellX = Math.floor(x - 0.5 - radius);
+    const maxCellX = Math.ceil(x + 0.5 + radius);
+    const minCellZ = Math.floor(z - 0.5 - radius);
+    const maxCellZ = Math.ceil(z + 0.5 + radius);
+    for (let cellX = minCellX; cellX <= maxCellX; cellX += 1) {
+      if (cellX < 0 || cellX >= cols) continue;
+      for (let cellZ = minCellZ; cellZ <= maxCellZ; cellZ += 1) {
+        if (cellZ < 0 || cellZ >= rows) continue;
+        const tile = tiles[tileKey(cellX, cellZ)];
+        if (!tile) continue;
+        if (tile.collision === true && tile.terrain !== 'water') {
+          if (Math.abs(x - cellX) < 0.5 + radius && Math.abs(z - cellZ) < 0.5 + radius) {
+            return true;
+          }
+        } else if (tile.collision !== false && tile.prop && tile.prop !== 'none') {
+          const propHalf = SOLID_TILE_PROPS_LARGE.has(tile.prop)
+            ? 0.44
+            : SOLID_TILE_PROPS_SMALL.has(tile.prop)
+              ? 0.34
+              : 0;
+          if (propHalf > 0 && Math.abs(x - cellX) < propHalf + radius && Math.abs(z - cellZ) < propHalf + radius) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+
+  const minis = state.miniatures;
+  if (minis) {
+    const index = getCollisionSpatialIndex(minis);
+    const minBx = Math.floor((x - radius) / SPATIAL_CELL_SIZE);
+    const maxBx = Math.floor((x + radius) / SPATIAL_CELL_SIZE);
+    const minBz = Math.floor((z - radius) / SPATIAL_CELL_SIZE);
+    const maxBz = Math.floor((z + radius) / SPATIAL_CELL_SIZE);
+    let nowMs = 0;
+
+    for (let bx = minBx; bx <= maxBx; bx += 1) {
+      for (let bz = minBz; bz <= maxBz; bz += 1) {
+        const bucket = index.propBuckets.get(spatialBucketKey(bx, bz));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i += 1) {
+          const obs = bucket[i];
+          if (ignoreMiniId && obs.id === ignoreMiniId) continue;
+          if (Math.abs(x - obs.x) > 5.5 || Math.abs(z - obs.z) > 5.5) continue;
+
+          if (obs.isArch) {
+            if (
+              (Math.abs(x - obs.p1x) < obs.pHalfW + radius && Math.abs(z - obs.p1z) < obs.pHalfD + radius) ||
+              (Math.abs(x - obs.p2x) < obs.pHalfW + radius && Math.abs(z - obs.p2z) < obs.pHalfD + radius)
+            ) {
+              return true;
+            }
+            continue;
+          }
+
+          if (obs.miningRespawnsAt > 0) {
+            if (nowMs === 0) nowMs = Date.now();
+            if (obs.miningRespawnsAt > nowMs) continue;
+          }
+          if (!obs.hasBaseCollision) continue;
+
+          if (Math.abs(x - obs.x) < obs.halfW + radius && Math.abs(z - obs.z) < obs.halfD + radius) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
 /**
  * Calcula a profundidade máxima de penetração (0 = posição livre) de um personagem/miniatura
  * em (x, z) contra tiles bloqueados, props de tile (lareiras, braseiros), pilares de arcos/portas,
- * paredes finas, casas, móveis e outros personagens.
+ * paredes finas, casas, móveis, outros personagens e obstáculos dinâmicos extras (ex.: peixes).
  *
  * Usa raio fixo independente de rotação para o ator em movimento — girar 360° encostado
  * numa parede NUNCA aumenta a hitbox nem dispara bypass de colisão.
@@ -264,8 +393,11 @@ export function getContinuousCollisionPenetration(
   mini: MiniatureData,
   x: number,
   z: number,
-  livePositions?: LiveActorPositions
+  livePositions?: LiveActorPositions,
+  extraObstacles?: readonly ExtraCircleObstacle[],
+  jump?: JumpClearance
 ): number {
+  const feet = jump?.feet ?? 0;
   const miniW = normalizeDimension(mini.collisionWidth, mini.footprint);
   const miniD = normalizeDimension(mini.collisionDepth, mini.footprint);
   const playerRadius = Math.max(0.26, Math.min(miniW, miniD) * 0.28);
@@ -296,6 +428,9 @@ export function getContinuousCollisionPenetration(
         if (cellZ < 0 || cellZ >= rows) continue;
         const tile = tiles[tileKey(cellX, cellZ)];
         if (!tile) continue;
+        if (feet > 0 && tile.prop && tile.collision !== false &&
+            Math.abs(x-cellX) < .5+playerRadius && Math.abs(z-cellZ) < .5+playerRadius &&
+            clears(lowProps.get(tile.prop) ?? Infinity, feet, jump?.support)) continue;
         if (tile.collision === true && tile.terrain !== 'water') {
           const penX = 0.5 + playerRadius - Math.abs(x - cellX);
           const penZ = 0.5 + playerRadius - Math.abs(z - cellZ);
@@ -373,6 +508,27 @@ export function getContinuousCollisionPenetration(
           const penX = obs.halfW + playerRadius - Math.abs(x - obs.x);
           const penZ = obs.halfD + playerRadius - Math.abs(z - obs.z);
           if (penX > 0 && penZ > 0) {
+            if (feet > 0 && obs.top !== Infinity) {
+              const top = jump?.heightOf?.(obs.id) ?? obs.top ?? Infinity;
+              if (top > 0 && clears(top,feet)) {
+                // A shoulder grazing a prop does not support the feet. Use the
+                // visible lid in local coordinates, including rotated crates.
+                const support = jump?.support;
+                if (support && top > support.height) {
+                  const bounds = jump.boundsOf?.(obs.id);
+                  const angle = obs.mini.rotationY || 0;
+                  const c = Math.cos(angle), s = Math.sin(angle);
+                  const dx = x-obs.x, dz = z-obs.z;
+                  const width = bounds?.maxX ?? getMiniCollisionDimensions(obs.mini).width/2;
+                  const depth = bounds?.maxZ ?? getMiniCollisionDimensions(obs.mini).depth/2;
+                  const u = (dx*c-dz*s)/width, v = (dx*s+dz*c)/depth;
+                  if (obs.roundTop ? u*u+v*v <= .90 : Math.max(Math.abs(u),Math.abs(v)) <= 1) {
+                    support.height = top;
+                  }
+                }
+                continue;
+              }
+            }
             const pen = penX < penZ ? penX : penZ;
             if (pen > maxPen) maxPen = pen;
           }
@@ -401,6 +557,21 @@ export function getContinuousCollisionPenetration(
     }
   }
 
+  // 3) Obstáculos circulares extras (ex.: peixes vivos na água na mesma faixa vertical)
+  if (extraObstacles && extraObstacles.length > 0) {
+    for (let i = 0; i < extraObstacles.length; i += 1) {
+      const ex = extraObstacles[i];
+      const minDist = playerRadius + ex.radius;
+      const dx = x - ex.x;
+      const dz = z - ex.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < minDist * minDist) {
+        const pen = minDist - Math.sqrt(dSq);
+        if (pen > maxPen) maxPen = pen;
+      }
+    }
+  }
+
   return maxPen;
 }
 
@@ -414,9 +585,10 @@ export function computeDepenetrationStep(
   x: number,
   z: number,
   maxStep = 0.22,
-  livePositions?: LiveActorPositions
+  livePositions?: LiveActorPositions,
+  extraObstacles?: readonly ExtraCircleObstacle[]
 ): { x: number; z: number } | null {
-  const curPen = getContinuousCollisionPenetration(state, mini, x, z, livePositions);
+  const curPen = getContinuousCollisionPenetration(state, mini, x, z, livePositions, extraObstacles);
   if (curPen <= 1e-4) return null;
   const cols = state.cols || 20;
   const rows = state.rows || 20;
@@ -434,7 +606,7 @@ export function computeDepenetrationStep(
     const angle = (i * Math.PI * 2) / 16;
     const cx = Math.max(minX, Math.min(maxX, x + Math.sin(angle) * step));
     const cz = Math.max(minZ, Math.min(maxZ, z + Math.cos(angle) * step));
-    const pen = getContinuousCollisionPenetration(state, mini, cx, cz, livePositions);
+    const pen = getContinuousCollisionPenetration(state, mini, cx, cz, livePositions, extraObstacles);
     if (pen < bestPen - 1e-4) {
       bestPen = pen;
       bestX = cx;

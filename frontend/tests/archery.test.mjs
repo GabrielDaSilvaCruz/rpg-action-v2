@@ -2,11 +2,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import { hooks, hero } from './models.mjs';
+import { hooks, hero, load } from './models.mjs';
 const { ARROW, arrowCount, canAim, craftArrows, BowInput, usesMagic, ELEMENTS } = await import('../src/utils/archery.ts');
 const { createArcheryVisual } = await import('../src/engine/archeryVisual.ts');
 const { createSpellVisual } = await import('../src/engine/spellVisual.ts');
 const { findInteractTarget } = await import('../src/utils/interactTargets.ts');
+const { assembleQuaterniusCharacter, getRaceUrl } = await import('../src/engine/modularCharacter.ts');
+const { isAxeAttack, isBowAttack, combatArrow } = await import('../src/engine/combatWeapon.ts');
 hooks.deregister();
 
 test('a receita exige ambos os materiais e junta as flechas sem alterar o inventário original', () => {
@@ -450,4 +452,49 @@ test('efeitos de magia renderizam acima da água e nuvens sem serem recortados p
   }
   assert.ok(halo.renderOrder < core.renderOrder && core.renderOrder < plume.renderOrder);
   magic.dispose();
+});
+
+for (const right of [false, true]) test('tiefling guarda o arco na luta e empunha o machado da ficha, arco ' + (right ? 'direito' : 'esquerdo'), async () => {
+  const race = 'tiefling_male';
+  const url = getRaceUrl(race);
+  const config = { race, rightHandWeapon: right ? 'bow_golden' : 'sword_iron',
+    leftHandWeapon: right ? 'none' : 'bow_golden' };
+  const raw = await assembleQuaterniusCharacter(await load(url), config, url, load, true, true);
+  const holster = raw.userData.weaponHolster;
+  const bow = raw.getObjectByName('__modular_weapon_' + (right ? 'r' : 'l'));
+  const axe = raw.getObjectByName('__sheet_axe');
+  const step = (mode, hidden = false) => holster.step(.016, 0, true, hidden, false, null, mode);
+  step('ready');
+  assert.equal(bow.parent.name, 'spine_03');
+  assert.equal(axe.visible, false);
+  step('axe');
+  assert.equal(axe.parent.name, 'hand_r');
+  assert.ok(axe.visible);
+  assert.equal(bow.parent.name, 'spine_03');
+  if (!right) assert.equal(raw.getObjectByName('__modular_weapon_r').visible, false);
+  step('ready', true);
+  assert.equal(axe.visible || bow.visible, false);
+  step('ready');
+  assert.ok(bow.visible);
+  if (!right) assert.ok(raw.getObjectByName('__modular_weapon_r').visible);
+  step(undefined);
+  assert.equal(bow.parent.name, right ? 'hand_r' : 'hand_l');
+});
+
+test('ataques da ficha distinguem machado, arco e disparo sem contato', () => {
+  assert.ok(isAxeAttack('Machado Grande de Batalha'));
+  assert.ok(!isBowAttack('Machado Grande de Batalha'));
+  assert.ok(isBowAttack('Arco Curto Sombrio'));
+  const effect = { fromX: 1, fromZ: 2, toX: 1, toZ: 6 };
+  const scene = new THREE.Group();
+  const visual = createArcheryVisual(scene);
+  const hits = [];
+  for (const hit of [true, false]) {
+    const shot = combatArrow({ ...effect, hit }, 1.2, .9);
+    visual.fire(shot, 0, 'bow_golden');
+    visual.step(500, e => hits.push(e));
+  }
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].hit, true);
+  visual.dispose();
 });

@@ -7,9 +7,17 @@ import type {
   PickupItemData,
   RigConfig,
 } from '../types/vtt';
+import { summerOutfits } from '../engine/outfits';
+import { capes, capeStyles } from '../engine/capeCatalog';
 import { RELIC_ARMOR } from '../engine/heroLineages';
 import { ARROW } from './archery';
-import { getRaceUrl, QUATERNIUS_BASE_PATH, QUATERNIUS_PRESETS, RELIC_WEAPONS } from '../engine/modularCharacter';
+import {
+  getRaceUrl,
+  QUATERNIUS_BASE_PATH,
+  QUATERNIUS_PRESETS,
+  QUATERNIUS_WEAPONS,
+  RELIC_WEAPONS,
+} from '../engine/modularCharacter';
 
 export type CatalogCategory =
   | 'home'
@@ -358,6 +366,15 @@ const TAVERN_ITEMS: CuratedAssetItem[] = [
   makePropItem('q-tavern-banner', 'Estandarte Medieval', 'tavern', 'props/banner.glb', { footprint: 1, scaleMultiplier: 1.15, collision: false }),
   makePropItem('q-tavern-stall', 'Barraca de Mercado', 'tavern', 'props/market_stall.glb', { footprint: 2, collisionWidth: 2, collisionDepth: 1, description: 'Barraca de feira/comerciante medieval.' }),
   {
+    ...makePropItem('proc-campfire', 'Fogueira com Espeto', 'tavern', 'props/candlestick.glb', {
+      footprint: 1, collision: true, collisionWidth: 1.3, collisionDepth: 1.3, color: '#f97316',
+      description: 'Fogueira de pedras e lenha com espeto giratório para assar carne, aves e peixes.',
+    }),
+    format: 'builtin',
+    url: 'proc:campfire',
+    sourceLabel: 'Procedural 3D',
+  },
+  {
     ...makePropItem('proc-brazier', 'Braseiro de Ferro Aceso', 'tavern', 'props/candlestick.glb', {
       footprint: 1,
       scaleMultiplier: 1.0,
@@ -587,26 +604,45 @@ const LOOT_ITEMS: CuratedAssetItem[] = [
   ...Object.values(RELIC_ARMOR).map(({ id, name, patch }) => ({
     ...makePickupItem('q-item-armor-' + id, 'Kit: ' + name, 'dungeon/chest_gold.glb', {
       kind: 'armor',
-      description: name + ' com elmo, ombreiras, manto e botas. Mantém as armas equipadas.',
+      description: name + ' com elmo, ombreiras e botas. Mantém as armas e a capa equipadas.',
       armorPatch: patch,
     }, { color: patch.tunicTint, scaleMultiplier: 0.95 }),
-    sourceLabel: 'Forja de relíquias',
+    sourceLabel: 'Armaduras medievais', previewUrl: '/ui/armor/' + id + '.webp',
   })),
   makePickupItem('q-item-armor-royal', 'Kit: Armadura de Placas Real', 'dungeon/chest_gold.glb', {
     kind: 'armor',
     description: 'Veste armadura metálica prateada completa no personagem!',
-    armorPatch: { torso: 'ranger', arms: 'ranger', legs: 'ranger', boots: 'ranger', pauldrons: true, belts: true, bracers: true, kneepads: true, hood: false, rangerVariant: 3, metallicArmor: true, armorTint: '#cbd5e1' },
+    armorPatch: { torso: 'ranger', arms: 'ranger', legs: 'ranger', boots: 'ranger', regalia: 'sun', pauldrons: false, adornment: 'none', scarfTint: '', belts: true, bracers: true, kneepads: true, hood: false, rangerVariant: 3, metallicArmor: true, armorTint: '#cbd5e1' },
   }, { color: '#93c5fd', scaleMultiplier: 0.95, modelRotX: 0 }),
   makePickupItem('q-item-armor-dark', 'Kit: Armadura de Aço Negro', 'props/chest_wood.glb', {
     kind: 'armor',
     description: 'Veste armadura metálica de aço negro com capuz!',
-    armorPatch: { torso: 'ranger', arms: 'ranger', legs: 'ranger', boots: 'ranger', pauldrons: true, belts: true, bracers: true, kneepads: true, hood: true, rangerVariant: 2, metallicArmor: true, armorTint: '#2d333f' },
+    armorPatch: { torso: 'ranger', arms: 'ranger', legs: 'ranger', boots: 'ranger', regalia: 'eclipse', pauldrons: false, adornment: 'none', scarfTint: '', belts: true, bracers: true, kneepads: true, hood: true, rangerVariant: 2, metallicArmor: true, armorTint: '#2d333f' },
   }, { color: '#6366f1', scaleMultiplier: 0.95, modelRotX: 0 }),
-  makePickupItem('q-item-armor-ranger', 'Kit: Traje de Patrulheiro', 'props/chest_wood.glb', {
-    kind: 'armor',
-    description: 'Veste armadura leve da floresta com capuz e cintos!',
-    armorPatch: { torso: 'ranger', arms: 'ranger', legs: 'ranger', boots: 'ranger', pauldrons: true, belts: true, bracers: true, kneepads: false, hood: true, rangerVariant: 1, metallicArmor: false, armorTint: '' },
-  }, { color: '#10b981', scaleMultiplier: 0.95, modelRotX: 0 }),
+  {
+    ...makePickupItem('q-item-armor-ranger', 'Kit: Traje de Patrulheiro', 'props/chest_wood.glb', {
+      kind: 'armor',
+      description: 'Veste armadura leve da floresta com capuz e cintos!',
+      armorPatch: { torso: 'ranger', arms: 'ranger', legs: 'ranger', boots: 'ranger', pauldrons: true, belts: true, bracers: true, kneepads: false, hood: true, rangerVariant: 1, metallicArmor: false, armorTint: '' },
+    }, { color: '#10b981', scaleMultiplier: 0.95, modelRotX: 0 }),
+    previewUrl: '/ui/catalog/q-item-armor-ranger.webp',
+  },
+  ...summerOutfits.map(({ id, name, detail, patch }) => ({
+    ...makePickupItem('q-item-outfit-' + id, 'Traje ' + name, 'props/chest_wood.glb', {
+      kind: 'armor', armorPatch: patch,
+      description: detail + ' para personagens femininas de todas as linhagens.',
+    }, { color: patch.tunicTint, scaleMultiplier: .7 }),
+    sourceLabel: 'Roupas',
+    previewUrl: '/ui/outfits/' + id + '.webp',
+  })),
+  ...capeStyles.map(style => ({
+    ...makePickupItem('q-item-cape-' + style, 'Capa ' + capes[style].name, 'props/chest_wood.glb', {
+      kind: 'armor', armorPatch: { capeStyle: style },
+      description: 'Capa bordada. Pode ser usada com qualquer armadura.',
+    }, { color: '#' + capes[style].cloth.toString(16).padStart(6, '0'), scaleMultiplier: .7 }),
+    sourceLabel: 'Capas',
+    previewUrl: '/ui/capes/' + style + '.webp',
+  })),
 ];
 
 /**
@@ -626,6 +662,32 @@ export const CURATED_3D_CATALOG: CuratedAssetItem[] = [
 export const CATALOG_BY_ID: Record<string, CuratedAssetItem> = Object.fromEntries(
   CURATED_3D_CATALOG.map((item) => [item.id, item])
 );
+
+const WEAPON_ICON_BY_ID: Record<string, string> = Object.fromEntries(
+  [...QUATERNIUS_WEAPONS, ...RELIC_WEAPONS].map((weapon) => [weapon.id, weapon.icon])
+);
+
+/**
+ * Retorna a URL da imagem `.webp` de preview para qualquer item do catálogo.
+ * Mantém intactos os previews dos heróis (`/ui/heroes/`), armaduras, roupas, capas e armas/relíquias,
+ * e usa `/ui/catalog/<id>.webp` para os demais itens, monstros, cenários e props.
+ */
+export function getCatalogPreviewUrl(item: CuratedAssetItem): string {
+  if (item.previewUrl) return item.previewUrl;
+  if (item.category === 'character' && item.modularEquipment) {
+    return `/ui/heroes/${item.id}.webp`;
+  }
+  if (item.pickupItem?.armorPatch?.regalia) {
+    return `/ui/heroes/quaternius-${item.pickupItem.armorPatch.regalia}.webp`;
+  }
+  if (item.pickupItem?.weaponId && WEAPON_ICON_BY_ID[item.pickupItem.weaponId]) {
+    return WEAPON_ICON_BY_ID[item.pickupItem.weaponId];
+  }
+  if (item.id === 'q-item-arrow-skull') {
+    return '/ui/relics/arrow_skull.webp';
+  }
+  return `/ui/catalog/${item.id}.webp`;
+}
 
 export function loadCatalogOverrides(): Record<string, CatalogHomologationOverride> {
   return {};

@@ -227,7 +227,8 @@ export function traceArrow(board: RoomState, actor: MiniatureData, shot: BowShot
   const wildlifeMaxRange = spell ? range : 7 + 18 * charge;
 
   // Valida alvo de fauna (pássaro no céu ou peixe na água) enviado pela mira 3D.
-  let validWildlife: WildlifeTarget | null = null;
+  const speed = spell ? spell.speed : 10 + charge * 13;
+  let validWildlife: ReturnType<typeof resolveWildlife>;
   const wt = shot.wildlifeTarget;
   if (
     wt &&
@@ -252,7 +253,7 @@ export function traceArrow(board: RoomState, actor: MiniatureData, shot: BowShot
         ? wTile?.terrain === 'water' && wTile.prop !== 'bridge'
         : wt.y >= wFloor + 0.4 && wt.y <= wFloor + 20;
     if (wDist >= 0.8 && wDist <= wildlifeMaxRange && proj > 0 && perp <= maxPerp && envOk) {
-      validWildlife = resolveWildlife(board,wt,!!spell) ?? null;
+      validWildlife = resolveWildlife(board,wt,!!spell,{x:actor.x,y:fromY,z:actor.z,speed});
     }
   }
 
@@ -324,7 +325,7 @@ export function traceArrow(board: RoomState, actor: MiniatureData, shot: BowShot
   }
   const distance = Math.hypot(vx, vy, vz);
   if (distance < 0.05) return null;
-  const flight = distance / (spell ? spell.speed : 10 + charge * 13);
+  const flight = distance / speed;
   const arc = spell ? 0 : 4.9 * flight * flight;
   const steps = Math.ceil(distance / 0.04);
   for (let i = 1; i <= steps; i++) {
@@ -361,6 +362,7 @@ export function traceArrow(board: RoomState, actor: MiniatureData, shot: BowShot
             id: validWildlife.id,
             kind: validWildlife.kind,
             name: validWildlife.name,
+            heading: validWildlife.heading,
           },
         };
       }
