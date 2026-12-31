@@ -3,6 +3,7 @@ import { Backpack, Drumstick, Fish, Flame, Utensils, X } from 'lucide-react';
 import type { MiniatureData } from '../types/vtt';
 import { finishRoast, recipeFor, ROAST_MS, roastProgress, startRoast } from '../utils/cooking';
 import { countItem } from '../utils/inventory';
+import { audioSynth } from '../engine/audioSynth';
 
 interface Props {
   actor: MiniatureData;
@@ -73,7 +74,10 @@ export function CampfireHUD({ actor, station, onUpdateMini, onClose, onNotice }:
                 <button key={name} type="button" className="flex cursor-pointer items-center gap-2 rounded border border-amber-200/20 bg-black/20 px-2.5 py-2.5 text-xs hover:bg-orange-400/15"
                   onClick={() => {
                     const patch = startRoast(actor, station.id, name, Date.now());
-                    if (patch) onUpdateMini(actor.id, patch);
+                    if (patch) {
+                      audioSynth.playRoastSizzle({ x: station.x, y: 0.6, z: station.z });
+                      onUpdateMini(actor.id, patch);
+                    }
                   }}>
                   <Icon size={16} className="text-orange-300" />
                   <strong>{name}</strong><span className="text-stone-400">×{countItem(inventory, name)}</span>

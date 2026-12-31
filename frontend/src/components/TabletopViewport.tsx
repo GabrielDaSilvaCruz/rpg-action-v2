@@ -15,6 +15,7 @@ import {
 import { wildlifeModels } from '../engine/wildlifeModels';
 import { wildlifeHunt } from '../engine/wildlifeHunt';
 import { GameHud, type GameHudMode } from '../utils/gameHud';
+import type { CompassTelemetry } from './SkyrimCompass';
 import { advanceRoll, ROLL_SECONDS, startRoll } from '../utils/rollMotion';
 import React, { useEffect, useRef, useState } from 'react';
 import { isFeminineCharacter } from '../utils/npcTts';
@@ -107,7 +108,14 @@ import {
   getOutdoorSkyTexture,
   isInteriorEnvironment,
 } from '../engine/skyEnvironments';
-import { audioSynth, FootstepSurface } from '../engine/audioSynth';
+import {
+  audioSynth,
+  FootstepSurface,
+  resolveMeleeWeaponStyle,
+  type HitSurface,
+  type SoundPosition,
+} from '../engine/audioSynth';
+import { ambientSoundscape, type AmbientFireSource } from '../engine/ambientSoundscape';
 import {
   type JumpClearance,
   computeDepenetrationStep,
@@ -262,6 +270,7 @@ interface TabletopViewportProps {
   imperativeMoveRef?: React.MutableRefObject<
     ((id: string, x: number, z: number, rotationY: number, drivenSpeed?: number) => void) | null
   >;
+  compassTelemetryRef?: React.MutableRefObject<CompassTelemetry>;
   onDeleteMini?: (id: string) => void;
   onPaintTile: (cell: TileCell) => void;
   onSculptStrokeStart?: () => void;
@@ -717,6 +726,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
   onMoveMini,
   localRollRef,
   imperativeMoveRef,
+  compassTelemetryRef,
   onDeleteMini,
   onPaintTile,
   onSculptStrokeStart,
@@ -6506,24 +6516,36 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
               localRollRef.current = null;
               if (kind === 'roll' && curToolMode === 'game') pendingRollId = id;
             }
-            if (kind === 'sheath') existing.alertUntil = 0;
+            const actionPos: SoundPosition = {
+              x: existing.group.position.x,
+              y: existing.group.position.y + 1.1,
+              z: existing.group.position.z,
+            };
+            if (kind === 'sheath') {
+              existing.alertUntil = 0;
+              audioSynth.playWeaponSheath(actionPos, Boolean(mini.weaponsDrawn));
+            }
             else if (kind === 'pickup') existing.animControl?.playPickup?.();
             else if (kind === 'consume') {
               const url = mini.actionAnim.drinkUrl;
               if (url) existing.alertUntil = 0;
+              audioSynth.playConsume(actionPos, Boolean(url));
               if (url && existing.weaponHolster) existing.weaponHolster.playSip(url);
               else existing.animControl?.playConsume?.();
             }
             else if (kind === 'fishCast' || kind === 'fishReel' || kind === 'hunt' || kind === 'skin' || kind === 'mine' || kind === 'forage' || kind === 'craft' || kind === 'persuade') {
+              if (kind === 'skin') audioSynth.playKnifeCut(actionPos);
               existing.animControl?.playActivity?.(kind);
             }
             else if (kind === 'jump') {
               if (nextPose !== 'sitting' && nextPose !== 'lying' &&
                   !swimWeight(state,mini.x,mini.z,oceanSurfaceY) && beginJump(existing)) {
                 existing.animControl?.setAirborne?.(true);
+                audioSynth.playJump(actionPos);
               }
             }
             else if (kind === 'roll' || kind === 'dance' || kind === 'interact') {
+              if (kind === 'roll') audioSynth.playRoll(actionPos);
               if (existing.bedMotion || poseOrSupportChanged || existing.animControl?.isStandingUp?.()) {
                 existing.afterRest = kind;
               } else existing.animControl?.playEmote?.(kind);
@@ -7141,13 +7163,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
           id: actor.id, weapon: equippedBow(actor) || 'bow_recurve', release: performance.now() + 480, fired: false,
           effect: combatArrow(effect, fromY, toY),
         };
+        audioSynth.playBowDraw({ x: effect.fromX, y: fromY, z: effect.fromZ }, false);
         return;
       }
       if (entry && isAxeAttack(attackName)) entry.axeUntil = performance.now() + 1350;
-      audioSynth.playAttackExplosion(
-        { x: effect.fromX, y: 1.2, z: effect.fromZ },
-        { x: effect.toX, y: 0.9, z: effect.toZ }
-      );
       const rs = propsRef.current.roomState;
       const attackerData = effect.attackerId
         ? rs?.miniatures?.[effect.attackerId]
@@ -7156,11 +7175,52 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
               !mini.isPropOnly &&
               Math.hypot(mini.x - effect.fromX, mini.z - effect.fromZ) <= 1
           );
+      const victimData = effect.targetId
+        ? rs?.miniatures?.[effect.targetId]
+        : Object.values(rs?.miniatures || {}).find(
+            (mini) =>
+              !mini.isPropOnly &&
+              mini.id !== attackerData?.id &&
+              Math.hypot(mini.x - effect.toX, mini.z - effect.toZ) <= 1
+          );
       const isDragonAttack = Boolean(
         attackerData &&
           (isQuaterniusDragonUrl(attackerData.remoteUrl || attackerData.assetId) ||
             /dragon|dragão/i.test(`${attackerData.name} ${attackerData.assetName || ''}`))
       );
+      const attackDist = Math.hypot(effect.toX - effect.fromX, effect.toZ - effect.fromZ);
+      const isMagicOrExplosiveAttack =
+        isDragonAttack ||
+        attackDist > 2.8 ||
+        /bola de fogo|fireball|raio|relâmpago|relampago|magia|feitiço|feitico|arcano|sopro|chama|explos/i.test(
+          attackName || ''
+        );
+      if (isMagicOrExplosiveAttack) {
+        audioSynth.playAttackExplosion(
+          { x: effect.fromX, y: 1.2, z: effect.fromZ },
+          { x: effect.toX, y: 0.9, z: effect.toZ }
+        );
+      } else {
+        const weaponId =
+          attackerData?.modularEquipment?.rightHandWeapon &&
+          attackerData.modularEquipment.rightHandWeapon !== 'none'
+            ? attackerData.modularEquipment.rightHandWeapon
+            : attackerData?.modularEquipment?.leftHandWeapon;
+        const weaponStyle = resolveMeleeWeaponStyle(attackName, weaponId);
+        const targetSurface: HitSurface =
+          victimData && isTrainingDummy(victimData)
+            ? 'wood'
+            : victimData?.modularEquipment?.torso === 'ranger' ||
+                Boolean(victimData?.modularEquipment?.regalia)
+              ? 'armor'
+              : 'flesh';
+        audioSynth.playMeleeStrike(
+          { x: effect.fromX, y: 1.2, z: effect.fromZ },
+          { x: effect.toX, y: 1.0, z: effect.toZ },
+          weaponStyle,
+          targetSurface
+        );
+      }
 
       // Animacao dos personagens: quem ataca golpeia, quem leva o golpe reage.
       {
@@ -7333,11 +7393,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
     const updateLayerVisuals = (layer: 'all' | 'characters' | 'props') => {
       const rs = propsRef.current.roomState;
       if (!rs) return;
-      if (layer === 'all' && lastAppliedGmLayer === 'all') return;
-      if (layer === lastAppliedGmLayer && !layerVisualsDirty) return;
-      lastAppliedGmLayer = layer;
+      const effectiveLayer: 'all' | 'characters' | 'props' =
+        propsRef.current.role === 'gm' ? layer : 'all';
+      if (effectiveLayer === 'all' && lastAppliedGmLayer === 'all') return;
+      if (effectiveLayer === lastAppliedGmLayer && !layerVisualsDirty) return;
+      lastAppliedGmLayer = effectiveLayer;
       layerVisualsDirty = false;
-      if (layer !== 'all') {
+      if (effectiveLayer !== 'all') {
         propBatcher.clear();
       } else {
         propBatchesDirty = true;
@@ -7348,8 +7410,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
         if (!mini) continue;
         const isProp = Boolean(mini.isPropOnly);
         const isDimmed =
-          (layer === 'props' && !isProp) ||
-          (layer === 'characters' && isProp);
+          (effectiveLayer === 'props' && !isProp) ||
+          (effectiveLayer === 'characters' && isProp);
 
         const targetOpacity = isDimmed ? 0.32 : 1.0;
 
@@ -7658,6 +7720,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
       }
       gameHud.update(performance.now(), 'aiming');
       casting = usesMagic(actor);
+      const aimEntry = miniEntries.get(actor.id);
+      audioSynth.playBowNock(
+        aimEntry
+          ? { x: aimEntry.group.position.x, y: aimEntry.group.position.y + 1.35, z: aimEntry.group.position.z }
+          : { x: actor.x, y: 1.35, z: actor.z },
+        casting
+      );
       if (aimHud.current) aimHud.current.dataset.pad = String(pad);
       if (aimSwitchHint.current) {
         aimSwitchHint.current.textContent = pad
@@ -7752,7 +7821,16 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
     const bowMouseDown = (e: MouseEvent) => {
       if (e.button !== 0 || !bow.active || bow.active.pad) return;
       suppressBowClick = true;
-      bow.pull(performance.now(), shotsAvailable(bowActor()));
+      const actor = bowActor();
+      const wasDrawing = bow.drawStart !== null;
+      bow.pull(performance.now(), shotsAvailable(actor));
+      if (!wasDrawing && bow.drawStart !== null && actor) {
+        const entry = miniEntries.get(actor.id);
+        const pos = entry
+          ? { x: entry.group.position.x, y: entry.group.position.y + 1.35, z: entry.group.position.z }
+          : { x: actor.x, y: 1.35, z: actor.z };
+        audioSynth.playBowDraw(pos, casting);
+      }
     };
     const bowMouseUp = (e: MouseEvent) => {
       if (bow.active && !bow.active.pad) {
@@ -8470,6 +8548,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
       ) {
         return;
       }
+      if (document.querySelector('[aria-modal="true"]')) {
+        gameMoveKeys.clear();
+        cameraPanKeys.clear();
+        gameQuickTurnLeft = 0;
+        return;
+      }
 
       const gameKey = typeof e.key === 'string' ? e.key.toLowerCase() : '';
       if (bow.active && ['i', 'f'].includes(gameKey)) stopAim();
@@ -8503,16 +8587,32 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
 
       if (e.key === 'Escape') {
         if (propsRef.current.localRuler) {
+          e.preventDefault();
           propsRef.current.onLocalRulerChange(null, false);
           return;
         }
+        // No Modo Jogar, mantém o herói selecionado para que Esc abra o Menu do Jogo & Áudio
+        if (propsRef.current.toolMode === 'game') {
+          if (propsRef.current.selectedAnnotationId) {
+            e.preventDefault();
+            propsRef.current.onSelectAnnotation(null);
+            audioSynth.playMiniDrop();
+          }
+          return;
+        }
+        let cleared = false;
         if (propsRef.current.selectedMiniId) {
           propsRef.current.onSelectMini(null);
           audioSynth.playMiniDrop();
+          cleared = true;
         }
         if (propsRef.current.selectedAnnotationId) {
           propsRef.current.onSelectAnnotation(null);
           audioSynth.playMiniDrop();
+          cleared = true;
+        }
+        if (cleared) {
+          e.preventDefault();
         }
         return;
       }
@@ -9023,6 +9123,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
     };
 
     const handleVisibilityChange = () => {
+      ambientSoundscape.setPaused(document.hidden);
       if (document.hidden) handleWindowBlur();
     };
     const handleWindowContextMenu = (e: MouseEvent) => {
@@ -9087,6 +9188,12 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
     let lowFpsStreak = 0;
     let highFpsStreak = 0;
     let lodCheckAccum = 0;
+    let lastAmbientAudioAt = 0;
+    let lastFishSplashAt = 0;
+    const ambientBirdPositions: SoundPosition[] = [];
+    const ambientNearestFire: AmbientFireSource = { x: 0, y: 0.6, z: 0, strength: 1, roasting: false };
+    const ambientNearestWater: SoundPosition = { x: 0, y: 0.2, z: 0 };
+    const ambientListenerPos: SoundPosition = { x: 0, y: 1.6, z: 0 };
 
     const applyImperativeMiniMove = (
       id: string,
@@ -9530,8 +9637,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
       let fColIdx = 0;
       for (let i = 0; i < ambientFish.length; i += 1) {
         const fish = ambientFish[i];
+        const prevPanic = fish.phys?.panic ?? 0;
         swim(fish, wildlifeTime, oceanSurfaceY, dt, wildlifeThreats, fishWaterQuery, ambientFish);
         if (fish.group.visible && fish.phys) {
+          if (prevPanic <= 0.25 && fish.phys.panic > 0.55 && now - lastFishSplashAt > 420) {
+            lastFishSplashAt = now;
+            audioSynth.playWaterSplash({ x: fish.phys.x, y: oceanSurfaceY, z: fish.phys.z }, 'small');
+          }
           let fc = liveFishColliderPool[fColIdx];
           if (!fc) {
             fc = { x: 0, z: 0, radius: FISH_BODY_RADIUS };
@@ -9637,6 +9749,11 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
       let boundaryBumpedThisFrame = false;
       const gpRaw = readGamepadSnapshot();
       const gpUiBlocking = (isGameMode || gpRaw.connected) && hasBlockingGamepadUi(Boolean(propsRef.current.isLobby));
+      if (gpUiBlocking && (gameMoveKeys.size > 0 || cameraPanKeys.size > 0 || gameQuickTurnLeft > 0)) {
+        gameMoveKeys.clear();
+        cameraPanKeys.clear();
+        gameQuickTurnLeft = 0;
+      }
       const gp = gpUiBlocking ? EMPTY_GAMEPAD_SNAPSHOT : gpRaw;
       const gpStickMag = gp.connected ? Math.hypot(gp.lx, gp.ly) : 0;
       const gpHasLook = gp.connected && (Math.abs(gp.rx) > 0 || Math.abs(gp.ry) > 0);
@@ -9649,7 +9766,18 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
       const padDirection = gp.buttons[14] ? -1 : gp.buttons[15] ? 1 : 0;
       if (bow.active?.pad) {
         if (casting && padDirection && padDirection !== previousPadDirection) selectElement(elementIndex + padDirection);
-        if (rt && !wasRT) bow.pull(performance.now(), shotsAvailable(bowActor()));
+        if (rt && !wasRT) {
+          const actor = bowActor();
+          const wasDrawing = bow.drawStart !== null;
+          bow.pull(performance.now(), shotsAvailable(actor));
+          if (!wasDrawing && bow.drawStart !== null && actor) {
+            const entry = miniEntries.get(actor.id);
+            const pos = entry
+              ? { x: entry.group.position.x, y: entry.group.position.y + 1.35, z: entry.group.position.z }
+              : { x: actor.x, y: 1.35, z: actor.z };
+            audioSynth.playBowDraw(pos, casting);
+          }
+        }
         if (!rt && wasRT) releaseArrow();
       }
       previousPadDirection = padDirection;
@@ -10810,12 +10938,21 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
         const followEntryForEars =
           isGameMode && gameCameraFollowId ? miniEntries.get(gameCameraFollowId) : undefined;
         if (isFirstPersonActive) {
+          ambientListenerPos.x = camera.position.x;
+          ambientListenerPos.y = camera.position.y;
+          ambientListenerPos.z = camera.position.z;
           audioSynth.setListener(camera.position.x, camera.position.y, camera.position.z, _listenerForward.x, _listenerForward.z);
         } else if (followEntryForEars) {
           const p = followEntryForEars.group.position;
+          ambientListenerPos.x = p.x;
+          ambientListenerPos.y = p.y + 1.6;
+          ambientListenerPos.z = p.z;
           audioSynth.setListener(p.x, p.y + 1.6, p.z, _listenerForward.x, _listenerForward.z);
         } else {
           const zoomLift = Math.min(10, camera.position.distanceTo(controls.target) * 0.35);
+          ambientListenerPos.x = controls.target.x;
+          ambientListenerPos.y = controls.target.y + 1.6 + zoomLift;
+          ambientListenerPos.z = controls.target.z;
           audioSynth.setListener(
             controls.target.x,
             controls.target.y + 1.6 + zoomLift,
@@ -10823,6 +10960,117 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
             _listenerForward.x,
             _listenerForward.z
           );
+        }
+
+        // Atualiza paisagem sonora espacial (~3 Hz, custo desprezível):
+        // fogueiras/brasas, água/rio, passarinhos, vento, grilos e chuva.
+        if (now - lastAmbientAudioAt >= 320) {
+          lastAmbientAudioAt = now;
+          const rsAmb = propsRef.current.roomState;
+          const isActiveWorld = Boolean(rsAmb && !propsRef.current.isLobby && !document.hidden);
+          if (!isActiveWorld) {
+            ambientSoundscape.setPaused(true);
+          } else {
+            ambientSoundscape.setPaused(false);
+            const lx = ambientListenerPos.x;
+            const lz = ambientListenerPos.z;
+
+            // 1. Fogo ativo mais próximo (fogueira, lareira, braseiro ou tocha)
+            let bestFireDistSq = 14.5 * 14.5;
+            let hasFire = false;
+            lightOrFlameEntries.forEach((mEntry, stationId) => {
+              if (!mEntry.group.visible || !mEntry.flameMesh) return;
+              const fx = mEntry.group.position.x;
+              const fz = mEntry.group.position.z;
+              const dSq = (fx - lx) * (fx - lx) + (fz - lz) * (fz - lz);
+              if (dSq < bestFireDistSq) {
+                bestFireDistSq = dSq;
+                hasFire = true;
+                const mdFire = rsAmb?.miniatures?.[stationId];
+                const url = mdFire?.remoteUrl || '';
+                const isBigFire =
+                  mdFire?.adventureStation?.kind === 'campfire' ||
+                  /proc:(campfire|fireplace)/.test(url);
+                const isBrazier = /proc:brazier/.test(url);
+                ambientNearestFire.x = fx;
+                ambientNearestFire.y = mEntry.group.position.y + 0.55;
+                ambientNearestFire.z = fz;
+                ambientNearestFire.strength = isBigFire ? 1.0 : isBrazier ? 0.85 : 0.55;
+                ambientNearestFire.roasting = roastsByStation.has(stationId);
+              }
+            });
+            tileLightOrFlameEntries.forEach((t) => {
+              if (!t.group.visible || !t.flameMesh) return;
+              const fx = t.group.position.x;
+              const fz = t.group.position.z;
+              const dSq = (fx - lx) * (fx - lx) + (fz - lz) * (fz - lz);
+              if (dSq < bestFireDistSq) {
+                bestFireDistSq = dSq;
+                hasFire = true;
+                ambientNearestFire.x = fx;
+                ambientNearestFire.y = t.group.position.y + 0.7;
+                ambientNearestFire.z = fz;
+                ambientNearestFire.strength = 0.65;
+                ambientNearestFire.roasting = false;
+              }
+            });
+
+            // 2. Célula de água mais próxima (busca em anéis crescentes até 12 casas)
+            let bestWaterDistSq = Infinity;
+            let hasWater = false;
+            const tilesMap = rsAmb?.tiles;
+            if (tilesMap) {
+              const cx = Math.round(lx);
+              const cz = Math.round(lz);
+              for (let r = 0; r <= 12 && !hasWater; r += 1) {
+                const step = r > 5 ? 2 : 1;
+                for (let dx = -r; dx <= r; dx += step) {
+                  for (let dz = -r; dz <= r; dz += step) {
+                    if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+                    const tk = `${cx + dx},${cz + dz}`;
+                    if (tilesMap[tk]?.terrain === 'water') {
+                      const wx = cx + dx;
+                      const wz = cz + dz;
+                      const dSq = (wx - lx) * (wx - lx) + (wz - lz) * (wz - lz);
+                      if (dSq < bestWaterDistSq) {
+                        bestWaterDistSq = dSq;
+                        hasWater = true;
+                        ambientNearestWater.x = wx;
+                        ambientNearestWater.y = oceanSurfaceY;
+                        ambientNearestWater.z = wz;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            // 3. Pássaros vivos voando no cenário para espacializar cantos
+            ambientBirdPositions.length = 0;
+            if (dayWildlifeGroup.visible) {
+              for (let i = 0; i < ambientBirds.length; i += 1) {
+                const bd = ambientBirds[i];
+                if (!bd.group.visible) continue;
+                ambientBirdPositions.push({
+                  x: bd.group.position.x,
+                  y: bd.group.position.y,
+                  z: bd.group.position.z,
+                });
+              }
+            }
+
+            ambientSoundscape.update({
+              environment: rsAmb?.environment || 'sunny',
+              active: true,
+              listener: ambientListenerPos,
+              nearestFire: hasFire ? ambientNearestFire : null,
+              nearestFireDist: hasFire ? Math.sqrt(bestFireDistSq) : Infinity,
+              nearestWater: hasWater ? ambientNearestWater : null,
+              nearestWaterDist: hasWater ? Math.sqrt(bestWaterDistSq) : Infinity,
+              birds: ambientBirdPositions,
+              hasFoliage: true,
+            });
+          }
         }
       }
 
@@ -10999,11 +11247,36 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
       }
       const impact = (effect: AttackEffectEvent) => {
         const position = { x: effect.toX, y: effect.arrow!.toY, z: effect.toZ };
-        if (effect.spell) audioSynth.playSpell(position, effect.spell, true);
-        else audioSynth.playMiniDrop(position);
         const victim = effect.targetId && roomMinisMap?.[effect.targetId];
-        if (victim && Math.hypot(victim.x - effect.toX, victim.z - effect.toZ) <=
-            0.4 * (victim.footprint || 1) * (victim.scaleMultiplier || 1)) {
+        const hitVictim = Boolean(
+          victim &&
+            Math.hypot(victim.x - effect.toX, victim.z - effect.toZ) <=
+              0.4 * (victim.footprint || 1) * (victim.scaleMultiplier || 1)
+        );
+        if (effect.spell) {
+          audioSynth.playSpell(position, effect.spell, true);
+        } else {
+          const tileAtImpact =
+            propsRef.current.roomState?.tiles?.[`${Math.round(effect.toX)},${Math.round(effect.toZ)}`];
+          const surface: HitSurface =
+            hitVictim && victim
+              ? isTrainingDummy(victim)
+                ? 'wood'
+                : victim.modularEquipment?.torso === 'ranger' || Boolean(victim.modularEquipment?.regalia)
+                  ? 'armor'
+                  : 'flesh'
+              : effect.wildlifeHit
+                ? effect.wildlifeHit.kind === 'fish'
+                  ? 'water'
+                  : 'flesh'
+                : tileAtImpact?.terrain === 'water'
+                  ? 'water'
+                  : tileAtImpact?.terrain === 'wood'
+                    ? 'wood'
+                    : 'stone';
+          audioSynth.playArrowHit(position, surface);
+        }
+        if (hitVictim && victim) {
           miniEntries.get(victim.id)?.animControl?.playHit();
         }
       };
@@ -11344,9 +11617,10 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
           }
           if (stepJump(entry,landing.support.height,dt)) {
             entry.animControl?.setAirborne?.(false);
-            if (!movesLikePiece) audioSynth.playFootstep(miniModeData?.footprint || 1,miniModeData?.scaleMultiplier || 1,{
-              position: {x:pos.x,y:pos.y+.05,z:pos.z}, surface:getFootSurface(pos.x,pos.z),running:true,sourceId:miniId,
-            });
+            if (!movesLikePiece) {
+              const landSurface = getFootSurface(pos.x, pos.z);
+              audioSynth.playLand({ x: pos.x, y: pos.y + 0.05, z: pos.z }, landSurface);
+            }
           }
         }
         const isAirborneNow = Boolean(entry.jumpVelY);
@@ -12853,7 +13127,21 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
         miningRockEntries.forEach((entry, id) => {
           const mini = roomMinisMap?.[id];
           if (mini?.adventureStation?.kind === 'mining' && entry.animVisual) {
-            if (syncMiningRock(entry.animVisual, mini.adventureStation, activityCrackMat, rockDebris)) {
+            if (
+              syncMiningRock(
+                entry.animVisual,
+                mini.adventureStation,
+                activityCrackMat,
+                rockDebris,
+                (hit) => {
+                  audioSynth.playMiningHit(
+                    { x: hit.x, y: hit.y, z: hit.z },
+                    hit.stage,
+                    hit.broken
+                  );
+                }
+              )
+            ) {
               propShadowsDirty = true;
               entry.shoulderBox = undefined;
               entry.shoulderBoxX = undefined;
@@ -12888,6 +13176,13 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
 
       rebuildPropBatchesIfDirty();
       syncPropShadows();
+      if (compassTelemetryRef?.current) {
+        camera.getWorldDirection(_camPanForward);
+        const anchorPos = followedEntry?.group.position ?? camera.position;
+        compassTelemetryRef.current.x = anchorPos.x;
+        compassTelemetryRef.current.z = anchorPos.z;
+        compassTelemetryRef.current.lookYaw = Math.atan2(_camPanForward.x, _camPanForward.z);
+      }
       const renderStart = performance.now();
       renderer.render(scene, camera);
       const perfRenderMs = performance.now() - renderStart;
@@ -13091,6 +13386,7 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
         if (obj instanceof THREE.Mesh) obj.geometry.dispose();
       });
       terrainSlopesRoot.clear();
+      ambientSoundscape.setPaused(true);
       outerWorldBuildGen++;
       clearOuterWorld();
       groveGeos.forEach(geo => geo.dispose());
@@ -13179,8 +13475,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
   useEffect(() => {
     if (!roomState || !sceneSyncRef.current) return;
     sceneSyncRef.current.syncMinis(roomState);
-    sceneSyncRef.current.updateLayerVisuals(gmLayer);
-  }, [roomState?.miniatures, roomState?.tiles, roomState?.activeSceneId, gmLayer]);
+    sceneSyncRef.current.updateLayerVisuals(role === 'gm' ? gmLayer : 'all');
+  }, [roomState?.miniatures, roomState?.tiles, roomState?.activeSceneId, gmLayer, role]);
 
   useEffect(() => {
     if (!roomState || !sceneSyncRef.current) return;
@@ -13210,8 +13506,8 @@ export const TabletopViewport: React.FC<TabletopViewportProps> = React.memo(({
   }, [roomState?.tiles, roomState?.miniatures, role, showCollisionAreas, sculptBrush.collisionOnly]);
 
   useEffect(() => {
-    sceneSyncRef.current?.updateLayerVisuals(gmLayer);
-  }, [gmLayer]);
+    sceneSyncRef.current?.updateLayerVisuals(role === 'gm' ? gmLayer : 'all');
+  }, [gmLayer, role]);
 
   useEffect(() => {
     sceneSyncRef.current?.syncBoardBounds(roomState?.cols || 16, roomState?.rows || 16);

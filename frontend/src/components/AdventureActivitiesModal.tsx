@@ -26,6 +26,7 @@ import type {
 } from '../types/vtt';
 
 import { addInventoryItem, countItem, takeItems } from '../utils/inventory';
+import { getInventoryItemPreviewUrl } from '../utils/assetCatalog';
 import { ARROW } from '../utils/archery';
 import { GATHER, recordMiningHit, rockStage } from '../utils/gathering';
 import {
@@ -34,6 +35,7 @@ import {
   type VendorKind,
 } from '../utils/vendorDialogues';
 import { ModelPreview3D } from './ModelPreview3D';
+import { audioSynth } from '../engine/audioSynth';
 
 interface AdventureActivityHUDProps {
   target?: MiniatureData['activityTarget'];
@@ -351,6 +353,9 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
     const timer = window.setTimeout(() => {
       if (activePoseRef.current !== 'fishing') return;
       setFishingPhase('bite');
+      if (target) {
+        audioSynth.playFishingBite({ x: target.x, y: 0.2, z: target.z });
+      }
       onUpdateMini(actor.id, {
         activityPose: 'fishing',
         activityPhase: 'bite',
@@ -358,7 +363,7 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
       });
     }, 2200 + Math.random() * 2000);
     return () => window.clearTimeout(timer);
-  }, [actor.id, fishing, fishingPhase, onUpdateMini]);
+  }, [actor.id, fishing, fishingPhase, onUpdateMini, target]);
 
   const fishXp = progress.fishingXp || 0;
   const miningXp = progress.miningXp || 0;
@@ -386,6 +391,7 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
       inventory: addInventoryItem(inventory, offer.item, offer.quantity),
       actionAnim: { kind: 'pickup', seq: Date.now() },
     });
+    audioSynth.playCoinChime();
     const buyEvent: VendorDialogueEvent =
       offer.id === 'potion' ? 'buy_potion' : offer.id === 'pickaxe' ? 'buy_tool' : 'buy_success';
     speakVendor(buyEvent);
@@ -405,6 +411,7 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
       adventureProgress: quest.progress,
       ...survivalPatch(1, 0),
     });
+    audioSynth.playCoinChime();
     speakVendor('sell_success');
     notify(`Vendeu ${item.name} por ${price} moedas.${quest.rewardGold ? ' Contrato de Arne completo: +50 ouro!' : ''}`);
   };
@@ -432,6 +439,7 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
       activityPhaseStartedAt: startedAt,
     });
     activityTimersRef.current.push(window.setTimeout(() => {
+      audioSynth.playFishingCast({ x: actor.x, y: 1.2, z: actor.z });
       onUpdateMini(actor.id, {
         activityPose: 'fishing',
         activityPhase: 'cast',
@@ -440,6 +448,10 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
       });
     }, GATHER.bait));
     activityTimersRef.current.push(window.setTimeout(() => {
+      const splashPos = target
+        ? { x: target.x, y: 0.2, z: target.z }
+        : { x: actor.x, y: 0.2, z: actor.z };
+      audioSynth.playWaterSplash(splashPos, 'small');
       setFishingPhase('waiting');
       onUpdateMini(actor.id, {
         activityPose: 'fishing',
@@ -455,6 +467,9 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
     setFishingPhase('idle');
     activityFinishingRef.current = true;
     const name = fishSpecies[hookedFish.current][0];
+    if (target) {
+      audioSynth.playFishingReel({ x: target.x, y: 0.2, z: target.z });
+    }
     onUpdateMini(actor.id, {
       activityPose: 'fishing',
       activityPhase: 'reel',
@@ -528,6 +543,9 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
       ...survivalPatch(isMining ? 2 : 1, isMining ? 5 : 2),
       ...(!isMining ? { actionAnim: { kind: 'forage' as const, seq: Date.now() } } : {}),
     });
+    if (!isMining) {
+      audioSynth.playForageRustle({ x: station.x, y: 1.0, z: station.z });
+    }
     notify(isMining
       ? `Você extraiu ${amount}x Minério de Ferro. Mineração +18 XP.${toolCount ? '' : ' Uma picareta aumenta seus rendimentos.'}${quest.rewardGold ? ' Contrato de Arne completo: +50 ouro!' : ''}`
       : `Você colheu ${amount}x ${itemName}. Coleta +12 XP.`);
@@ -658,6 +676,7 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
       ...survivalPatch(1, 3),
       actionAnim: { kind: 'craft', seq: Date.now() },
     });
+    audioSynth.playAnvilForge({ x: station.x, y: 0.9, z: station.z });
     speakVendor('craft_success');
     notify(`Armadura fabricada: ${recipe.name} (${finalGold} ouro). Fabricação +35 XP.${quest.rewardGold ? ' Contrato de Arne completo: +50 ouro!' : ''}`);
   };
@@ -676,6 +695,7 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
       ...survivalPatch(1, 3),
       actionAnim: { kind: 'craft', seq: Date.now() },
     });
+    audioSynth.playAnvilForge({ x: station.x, y: 0.9, z: station.z });
     speakVendor('tan_success');
     notify('Dois couros crus viraram Couro Curtido. Fabricação +20 XP.');
   };
@@ -982,22 +1002,49 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
 
           {page === 'buy' && <div className="grid grid-cols-1 gap-2">
             {SHOP_OFFERS.map((offer) => (
-              (() => { const price = Math.max(1, Math.floor(offer.price * (1 - bargainDiscount))); return (
-              <div key={offer.id} className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 rounded-xl border border-stone-700/70 bg-[#181f28] p-3">
-                <div className="min-w-0 flex-1"><div className="font-semibold text-stone-100 text-sm">{offer.name}</div><div className="mt-0.5 text-xs text-stone-400 leading-snug">{offer.description}</div></div>
-                <button type="button" disabled={gold < price} onClick={() => buyItem(offer)} className="shrink-0 ml-auto rounded-lg border border-amber-500/35 bg-amber-900/30 px-3 py-2 text-xs font-bold text-amber-100 hover:bg-amber-800/50 disabled:opacity-45 whitespace-nowrap cursor-pointer">{price} ouro · Comprar</button>
-              </div>
-              ); })()
+              (() => {
+                const price = Math.max(1, Math.floor(offer.price * (1 - bargainDiscount)));
+                const thumb = getInventoryItemPreviewUrl(offer.item);
+                return (
+                <div key={offer.id} className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 rounded-xl border border-stone-700/70 bg-[#181f28] p-3">
+                  {thumb && (
+                    <img
+                      src={thumb}
+                      alt=""
+                      width={44}
+                      height={44}
+                      loading="lazy"
+                      className="h-11 w-11 rounded-lg object-cover border border-[#d9be83]/30 bg-[#0c1215] shrink-0"
+                    />
+                  )}
+                  <div className="min-w-0 flex-1"><div className="font-semibold text-stone-100 text-sm">{offer.name}</div><div className="mt-0.5 text-xs text-stone-400 leading-snug">{offer.description}</div></div>
+                  <button type="button" disabled={gold < price} onClick={() => buyItem(offer)} className="shrink-0 ml-auto rounded-lg border border-amber-500/35 bg-amber-900/30 px-3 py-2 text-xs font-bold text-amber-100 hover:bg-amber-800/50 disabled:opacity-45 whitespace-nowrap cursor-pointer">{price} ouro · Comprar</button>
+                </div>
+                );
+              })()
             ))}
           </div>}
 
           {page === 'sell' && <div className="space-y-2">
-            {inventory.filter((item) => sellPrice(item) > 0).map((item) => (
+            {inventory.filter((item) => sellPrice(item) > 0).map((item) => {
+              const thumb = getInventoryItemPreviewUrl(item);
+              return (
               <div key={item.id} className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 rounded-xl border border-stone-700/70 bg-[#181f28] p-3">
+                {thumb && (
+                  <img
+                    src={thumb}
+                    alt=""
+                    width={40}
+                    height={40}
+                    loading="lazy"
+                    className="h-10 w-10 rounded-lg object-cover border border-[#d9be83]/30 bg-[#0c1215] shrink-0"
+                  />
+                )}
                 <div className="min-w-0 flex-1"><div className="font-semibold text-stone-100 text-sm truncate">{item.name}</div><div className="text-xs text-stone-500">Na mochila: {item.quantity || 1}</div></div>
                 <button type="button" onClick={() => sellItem(item)} className="shrink-0 ml-auto rounded-lg border border-emerald-500/35 bg-emerald-900/25 px-3 py-2 text-xs font-bold text-emerald-100 hover:bg-emerald-800/45 whitespace-nowrap cursor-pointer">Vender 1 · {Math.max(1, Math.floor(sellPrice(item) * (1 + bargainDiscount)))} ouro</button>
               </div>
-            ))}
+              );
+            })}
             {inventory.every((item) => sellPrice(item) <= 0) && <EmptyState text="Sua mochila ainda não tem mercadorias para vender. Pesque, minere ou colha frutas pelo mundo." />}
           </div>}
 
@@ -1012,9 +1059,28 @@ export const AdventureActivityHUD: React.FC<AdventureActivityHUDProps> = ({
               const recipeGold = Math.max(1, Math.floor(recipe.gold * (1 - bargainDiscount)));
               const hasMaterials = recipe.materials.every((material) => countItem(inventory, material.name) >= material.quantity);
               const canCraft = hasMaterials && gold >= recipeGold;
+              const armorThumb = getInventoryItemPreviewUrl({
+                name: recipe.name,
+                kind: 'armor',
+                armorPatch: recipe.armorPatch,
+              });
               return (
                 <article key={recipe.name} className="flex flex-col rounded-xl border border-stone-700/70 bg-[#181f28] p-4">
-                  <div className="mb-1 flex items-center gap-2 text-amber-200"><Sparkles className="h-4 w-4" /><h3 className="font-bold">{recipe.name}</h3></div>
+                  <div className="mb-2 flex items-center gap-2.5 text-amber-200">
+                    {armorThumb ? (
+                      <img
+                        src={armorThumb}
+                        alt=""
+                        width={48}
+                        height={48}
+                        loading="lazy"
+                        className="h-12 w-12 rounded-lg object-cover border border-[#d9be83]/35 bg-[#0c1215] shrink-0"
+                      />
+                    ) : (
+                      <Sparkles className="h-4 w-4 shrink-0" />
+                    )}
+                    <h3 className="font-bold leading-snug">{recipe.name}</h3>
+                  </div>
                   <p className="mb-3 text-xs leading-relaxed text-stone-400">{recipe.description}</p>
                   <div className="mb-4 space-y-1 text-xs text-stone-300">
                     {recipe.materials.map((material) => <div key={material.name} className="flex justify-between"><span>{material.name}</span><span className={countItem(inventory, material.name) >= material.quantity ? 'text-emerald-300' : 'text-rose-300'}>{countItem(inventory, material.name)} / {material.quantity}</span></div>)}

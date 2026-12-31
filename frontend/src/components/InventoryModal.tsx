@@ -1,6 +1,7 @@
 import { canWearOutfit } from '../engine/outfits';
 import { capes, capeOf, equipOutfit } from '../engine/capeCatalog';
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDownToLine,
   Backpack,
@@ -25,6 +26,7 @@ import {
 import { isRelic, RELIC_ARMOR } from '../engine/heroLineages';
 import { ModelPreview3D } from './ModelPreview3D';
 import { ARROW_BATCH, ARROW_RECIPE, arrowCount, craftArrows, equippedBow, usesMagic } from '../utils/archery';
+import { getInventoryItemPreviewUrl } from '../utils/assetCatalog';
 import { countItem } from '../utils/inventory';
 
 interface InventoryModalProps {
@@ -236,7 +238,11 @@ function buildUnequipArmorPatch(
 
 function resolveItemModelUrl(item: InventoryItem): string {
   if (item.modelUrl) return item.modelUrl;
-  if (item.weaponId) return `/models/quaternius/weapons/${item.weaponId}.glb`;
+  if (item.weaponId) {
+    const meta = QUATERNIUS_WEAPONS.find((w) => w.id === item.weaponId);
+    if (meta?.url) return meta.url;
+    return `/models/quaternius/weapons/${item.weaponId}.glb`;
+  }
   if (item.kind === 'potion_hp') return '/models/quaternius/props/potion_red.glb';
   if (item.kind === 'potion_mp') return '/models/quaternius/props/potion_blue.glb';
   if (item.kind === 'coins') return '/models/quaternius/props/coin_pile.glb';
@@ -607,6 +613,14 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     }
   };
 
+  // Remove foco residual de botões da HUD (como "Bolsa") ao abrir o modal
+  useEffect(() => {
+    if (embedded) return;
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }, [embedded]);
+
   // Atalhos de teclado estilo Skyrim dentro da Bolsa (↑/↓ navegar, E usar/equipar, X largar, Esc/I fechar)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -621,7 +635,9 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
         return;
       }
       if (e.key === 'Escape' || (!embedded && (e.key === 'i' || e.key === 'I'))) {
+        if (e.repeat) return;
         e.preventDefault();
+        e.stopPropagation();
         onClose();
         return;
       }
@@ -806,13 +822,14 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                   const eqArmor = Boolean(
                     item.kind === 'armor' && isArmorPatchEquipped(item.armorPatch, currentEq)
                   );
+                  const thumbUrl = getInventoryItemPreviewUrl(item);
                   return (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() => setSelectedId(item.id)}
                       onDoubleClick={() => handlePrimaryAction(item)}
-                      className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors cursor-pointer rounded-md ${
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors cursor-pointer rounded-md ${
                         isSel
                           ? 'bg-amber-500/15 text-amber-100'
                           : 'text-stone-300 hover:bg-stone-800/50 hover:text-white'
@@ -820,12 +837,26 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <span
-                          className={`text-xs font-bold w-3 shrink-0 ${
+                          className={`text-xs font-bold w-2.5 shrink-0 ${
                             eqR || eqL || eqArmor ? 'text-amber-400' : 'text-transparent'
                           }`}
                         >
                           ▸
                         </span>
+                        {thumbUrl ? (
+                          <img
+                            src={thumbUrl}
+                            alt=""
+                            width={34}
+                            height={34}
+                            loading="lazy"
+                            className="h-8 w-8 rounded-md object-cover border border-[#d9be83]/25 bg-[#0c1215] shrink-0"
+                          />
+                        ) : (
+                          <span className="grid h-8 w-8 place-items-center rounded-md border border-stone-700/70 bg-[#12161f] text-stone-400 shrink-0">
+                            <Package className="h-3.5 w-3.5" />
+                          </span>
+                        )}
                         <span className="text-xs font-medium truncate">
                           {item.name}
                           {(item.quantity || 1) > 1 ? ` (${item.quantity})` : ''}
@@ -1210,12 +1241,17 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
     return content;
   }
 
-  return (
+  const modalNode = (
     <div
-      className="dw-backdrop fixed inset-0 z-[130] flex items-center justify-center p-2 sm:p-3"
+      className="dw-backdrop pointer-events-auto fixed inset-0 z-[260] flex items-center justify-center p-2 sm:p-3"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Bolsa de ${mini.name}`}
       onClick={onClose}
     >
       {content}
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
 };

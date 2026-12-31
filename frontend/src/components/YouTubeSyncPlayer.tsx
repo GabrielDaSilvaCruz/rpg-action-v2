@@ -11,6 +11,12 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { MusicState, Role } from '../types/vtt';
+import { audioSynth } from '../engine/audioSynth';
+import {
+  getAudioSettings,
+  subscribeAudioSettings,
+  updateAudioSettings,
+} from '../utils/audioSettings';
 
 interface YTPlayerInstance {
   loadVideoById: (opts: { videoId: string; startSeconds?: number }) => void;
@@ -118,15 +124,11 @@ export const YouTubeSyncPlayer: React.FC<YouTubeSyncPlayerProps> = ({
   onControlMusic,
   onOpenMusicTab,
 }) => {
-  const [localVolume, setLocalVolume] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem('spiretable_music_vol');
-      const n = saved ? Number(saved) : 45;
-      return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 45;
-    } catch {
-      return 45;
-    }
-  });
+  const [localVolume, setLocalVolume] = useState<number>(() =>
+    Math.round(getAudioSettings().music * 100)
+  );
+  const [masterScale, setMasterScale] = useState<number>(() => getAudioSettings().master);
+  const [globalMuted, setGlobalMuted] = useState<boolean>(() => audioSynth.muted);
   const [localMuted, setLocalMuted] = useState(false);
   const [volumeOpen, setVolumeOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -139,8 +141,13 @@ export const YouTubeSyncPlayer: React.FC<YouTubeSyncPlayerProps> = ({
   const loadedVideoIdRef = useRef<string | null>(null);
   const musicRef = useRef<MusicState | null>(music);
   musicRef.current = music;
-  const volRef = useRef({ vol: localVolume, muted: localMuted });
-  volRef.current = { vol: localVolume, muted: localMuted };
+  const volRef = useRef({
+    vol: localVolume,
+    muted: localMuted,
+    masterScale,
+    globalMuted,
+  });
+  volRef.current = { vol: localVolume, muted: localMuted, masterScale, globalMuted };
 
   const computeTargetSec = (m: MusicState): number => {
     if (!m.isPlaying) return Math.max(0, m.positionSec);
@@ -148,13 +155,14 @@ export const YouTubeSyncPlayer: React.FC<YouTubeSyncPlayerProps> = ({
   };
 
   const applyVolumeToPlayer = (player: YTPlayerInstance) => {
-    const { vol, muted } = volRef.current;
-    if (muted || vol <= 0) {
+    const { vol, muted, masterScale: mScale, globalMuted: gMuted } = volRef.current;
+    const effective = Math.round(vol * mScale);
+    if (muted || gMuted || effective <= 0) {
       player.mute();
       player.setVolume(0);
     } else {
       player.unMute();
-      player.setVolume(vol);
+      player.setVolume(Math.max(1, Math.min(100, effective)));
     }
   };
 
@@ -288,15 +296,24 @@ export const YouTubeSyncPlayer: React.FC<YouTubeSyncPlayerProps> = ({
   }, [music?.videoId, music?.isPlaying, music?.positionSec, music?.updatedAt, music?.loop]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('spiretable_music_vol', String(localVolume));
-    } catch {
-      // ignore
-    }
+    const unsubAudio = subscribeAudioSettings((settings) => {
+      const nextPct = Math.round(settings.music * 100);
+      setLocalVolume((prev) => (prev === nextPct ? prev : nextPct));
+      setMasterScale((prev) => (prev === settings.master ? prev : settings.master));
+      if (nextPct > 0) setLocalMuted(false);
+    });
+    const unsubMute = audioSynth.onMuteChange((m) => setGlobalMuted(m));
+    return () => {
+      unsubAudio();
+      unsubMute();
+    };
+  }, []);
+
+  useEffect(() => {
     if (playerRef.current && playerReadyRef.current) {
       applyVolumeToPlayer(playerRef.current);
     }
-  }, [localVolume, localMuted]);
+  }, [localVolume, localMuted, masterScale, globalMuted]);
 
   useEffect(() => {
     return () => {
@@ -333,7 +350,7 @@ export const YouTubeSyncPlayer: React.FC<YouTubeSyncPlayerProps> = ({
         ref={hostRef}
         className={
           expanded
-            ? 'fixed top-14 left-1/2 -translate-x-1/2 z-50 w-72 h-44 rounded-xl overflow-hidden border border-amber-500/70 shadow-2xl bg-black'
+            ? 'fixed top-[calc(var(--hud-top-height,84px)+8px)] left-4 z-[65] w-72 h-44 rounded-xl overflow-hidden border border-amber-500/70 shadow-2xl bg-black'
             : 'absolute w-1 h-1 opacity-0 pointer-events-none -z-10 overflow-hidden'
         }
       />
@@ -402,7 +419,7 @@ export const YouTubeSyncPlayer: React.FC<YouTubeSyncPlayerProps> = ({
           </button>
 
           {volumeOpen && (
-            <div className="absolute top-full left-1/2 -translate-x-1/2 mt-1.5 flex items-center gap-2 p-2 bg-[#0c1017] border border-stone-700/90 rounded-xl shadow-2xl z-50 w-40">
+            <div className="absolute top-full left-0 sm:left-auto sm:right-0 mt-1.5 flex items-center gap-2 p-2 bg-[#0c1017] border border-stone-700/90 rounded-xl shadow-2xl z-50 w-40">
               <input
                 type="range"
                 min="0"
@@ -412,6 +429,7 @@ export const YouTubeSyncPlayer: React.FC<YouTubeSyncPlayerProps> = ({
                 onChange={(e) => {
                   const v = Number(e.target.value);
                   setLocalVolume(v);
+                  updateAudioSettings({ music: v / 100 });
                   if (v > 0 && localMuted) setLocalMuted(false);
                 }}
                 className="w-full h-1 accent-amber-500 cursor-pointer"

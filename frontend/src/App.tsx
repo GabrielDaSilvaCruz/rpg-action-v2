@@ -31,6 +31,15 @@ import {
   stepGamepadFocus,
 } from './utils/gamepadUiNav';
 import { InteractPrompt } from './components/InteractPrompt';
+import { SkyrimCompass, type CompassTelemetry } from './components/SkyrimCompass';
+import { DragonwildsHotbar, type HotbarSlot } from './components/DragonwildsHotbar';
+import { LevelUpBanner, SkillsModal } from './components/SkillsModal';
+import { GameEscMenuModal } from './components/GameEscMenuModal';
+import {
+  detectSkillLevelUps,
+  getTotalSkillLevel,
+  type SkillLevelUpEvent,
+} from './utils/skills';
 import { EQUIPMENT_MS, SIP_MS } from './utils/characterTiming';
 import { findFishingSpot, miningApproach, rockStage, GATHER } from './utils/gathering';
 import { DiceRollToast } from './components/DiceRollToast';
@@ -377,6 +386,15 @@ export default function App() {
   const gameHudModeRef = useRef<GameHudMode>(gameHudMode);
   gameHudModeRef.current = gameHudMode;
   const [selectedSpell, setSelectedSpell] = useState<Spell>('fire');
+  const compassTelemetryRef = useRef<CompassTelemetry>({ x: 0, z: 0, lookYaw: Math.PI });
+  const [showSkillsModal, setShowSkillsModal] = useState(false);
+  const [showGameMenu, setShowGameMenu] = useState(false);
+  const [openHelpRequest, setOpenHelpRequest] = useState(0);
+  const [levelUpBanner, setLevelUpBanner] = useState<SkillLevelUpEvent | null>(null);
+  const [openBagRequest, setOpenBagRequest] = useState<{ seq: number; miniId: string } | null>(null);
+  const [hudDockOpen, setHudDockOpen] = useState(false);
+  const prevSkillProgressRef = useRef<{ miniId: string; progress: MiniatureData['adventureProgress'] } | null>(null);
+  const levelUpTimerRef = useRef<number | null>(null);
   const [toolMode, setToolMode] = useState<'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack' | 'game'>('interact');
   const toolModeRef = useRef(toolMode);
   /** Quando cada miniatura foi movida por este cliente (para não voltar com dado velho do servidor). */
@@ -2232,6 +2250,8 @@ export default function App() {
     setPlayerPhotoMode(false);
     setFollowCameraMode('none');
     if (nextRole === 'player') {
+      setGmLayer('all');
+      setShowCollisionAreas(false);
       setContextMenu(null);
       if (
         toolMode === 'sculpt' ||
@@ -2968,6 +2988,22 @@ export default function App() {
     [userName]
   );
 
+  const handleSetGmLayer = useCallback(
+    (next: 'all' | 'characters' | 'props') => {
+      if (role !== 'gm') return;
+      setGmLayer(next);
+    },
+    [role]
+  );
+
+  const handleSetShowCollisionAreas = useCallback(
+    (show: boolean) => {
+      if (role !== 'gm') return;
+      setShowCollisionAreas(show);
+    },
+    [role]
+  );
+
   const handleSetToolMode = useCallback(
     (nextMode: 'interact' | 'select' | 'sculpt' | 'annotate' | 'measure' | 'attack' | 'game') => {
       const wasGame = toolMode === 'game';
@@ -2979,7 +3015,8 @@ export default function App() {
 
       if (nextMode === 'game') {
         setPlayerPhotoMode(false);
-        if (role === 'gm') setGmLayer('characters');
+        // No Modo Jogar todas as camadas ficam ativas por padrão; somente o Mestre pode alterá-las.
+        setGmLayer('all');
         const minis = sceneFilteredRoomState.miniatures || {};
         const current = selectedMiniIdRef.current
           ? minis[selectedMiniIdRef.current]
@@ -5987,6 +6024,7 @@ export default function App() {
           gold: nextGold,
           actionAnim: { kind: 'pickup', seq: Date.now() },
         });
+        audioSynth.playCoinChime();
         showPickupBanner(`+${amount} moedas de ouro! (Total: ${nextGold} PO)`);
         return;
       }
@@ -6188,6 +6226,218 @@ export default function App() {
     [handleUpdateMini, showPickupBanner]
   );
 
+  // Ativação rápida da Hotbar Dragonwilds (teclas 1–8 ou clique no slot)
+  const handleActivateHotbarSlot = useCallback(
+    (actor: MiniatureData, slot: HotbarSlot) => {
+      if (actor.dead || actor.hp <= 0) return;
+
+      if (slot.kind === 'spell') {
+        setSelectedSpell(slot.spell);
+        showPickupBanner(`✨ Magia selecionada: ${slot.name}`);
+        return;
+      }
+
+      if (slot.kind === 'weapon' || slot.kind === 'shield') {
+        const baseEq = actor.modularEquipment || getDefaultModularConfig(inferRaceFromUrl(actor.remoteUrl));
+        const isAlreadyRight = baseEq.rightHandWeapon === slot.weaponId;
+        const isAlreadyLeft = baseEq.leftHandWeapon === slot.weaponId;
+        if (isAlreadyRight || isAlreadyLeft) {
+          const nextDrawn = !actor.weaponsDrawn;
+          handleUpdateMini(actor.id, {
+            weaponsDrawn: nextDrawn,
+            actionAnim: { kind: 'sheath', seq: Date.now() },
+          });
+          showPickupBanner(nextDrawn ? `⚔️ Sacou ${slot.name}` : `🛡️ Guardou ${slot.name}`);
+          return;
+        }
+        const nextEq =
+          slot.kind === 'shield'
+            ? { ...baseEq, leftHandWeapon: slot.weaponId }
+            : { ...baseEq, rightHandWeapon: slot.weaponId };
+        handleUpdateMini(actor.id, {
+          modularEquipment: nextEq,
+          weaponsDrawn: true,
+          actionAnim: { kind: 'sheath', seq: Date.now() },
+        });
+        showPickupBanner(`⚔️ Equipou ${slot.name}`);
+        return;
+      }
+
+      if (slot.kind === 'consumable') {
+        const inv = actor.inventory || [];
+        const targetItem = inv.find((it) => it.id === slot.item.id && (it.quantity || 1) > 0);
+        if (!targetItem) return;
+        const nextInv = inv
+          .map((it) =>
+            it.id === targetItem.id ? { ...it, quantity: (it.quantity || 1) - 1 } : it
+          )
+          .filter((it) => (it.quantity || 0) > 0);
+        const heal = targetItem.healHp || 0;
+        const food = targetItem.foodValue || 0;
+        const water = targetItem.waterValue || 0;
+        const curSurvival = actor.survival || {
+          hunger: 100,
+          energy: 100,
+          hydration: 100,
+          lastUpdated: Date.now(),
+        };
+        const patch: Partial<MiniatureData> = {
+          inventory: nextInv,
+          actionAnim: { kind: 'consume', seq: Date.now(), drinkUrl: targetItem.modelUrl },
+          ...(heal > 0 ? { hp: Math.min(actor.maxHp || 30, (actor.hp || 0) + heal) } : {}),
+          ...(food > 0 || water > 0
+            ? {
+                survival: {
+                  ...curSurvival,
+                  hunger: Math.min(100, curSurvival.hunger + food),
+                  hydration: Math.min(100, (curSurvival.hydration ?? 100) + water),
+                  lastUpdated: Date.now(),
+                },
+              }
+            : {}),
+        };
+        handleUpdateMini(actor.id, patch);
+        const effects: string[] = [];
+        if (heal > 0) effects.push(`+${heal} PV`);
+        if (food > 0) effects.push(`+${food} Fome`);
+        if (water > 0) effects.push(`+${water} Água`);
+        showPickupBanner(`🧪 Usou ${targetItem.name}${effects.length ? ` (${effects.join(' · ')})` : ''}`);
+      }
+    },
+    [handleUpdateMini, showPickupBanner]
+  );
+
+  // Detecta Level Up real de qualquer Skill do personagem controlado e dispara banner + fanfarra
+  const activeHeroForSkills =
+    !inLobby && selectedMiniId && roomState.miniatures[selectedMiniId] && !roomState.miniatures[selectedMiniId].isPropOnly
+      ? roomState.miniatures[selectedMiniId]
+      : null;
+  useEffect(() => {
+    if (!activeHeroForSkills) {
+      prevSkillProgressRef.current = null;
+      return;
+    }
+    const prev = prevSkillProgressRef.current;
+    const nextProg = activeHeroForSkills.adventureProgress;
+    if (prev && prev.miniId === activeHeroForSkills.id) {
+      const ups = detectSkillLevelUps(prev.progress, nextProg);
+      if (ups.length > 0) {
+        const latest = ups[ups.length - 1];
+        setLevelUpBanner(latest);
+        audioSynth.playLevelUp();
+        if (levelUpTimerRef.current !== null) window.clearTimeout(levelUpTimerRef.current);
+        levelUpTimerRef.current = window.setTimeout(() => {
+          setLevelUpBanner(null);
+          levelUpTimerRef.current = null;
+        }, 4200);
+      }
+    }
+    prevSkillProgressRef.current = {
+      miniId: activeHeroForSkills.id,
+      progress: nextProg ? { ...nextProg } : undefined,
+    };
+  }, [activeHeroForSkills]);
+
+  // Desbloqueia o Web Audio no primeiro gesto do usuário para a paisagem sonora
+  // (passarinhos, fogueira, vento, água) iniciar automaticamente sem bloqueio do navegador.
+  useEffect(() => {
+    const unlockAudio = () => {
+      if (!audioSynth.muted) {
+        audioSynth.unlock();
+      }
+    };
+    window.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
+    window.addEventListener('keydown', unlockAudio, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio, true);
+      window.removeEventListener('keydown', unlockAudio, true);
+    };
+  }, []);
+
+  // Atalho Esc: abre o Menu do Jogo & Mixer de Áudio quando nenhum modal/ação está aberto
+  useEffect(() => {
+    if (inLobby) return;
+    const onEscapeMenu = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.repeat || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        showGameMenu ||
+        document.querySelector('[aria-modal="true"]') ||
+        npcTalk ||
+        adventureActivity ||
+        activePortalPrompt ||
+        portalPickState ||
+        contextMenu ||
+        localRuler ||
+        pendingAttack ||
+        sheetMiniId ||
+        combatBagMiniId ||
+        showSkillsModal ||
+        showGamepadHelp
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setShowGameMenu(true);
+    };
+    window.addEventListener('keydown', onEscapeMenu);
+    return () => window.removeEventListener('keydown', onEscapeMenu);
+  }, [
+    inLobby,
+    showGameMenu,
+    npcTalk,
+    adventureActivity,
+    activePortalPrompt,
+    portalPickState,
+    contextMenu,
+    localRuler,
+    pendingAttack,
+    sheetMiniId,
+    combatBagMiniId,
+    showSkillsModal,
+    showGamepadHelp,
+  ]);
+
+  // Atalho V no Modo Jogar: alterna instantaneamente entre 3ª Pessoa (Ombro) e 1ª Pessoa (estilo Skyrim)
+  useEffect(() => {
+    if (inLobby || toolMode !== 'game') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (e.key !== 'v' && e.key !== 'V') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      setPlayerPhotoMode(false);
+      setFollowCameraMode((prev) => {
+        const next = prev === 'first-person' ? 'shoulder' : 'first-person';
+        if (role === 'player') savePlayerCameraCookie(next);
+        return next;
+      });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [inLobby, toolMode, role]);
+
   // No modo Interagir (jogador) ou no modo Game (jogador/mestre), Enter
   // interage com camas/cadeiras/barris/itens/NPCs e G dá um gole na bebida na mão (em pé ou sentado!).
   useEffect(() => {
@@ -6203,6 +6453,8 @@ export default function App() {
       ) {
         return;
       }
+
+      if (document.querySelector('[aria-modal="true"]')) return;
 
       if (gathering && e.key !== 'Enter') return;
       if (toolModeRef.current === 'game' && gameHudMode === 'aiming') return;
@@ -7206,8 +7458,8 @@ export default function App() {
       <TabletopViewport
         roomState={sceneFilteredRoomState}
         role={role}
-        gmLayer={gmLayer}
-        showCollisionAreas={showCollisionAreas}
+        gmLayer={role === 'gm' ? gmLayer : 'all'}
+        showCollisionAreas={role === 'gm' && showCollisionAreas}
         userName={userName}
         userColor={userColor}
         isLobby={inLobby}
@@ -7282,6 +7534,7 @@ export default function App() {
         onMoveMini={handleMoveMini}
         localRollRef={localRollRef}
         imperativeMoveRef={viewportMoveRef}
+        compassTelemetryRef={compassTelemetryRef}
         onDeleteMini={handleDeleteMini}
         onPaintTile={handlePaintTile}
         onSculptStrokeStart={handleSculptStrokeStart}
@@ -7355,12 +7608,85 @@ export default function App() {
         );
       })()}
 
-      {!inLobby && !roomState.combat?.active && toolMode === 'game' && selectedMiniId && roomState.miniatures[selectedMiniId] && !roomState.miniatures[selectedMiniId].isPropOnly && (
-        <SurvivalHud mini={roomState.miniatures[selectedMiniId]} compact={gameHudMode !== 'ready'} />
+      {!inLobby && !roomState.combat?.active && toolMode === 'game' && selectedMiniId && roomState.miniatures[selectedMiniId] && !roomState.miniatures[selectedMiniId].isPropOnly && (() => {
+        const activeHero = roomState.miniatures[selectedMiniId];
+        const totalLvl = getTotalSkillLevel(activeHero.adventureProgress);
+        const curSceneName = roomState.scenes?.[viewSceneId]?.name;
+        const showHotbar = !hudDockOpen && !adventureActivity && !npcTalk && !gathering;
+        const canUseHotkeys =
+          showHotbar && !sheetMiniId && !showSkillsModal && !showGameMenu && gameHudMode !== 'busy';
+        return (
+          <>
+            <SkyrimCompass
+              telemetryRef={compassTelemetryRef}
+              miniatures={roomState.miniatures}
+              annotations={sceneFilteredRoomState.annotations}
+              activeSceneId={viewSceneId}
+              sceneName={curSceneName}
+              playerMiniId={activeHero.id}
+            />
+            <SurvivalHud mini={activeHero} compact={gameHudMode !== 'ready'} />
+            {showHotbar && (
+              <DragonwildsHotbar
+                actor={activeHero}
+                selectedSpell={selectedSpell}
+                hotkeysEnabled={canUseHotkeys}
+                onActivateSlot={(slot) => handleActivateHotbarSlot(activeHero, slot)}
+                onOpenBag={() =>
+                  setOpenBagRequest((prev) => ({ seq: (prev?.seq || 0) + 1, miniId: activeHero.id }))
+                }
+                onOpenSkills={() => setShowSkillsModal(true)}
+                totalSkillLevel={totalLvl}
+                compact={gameHudMode !== 'ready'}
+              />
+            )}
+          </>
+        );
+      })()}
+
+      {!inLobby && showSkillsModal && activeHeroForSkills && (
+        <SkillsModal actor={activeHeroForSkills} onClose={() => setShowSkillsModal(false)} />
       )}
 
+      {!inLobby && showGameMenu && (
+        <GameEscMenuModal
+          onClose={() => setShowGameMenu(false)}
+          muted={muted}
+          onToggleMute={handleToggleMute}
+          npcVoiceOn={npcVoiceOn}
+          npcVoiceSupported={npcTts.isSupported}
+          onToggleNpcVoice={handleToggleNpcVoice}
+          showBalloons={showBalloons}
+          onToggleBalloons={handleToggleBalloons}
+          hasActiveHero={Boolean(activeHeroForSkills)}
+          isGameMode={toolMode === 'game'}
+          followCameraMode={followCameraMode}
+          onToggleCamera={() => {
+            setPlayerPhotoMode(false);
+            setFollowCameraMode((prev) => {
+              const next = prev === 'first-person' ? 'shoulder' : 'first-person';
+              if (role === 'player') savePlayerCameraCookie(next);
+              return next;
+            });
+          }}
+          onOpenBag={
+            activeHeroForSkills
+              ? () =>
+                  setOpenBagRequest((prev) => ({
+                    seq: (prev?.seq || 0) + 1,
+                    miniId: activeHeroForSkills.id,
+                  }))
+              : undefined
+          }
+          onOpenSkills={activeHeroForSkills ? () => setShowSkillsModal(true) : undefined}
+          onOpenHelp={() => setOpenHelpRequest((n) => n + 1)}
+        />
+      )}
+
+      {levelUpBanner && <LevelUpBanner event={levelUpBanner} />}
+
       {pickupBanner && (
-        <div className="pointer-events-none fixed left-1/2 top-20 z-[70] -translate-x-1/2 rounded-full border border-emerald-400/70 bg-[#0d1614]/95 px-4 py-1.5 text-xs font-semibold text-emerald-200 shadow-xl">
+        <div className="dw-top-toast pointer-events-none fixed left-1/2 z-[70] -translate-x-1/2 rounded-full border border-emerald-400/70 bg-[#0d1614]/95 px-4 py-1.5 text-xs font-semibold text-emerald-200 shadow-xl">
           🎒 {pickupBanner}
         </div>
       )}
@@ -7476,7 +7802,7 @@ export default function App() {
 
       {/* Indicador discreto quando há um controle de videogame conectado */}
       {!inLobby && gamepadStatus.connected && (toolMode !== 'game' || gameHudMode === 'ready') && (
-        <div className="fixed left-4 bottom-16 z-[52] flex flex-col items-start gap-2">
+        <div className="fixed left-4 bottom-4 z-[52] flex flex-col items-start gap-2">
           {showGamepadHelp && (
             <div className="w-[min(20rem,calc(100vw-2rem))] max-h-[65dvh] overflow-y-auto rounded-xl border border-[#c4a363]/55 bg-[#10141c]/95 p-3 text-[11px] text-[#e8ddc2] shadow-2xl">
               <div className="mb-2 flex items-center justify-between border-b border-stone-700/70 pb-1.5">
@@ -7769,10 +8095,10 @@ export default function App() {
           aiRoomState={sceneFilteredRoomState}
           connected={connected}
           role={role}
-          gmLayer={gmLayer}
-          onSetGmLayer={setGmLayer}
-          showCollisionAreas={showCollisionAreas}
-          onSetShowCollisionAreas={setShowCollisionAreas}
+          gmLayer={role === 'gm' ? gmLayer : 'all'}
+          onSetGmLayer={role === 'gm' ? handleSetGmLayer : undefined}
+          showCollisionAreas={role === 'gm' && showCollisionAreas}
+          onSetShowCollisionAreas={handleSetShowCollisionAreas}
           onPaintTile={handlePaintTile}
           onApplyAiScenario={handleApplyAiScenario}
           onApplyAiSheet={handleApplyAiSheet}
@@ -7855,6 +8181,11 @@ export default function App() {
               return next;
             });
           }}
+          openBagRequest={openBagRequest}
+          openHelpRequest={openHelpRequest}
+          onOpenGameMenu={() => setShowGameMenu(true)}
+          onDockOpenChange={setHudDockOpen}
+          onOpenSkills={() => setShowSkillsModal(true)}
           onToggleMute={handleToggleMute}
           npcVoiceOn={npcVoiceOn}
           npcVoiceSupported={npcTts.isSupported}

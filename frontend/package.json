@@ -7,8 +7,9 @@
     "build": "next build",
     "start": "next start -p 3000",
     "lint": "next lint",
-    "predev": "node scripts/prepare-world.mjs",
-    "prebuild": "node scripts/prepare-world.mjs"
+    "sync-sfx": "node scripts/sync-sfx-manifest.mjs",
+    "predev": "node scripts/prepare-world.mjs && node scripts/sync-sfx-manifest.mjs",
+    "prebuild": "node scripts/prepare-world.mjs && node scripts/sync-sfx-manifest.mjs"
   },
   "dependencies": {
     "clsx": "^2.1.1",

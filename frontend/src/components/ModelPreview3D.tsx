@@ -472,6 +472,7 @@ export const ModelPreview3D: React.FC<ModelPreview3DProps> = ({
     const animate = (time: number) => {
       if (cancelled) return;
       animId = requestAnimationFrame(animate);
+      if (renderer.domElement.parentElement !== host) return;
       const dtMs = time - lastRenderTime;
       if (dtMs < 33) return; // Cap previews at ~30 FPS to save GPU
       lastRenderTime = time;

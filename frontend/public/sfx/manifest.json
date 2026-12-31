@@ -1,0 +1,28 @@
+{
+  "ambient": {
+    "forestDay": null,
+    "nightCrickets": null,
+    "rainStorm": null,
+    "riverWater": null,
+    "campfireLoop": null,
+    "birds": []
+  },
+  "actions": {
+    "miningHit": [],
+    "miningBreak": [],
+    "swordSwing": [],
+    "swordHit": [],
+    "axeHit": [],
+    "woodHit": [],
+    "swordDraw": [],
+    "swordSheath": [],
+    "bowDraw": [],
+    "bowRelease": [],
+    "arrowHit": [],
+    "waterSplash": [],
+    "anvilForge": [],
+    "roastSizzle": [],
+    "forageRustle": [],
+    "coins": []
+  }
+}

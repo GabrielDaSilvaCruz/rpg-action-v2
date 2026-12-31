@@ -1,6 +1,7 @@
 import type {
   BaseStyle,
   FootprintSize,
+  InventoryItem,
   MiniFinish,
   ModelFormat,
   ModularEquipmentConfig,
@@ -687,6 +688,57 @@ export function getCatalogPreviewUrl(item: CuratedAssetItem): string {
     return '/ui/relics/arrow_skull.webp';
   }
   return `/ui/catalog/${item.id}.webp`;
+}
+
+/**
+ * Resolve uma imagem `.webp` de preview para itens do inventário, hotbar e loja/forja.
+ */
+export function getInventoryItemPreviewUrl(
+  item: Pick<InventoryItem, 'name' | 'kind' | 'weaponId' | 'armorPatch' | 'modelUrl'>
+): string | undefined {
+  if (item.weaponId && WEAPON_ICON_BY_ID[item.weaponId]) {
+    return WEAPON_ICON_BY_ID[item.weaponId];
+  }
+  const patch = item.armorPatch;
+  if (patch) {
+    if (patch.capeStyle && patch.capeStyle !== 'none') {
+      return `/ui/capes/${patch.capeStyle}.webp`;
+    }
+    if (patch.regalia && ['sun', 'skull', 'frost', 'obsidian', 'eclipse'].includes(patch.regalia)) {
+      return `/ui/armor/${patch.regalia}.webp`;
+    }
+    if (patch.torso === 'short' && patch.tunicTint) {
+      const outfitMatch = summerOutfits.find((o) => o.patch.tunicTint === patch.tunicTint);
+      if (outfitMatch) return `/ui/outfits/${outfitMatch.id}.webp`;
+    }
+    if (patch.torso === 'ranger') {
+      return '/ui/catalog/q-item-armor-ranger.webp';
+    }
+  }
+  if (item.modelUrl) {
+    if (item.modelUrl.includes('arrow_skull')) return '/ui/relics/arrow_skull.webp';
+    if (item.modelUrl.includes('pickaxe_bronze')) return '/ui/weapons/pickaxe_bronze.webp';
+    const byUrl = CURATED_3D_CATALOG.find((c) => c.url === item.modelUrl);
+    if (byUrl) return getCatalogPreviewUrl(byUrl);
+  }
+  const lower = (item.name || '').toLowerCase();
+  if (/flecha/.test(lower)) return '/ui/relics/arrow_skull.webp';
+  if (/picareta/.test(lower)) return '/ui/weapons/pickaxe_bronze.webp';
+  if (/poção de vida|pocao de vida|elixir de vida/.test(lower)) return '/ui/catalog/q-item-potion-hp.webp';
+  if (/poção de mana|pocao de mana|elixir/.test(lower)) return '/ui/catalog/q-item-potion-mp.webp';
+  if (/moeda|ouro/.test(lower)) return '/ui/catalog/q-item-coins-50.webp';
+  if (/cerveja|hidromel|caneca/.test(lower)) return '/ui/catalog/q-item-beer-mug.webp';
+  if (/vinho|cálice|calice/.test(lower)) return '/ui/catalog/q-item-wine-chalice.webp';
+  if (/peixe|salmão|salmao|truta|carpa|betta/.test(lower)) return '/ui/catalog/proc-fish-basket.webp';
+  if (/ave|pena|pássaro|passaro/.test(lower)) return '/ui/catalog/ambient-birds.webp';
+  if (/minério|minerio|ferro|pedra/.test(lower)) return '/ui/catalog/q-nature-rock-1.webp';
+  if (/madeira|tábua|tabua|lenha/.test(lower)) return '/ui/catalog/q-tavern-crate-wood.webp';
+  if (/fruta|amora|maçã|maca/.test(lower)) return '/ui/catalog/q-tavern-barrel-apples.webp';
+  if (/isca|minhoca|vara/.test(lower)) return '/ui/catalog/proc-fishing-rod.webp';
+  if (item.kind === 'potion_hp') return '/ui/catalog/q-item-potion-hp.webp';
+  if (item.kind === 'potion_mp') return '/ui/catalog/q-item-potion-mp.webp';
+  if (item.kind === 'coins') return '/ui/catalog/q-item-coins-50.webp';
+  return undefined;
 }
 
 export function loadCatalogOverrides(): Record<string, CatalogHomologationOverride> {

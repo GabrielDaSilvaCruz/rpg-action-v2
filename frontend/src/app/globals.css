@@ -569,15 +569,15 @@ span.rounded-full:not(.w-1\.5):not(.w-2):not(.w-2\.5):not(.w-3):not(.h-1\.5):not
 }
 
 /* A mira e a interação ocupam o mesmo espaço, abaixo do centro da câmera,
-   respeitando a altura medida do topo e do painel inferior quando aberto. */
+   respeitando a altura medida do topo, bússola, hotbar e painel inferior quando aberto. */
 .game-action-slot {
   --action-slot-height: 74px;
   left: 50%;
   top: max(
-    calc(var(--hud-top-height, 68px) + 12px),
+    calc(max(var(--hud-top-height, 68px), var(--hud-compass-bottom, 56px)) + 12px),
     min(
       calc(50% + clamp(44px, 13dvh, 130px)),
-      calc(100dvh - var(--hud-dock-height, 56px) - var(--action-slot-height))
+      calc(100dvh - var(--hud-dock-height, 56px) - var(--hud-hotbar-height, 0px) - var(--action-slot-height))
     )
   );
   transform: translateX(-50%);
@@ -645,10 +645,10 @@ span.rounded-full:not(.w-1\.5):not(.w-2):not(.w-2\.5):not(.w-3):not(.h-1\.5):not
   .game-action-slot {
     --action-slot-height: 64px;
     top: max(
-      calc(var(--hud-top-height, 56px) + 8px),
+      calc(max(var(--hud-top-height, 56px), var(--hud-compass-bottom, 48px)) + 8px),
       min(
         calc(50% + 36px),
-        calc(100dvh - var(--hud-dock-height, 44px) - var(--action-slot-height))
+        calc(100dvh - var(--hud-dock-height, 44px) - var(--hud-hotbar-height, 0px) - var(--action-slot-height))
       )
     );
   }
@@ -737,6 +737,40 @@ span.rounded-full:not(.w-1\.5):not(.w-2):not(.w-2\.5):not(.w-3):not(.h-1\.5):not
 @media (max-width: 1680px) {
   :root[data-hud-dock-open="true"] .voice-video-dock {
     bottom: calc(var(--hud-dock-height, 0px) + 0.5rem);
+  }
+}
+
+/* ===== Dragonwilds / Skyrim HUD Layout Harmony ===== */
+.dw-compass {
+  top: 0.625rem;
+  transition: top 160ms ease;
+}
+
+@media (max-width: 1380px) {
+  .dw-compass {
+    top: calc(var(--hud-top-height, 64px) + 0.35rem);
+  }
+}
+
+.dw-top-toast {
+  top: calc(max(var(--hud-top-height, 56px), var(--hud-compass-bottom, 56px)) + 0.75rem);
+  transition: top 160ms ease;
+}
+
+.dw-hotbar {
+  bottom: calc(var(--hud-dock-height, 44px) + 0.5rem);
+  transition: bottom 160ms ease, opacity 180ms ease;
+}
+
+@media (max-width: 1120px) {
+  :root[data-hud-hotbar-open="true"] .voice-video-dock {
+    bottom: calc(var(--hud-dock-height, 44px) + var(--hud-hotbar-height, 64px) + 0.75rem);
+  }
+}
+
+@media (min-width: 741px) and (min-height: 501px) and (max-width: 1200px) {
+  :root[data-hud-hotbar-open="true"] .survival-hud {
+    bottom: calc(var(--hud-dock-height, 44px) + var(--hud-hotbar-height, 64px) + 0.75rem);
   }
 }
 

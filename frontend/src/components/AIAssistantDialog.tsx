@@ -1038,7 +1038,7 @@ export const AIAssistantDialog: React.FC<AIAssistantDialogProps> = ({
                       ))}
                     </div>
                     <p className="text-[10px] leading-relaxed text-sky-300/80">
-                      Uso automático: <strong>Ollama Local (grátis e ilimitado)</strong> é priorizado nas falas dos NPCs quando online; <strong>Groq</strong> e os demais provedores entram como reserva; <strong>Google Gemini</strong> é priorizado no Mapear Rig (4 Fotos).
+                      Uso automático: <strong>Ollama Local (grátis e ilimitado)</strong> é priorizado nas falas dos NPCs quando online; <strong>Groq</strong> e os demais provedores entram como reserva.
                     </p>
                     {editProvider === 'ollama' ? (
                       <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 p-2.5 text-[11px] text-emerald-200 space-y-1.5">

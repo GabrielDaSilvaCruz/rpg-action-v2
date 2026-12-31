@@ -1,5 +1,6 @@
 import { apiUrl } from './backendUrl';
 import { audioSynth, SoundPosition } from '../engine/audioSynth';
+import { getAudioSettings, subscribeAudioSettings } from './audioSettings';
 
 /*
  * Voz dos NPCs: lê em voz alta a fala do balão.
@@ -255,9 +256,13 @@ class NpcTts {
     this.resolvePosition = fn;
   }
 
-  /** Volume da fala conforme a distância até o jogador (gritos vão mais longe). */
+  /** Volume da fala conforme a distância até o jogador e os controles de áudio (Geral × Vozes). */
   private volumeFor(item: QueueItem): number {
-    const base = item.shout ? 1 : 0.9;
+    if (this.muted) return 0;
+    const mixer = getAudioSettings();
+    const voiceScale = mixer.master * mixer.voices;
+    if (voiceScale <= 0.001) return 0;
+    const base = (item.shout ? 1 : 0.9) * voiceScale;
     const pos = this.resolvePosition?.(item.miniId) || null;
     if (!pos) return base;
     const g = audioSynth.distanceGain({ ...pos, y: (pos.y ?? 0) + 1.5 });
@@ -272,6 +277,11 @@ class NpcTts {
       saved = null;
     }
     this.enabled = saved === null ? true : saved === '1';
+    subscribeAudioSettings(() => {
+      if (this.current?.audio) {
+        this.current.audio.volume = Math.min(1, Math.max(0, this.volumeFor(this.current)));
+      }
+    });
   }
 
   get isSupported() {

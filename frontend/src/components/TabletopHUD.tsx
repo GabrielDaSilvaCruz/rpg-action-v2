@@ -21,7 +21,6 @@ import {
   Crown,
   Database,
   Dices,
-  Disc,
   Eraser,
   Eye,
   EyeOff,
@@ -32,7 +31,6 @@ import {
   FolderPlus,
   Globe,
   Hammer,
-  Image as ImageIcon,
   Layers,
   Lock,
   LogOut,
@@ -53,12 +51,12 @@ import {
   ScrollText,
   Shield,
   Skull,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Swords,
   Target,
   Gamepad2,
-  Bone,
   Trash2,
   Undo2,
   Upload,
@@ -104,12 +102,9 @@ import {
   SculptBrush,
 } from './TabletopViewport';
 import {
-  fetchAssetBuffer,
   clearUnusedModelCache,
 } from '../engine/modelNormalizer';
-import { uploadImageFileAsTazoAsset } from '../engine/tazoTokenBuilder';
 import { buildVendorNpcTemplate } from '../utils/vendorDialogues';
-import { RigMapperModal } from './RigMapperModal';
 import { createCustomHero, CUSTOM_HERO_TEMPLATE } from '../utils/customHero';
 import { ModularCustomizerModal } from './ModularCustomizerModal';
 import { canWearOutfit } from '../engine/outfits';
@@ -134,7 +129,6 @@ import {
   saveCatalogOverride,
 } from '../utils/assetCatalog';
 import { MEASURE_RULES, calculateGridDistance } from '../utils/distanceRules';
-import { shouldUseHumanoidRig } from '../utils/humanoidRig';
 import {
   RPG_MUSIC_PRESETS,
   RpgMusicTrack,
@@ -223,6 +217,11 @@ interface TabletopHUDProps {
   onTogglePlayerPhotoMode?: () => void;
   onCapturePhoto?: () => void;
   onChangeFollowCamera?: (mode: FollowCameraMode) => void;
+  openBagRequest?: { seq: number; miniId: string } | null;
+  openHelpRequest?: number;
+  onOpenGameMenu?: () => void;
+  onDockOpenChange?: (open: boolean) => void;
+  onOpenSkills?: () => void;
   onToggleMute: () => void;
   npcVoiceOn?: boolean;
   npcVoiceSupported?: boolean;
@@ -290,20 +289,6 @@ interface TabletopHUDProps {
   onMoveMiniToScene?: (miniId: string, sceneId: string, targetX?: number, targetZ?: number) => void;
   onGatherAllToScene?: (sceneId: string) => void;
 }
-
-interface GoogleDriveAssetItem {
-  id: string;
-  name: string;
-  mimeType: string;
-  size: number | null;
-  path: string;
-  url: string;
-  anchorsFileId?: string;
-  rigFileId?: string;
-}
-
-const CHARACTER_DRIVE_FOLDER_URL =
-  'https://drive.google.com/drive/folders/1TnSmdAVE1As-2vt0EhdfptsGWViDxFSA?usp=drive_link';
 
 const TERRAINS: {
   id: TerrainKind;
@@ -503,6 +488,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
   onTogglePlayerPhotoMode,
   onCapturePhoto,
   onChangeFollowCamera,
+  openBagRequest = null,
+  openHelpRequest = 0,
+  onOpenGameMenu,
+  onDockOpenChange,
+  onOpenSkills,
   onToggleMute,
   npcVoiceOn,
   npcVoiceSupported,
@@ -579,6 +569,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
   const [showTerrainModal, setShowTerrainModal] = useState(false);
   const [showCatalogModal, setShowCatalogModal] = useState(false);
   const [quickActivityOpen, setQuickActivityOpen] = useState(false);
+  const [gameLayerMenuOpen, setGameLayerMenuOpen] = useState(false);
+  const gameLayerMenuRef = useRef<HTMLDivElement | null>(null);
   const [showSceneObjectsModal, setShowSceneObjectsModal] = useState(false);
   const [showMusicLibraryModal, setShowMusicLibraryModal] = useState(false);
   const [showAdjustSizeModal, setShowAdjustSizeModal] = useState(false);
@@ -609,6 +601,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
       }
       root.dataset.hudDockOpen = dockCollapsed ? 'false' : 'true';
     };
+    onDockOpenChange?.(!dockCollapsed);
     syncMetrics();
     const rafId = window.requestAnimationFrame(syncMetrics);
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncMetrics) : null;
@@ -625,7 +618,13 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
       root.style.removeProperty('--hud-dock-height');
       delete root.dataset.hudDockOpen;
     };
-  }, [dockCollapsed, role, toolMode, gmTab]);
+  }, [dockCollapsed, role, toolMode, gmTab, onDockOpenChange]);
+
+  useEffect(() => {
+    return () => {
+      onDockOpenChange?.(false);
+    };
+  }, [onDockOpenChange]);
 
   // Posiciona o menu "Locais" em portal acima do botão (evita recorte do overflow do dock).
   useEffect(() => {
@@ -643,7 +642,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
     };
     updatePos();
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setQuickActivityOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setQuickActivityOpen(false);
+      }
     };
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
@@ -652,14 +655,41 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
       setQuickActivityOpen(false);
     };
     window.addEventListener('resize', updatePos);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('pointerdown', onPointerDown, true);
     return () => {
       window.removeEventListener('resize', updatePos);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('pointerdown', onPointerDown, true);
     };
   }, [quickActivityOpen, dockCollapsed]);
+
+  useEffect(() => {
+    if (role !== 'gm' || toolMode !== 'game') {
+      setGameLayerMenuOpen(false);
+    }
+  }, [role, toolMode]);
+
+  useEffect(() => {
+    if (!gameLayerMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setGameLayerMenuOpen(false);
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (gameLayerMenuRef.current?.contains(e.target as Node)) return;
+      setGameLayerMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [gameLayerMenuOpen]);
   const [catalogFilter, setCatalogFilter] = useState<'all' | 'scenery' | 'capes' | 'armor' | 'outfits' | CatalogCategory>('all');
   const { allMinis, charCount, propCount, controllableMinis, myMini } = useMemo(() => {
     const minis = Object.values(roomState?.miniatures || {});
@@ -711,10 +741,14 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
   useEffect(() => {
     if (!activePortalPrompt || !onCancelPortalTeleport) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancelPortalTeleport();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onCancelPortalTeleport();
+      }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [activePortalPrompt, onCancelPortalTeleport]);
 
   useEffect(() => {
@@ -748,7 +782,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
   const [diceModifier, setDiceModifier] = useState<number>(0);
   const [showDiceLog, setShowDiceLog] = useState(false);
   const [showAIAssistant, setShowAIAssistant] = useState(false);
-  const [rigMapperMiniId, setRigMapperMiniId] = useState<string | null>(null);
   const [modularCustomizerMiniId, setModularCustomizerMiniId] = useState<string | null>(null);
   const [inventoryMiniId, setInventoryMiniId] = useState<string | null>(null);
   const [customCreation, setCustomCreation] = useState<{
@@ -764,6 +797,19 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
   const [overwriteScenarioId, setOverwriteScenarioId] = useState('');
   const [showScenarioManagerModal, setShowScenarioManagerModal] = useState(false);
   const [showQuickHelpModal, setShowQuickHelpModal] = useState(false);
+
+  useEffect(() => {
+    if (!showQuickHelpModal && !showDiceLog) return;
+    const onEsc = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setShowQuickHelpModal(false);
+      setShowDiceLog(false);
+    };
+    window.addEventListener('keydown', onEsc, true);
+    return () => window.removeEventListener('keydown', onEsc, true);
+  }, [showQuickHelpModal, showDiceLog]);
   const [shortcutsCollapsed, setShortcutsCollapsed] = useState(false);
   const [catalogSearch, setCatalogSearch] = useState('');
   const [sheetSearch, setSheetSearch] = useState('');
@@ -777,41 +823,16 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
     setTimeout(() => setLibraryToast(null), 3000);
   };
 
-  // Monster & Hero-for-Player sheet creator state (GM)
-  const [newMonsterTplId, setNewMonsterTplId] = useState<string>(MONSTER_SHEET_TEMPLATES[0].id);
-  const [newMonsterAssetId, setNewMonsterAssetId] = useState<string>(
-    MONSTER_SHEET_TEMPLATES[0].catalogAssetId || 'goblin-shaman'
-  );
-  const [newMonsterName, setNewMonsterName] = useState('');
-  const [newMonsterTazoFile, setNewMonsterTazoFile] = useState<File | null>(null);
-  const [newMonsterTazoPreview, setNewMonsterTazoPreview] = useState<string | null>(null);
-  const [creatingMonsterTazo, setCreatingMonsterTazo] = useState(false);
-  const monsterTazoInputRef = useRef<HTMLInputElement | null>(null);
-
-  const [gmHeroTplId, setGmHeroTplId] = useState<string>(HERO_SHEET_TEMPLATES[0].id);
-  const [gmHeroOwner, setGmHeroOwner] = useState<string>('');
-  const [gmHeroName, setGmHeroName] = useState<string>('');
-  const [gmHeroTazoFile, setGmHeroTazoFile] = useState<File | null>(null);
-  const [creatingGmHeroTazo, setCreatingGmHeroTazo] = useState(false);
-  const gmHeroTazoInputRef = useRef<HTMLInputElement | null>(null);
-
-  // Alternativas ao ateliê para modelos prontos, arquivos e imagens.
+  // Escolha rápida de herói pronto do Catálogo Homologado (alternativa ao ateliê).
   const [showPlayerCreator, setShowPlayerCreator] = useState(false);
-  const [playerTokenMode, setPlayerTokenMode] = useState<'3d' | 'tazo'>('3d');
   const [playerCharName, setPlayerCharName] = useState('');
   const [playerHeroTplId, setPlayerHeroTplId] = useState<string>(HERO_SHEET_TEMPLATES[0].id);
   const [playerHeroAssetId, setPlayerHeroAssetId] = useState<string>(
     CURATED_3D_CATALOG[0]?.id || 'quaternius-knight'
   );
   const [playerHeroColor, setPlayerHeroColor] = useState<string>(userColor || '#0ea5e9');
-  const [playerCustomFile, setPlayerCustomFile] = useState<File | null>(null);
-  const [playerTazoFile, setPlayerTazoFile] = useState<File | null>(null);
-  const [playerTazoUrl, setPlayerTazoUrl] = useState('');
-  const [playerTazoPreview, setPlayerTazoPreview] = useState<string | null>(null);
   const [playerCreating, setPlayerCreating] = useState(false);
   const [playerCreateError, setPlayerCreateError] = useState<string | null>(null);
-  const playerFileInputRef = useRef<HTMLInputElement | null>(null);
-  const playerImageInputRef = useRef<HTMLInputElement | null>(null);
   const [cacheNotice, setCacheNotice] = useState<string | null>(null);
 
   // YouTube Music DJ state (GM)
@@ -820,15 +841,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
   const [customTracks, setCustomTracks] = useState<RpgMusicTrack[]>([]);
   const [loadingYtInfo, setLoadingYtInfo] = useState(false);
   const [musicError, setMusicError] = useState<string | null>(null);
-
-  // Drive catalog cache state
-  const [driveAssets, setDriveAssets] = useState<GoogleDriveAssetItem[]>([]);
-  const [driveAssetCache, setDriveAssetCache] = useState<
-    Record<string, { assetId: string; name: string; format: ModelFormat }>
-  >({});
-  const [loadingDriveAssetId, setLoadingDriveAssetId] = useState<string | null>(null);
-  const [refreshingDriveCatalog, setRefreshingDriveCatalog] = useState(false);
-  const [importError, setImportError] = useState<string | null>(null);
 
   const selectedMini = selectedMiniId ? roomState?.miniatures[selectedMiniId] || null : null;
   const selectedSceneId = selectedMini?.sceneId || activeSceneId || 'scene-default';
@@ -902,53 +914,33 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
     }
   }, [selectedAnnotationId]);
 
-  const refreshDriveCatalog = async (force = false) => {
-    if (refreshingDriveCatalog) return;
-    setRefreshingDriveCatalog(true);
-    try {
-      const res = await fetch(apiUrl('/api/assets/drive-folder'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: CHARACTER_DRIVE_FOLDER_URL, refresh: force }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { items?: GoogleDriveAssetItem[] };
-      if (res.ok && Array.isArray(data.items) && data.items.length > 0) {
-        setDriveAssets(data.items);
-        if (force) {
-          showToast(`Catálogo do Google Drive atualizado (${data.items.length} modelos).`);
-        }
-      }
-    } catch {
-      if (force) showToast('Falha ao atualizar lista do Google Drive.');
-    } finally {
-      setRefreshingDriveCatalog(false);
-    }
-  };
-
-  // Catálogo 3D exibe exclusivamente os novos personagens modulares Quaternius.
-
+  const lastOpenHelpSeqRef = useRef(0);
   useEffect(() => {
-    if (!showCatalogModal || !previewCatalogId.startsWith('gdrive:')) return;
-    const driveId = previewCatalogId.slice(7);
-    if (driveAssetCache[driveId] || loadingDriveAssetId) return;
-    const item = driveAssets.find((d) => d.id === driveId);
-    if (!item) return;
-    let cancelled = false;
-    setLoadingDriveAssetId(driveId);
-    downloadDriveAssetToStorage(item)
-      .catch(() => {
-        // Usuario pode tentar novamente pelo botao se falhar
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingDriveAssetId((cur) => (cur === driveId ? null : cur));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [showCatalogModal, previewCatalogId, driveAssets]);
+    if (!openHelpRequest || openHelpRequest === lastOpenHelpSeqRef.current) return;
+    lastOpenHelpSeqRef.current = openHelpRequest;
+    setShowQuickHelpModal(true);
+  }, [openHelpRequest]);
+
+  const lastOpenBagSeqRef = useRef(0);
+  useEffect(() => {
+    if (!openBagRequest || openBagRequest.seq === lastOpenBagSeqRef.current) return;
+    lastOpenBagSeqRef.current = openBagRequest.seq;
+    const activeId =
+      openBagRequest.miniId ||
+      selectedMiniId ||
+      (role === 'player'
+        ? Object.values(roomState?.miniatures || {}).find(
+            (m) => !m.isPropOnly && m.ownerName === userName
+          )?.id
+        : null);
+    if (activeId && roomState?.miniatures[activeId] && !roomState.miniatures[activeId].isPropOnly) {
+      setInventoryMiniId((prev) => (prev === activeId ? null : activeId));
+    }
+  }, [openBagRequest, selectedMiniId, role, roomState?.miniatures, userName]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       if (
         document.activeElement instanceof HTMLInputElement ||
         document.activeElement instanceof HTMLTextAreaElement ||
@@ -1006,156 +998,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
     setTimeout(() => setCopiedLink(false), 1800);
   };
 
-  const readFileBufferSafe = async (file: File): Promise<ArrayBuffer> => {
-    try {
-      return await file.arrayBuffer();
-    } catch {
-      return await new Promise<ArrayBuffer>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as ArrayBuffer);
-        reader.onerror = () =>
-          reject(
-            reader.error ||
-              new Error(
-                'O navegador perdeu permissão de leitura deste arquivo. Se ele estiver em uma pasta compactada (.zip) ou sem permissão, extraia para Documentos/Downloads e tente novamente.'
-              )
-          );
-        reader.readAsArrayBuffer(file);
-      });
-    }
-  };
-
-  const readApiError = (data: { error?: string; message?: string | string[] }, fallback: string) => {
-    if (Array.isArray(data.message)) return data.message.join(' ');
-    return data.message || data.error || fallback;
-  };
-
-  const downloadDriveAssetToStorage = async (item: GoogleDriveAssetItem) => {
-    const cached = driveAssetCache[item.id];
-    if (cached) return cached;
-    const res = await fetch(apiUrl('/api/assets/from-url'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: item.url, name: item.name }),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      assetId?: string;
-      name?: string;
-      format?: ModelFormat;
-      error?: string;
-      message?: string | string[];
-    };
-    if (!res.ok || !data.assetId || !data.format) {
-      throw new Error(readApiError(data, 'Falha ao baixar personagem do Google Drive.'));
-    }
-    const entry = {
-      assetId: data.assetId,
-      name: data.name || item.name,
-      format: data.format,
-    };
-    setDriveAssetCache((prev) => ({ ...prev, [item.id]: entry }));
-    return entry;
-  };
-
-  const spawnDriveCatalogAsset = async (
-    driveItem: GoogleDriveAssetItem,
-    displayName: string,
-    overrideFinish?: MiniFinish,
-    isMonster = false
-  ) => {
-    setImportError(null);
-    setLoadingDriveAssetId(driveItem.id);
-    try {
-      const { assetId, name, format } = await downloadDriveAssetToStorage(driveItem);
-      const spawnX = hoverInfo ? Math.round(hoverInfo.x) : 7;
-      const spawnZ = hoverInfo ? Math.round(hoverInfo.z) : 8;
-      const newMini: MiniatureData = {
-        id: `mini-${crypto.randomUUID().slice(0, 8)}`,
-        name: displayName,
-        format,
-        assetId,
-        assetName: name,
-        x: spawnX,
-        z: spawnZ,
-        rotationY: Math.PI,
-        footprint: 1,
-        scaleMultiplier: 1,
-        fixZUp: false,
-        modelRotX: 0,
-        modelRotY: 0,
-        modelRotZ: 0,
-        showBase: true,
-        baseStyle: 'rune',
-        color: isMonster ? '#dc2626' : '#10b981',
-        finish: overrideFinish || 'original',
-        hp: isMonster ? 40 : 35,
-        maxHp: isMonster ? 40 : 35,
-        ownerName: isMonster ? '__GM__' : '',
-        isPropOnly: false,
-        collision: true,
-        collisionWidth: 1,
-        collisionDepth: 1,
-        autoRig: true,
-        sheet: createDefaultSheet(isMonster, displayName),
-      };
-      onCreateMini(newMini);
-      onSelectMini(newMini.id);
-      onSetToolMode('interact');
-      onCameraPreset('top');
-      setShowCatalogModal(false);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Erro ao baixar do Google Drive.');
-    } finally {
-      setLoadingDriveAssetId(null);
-    }
-  };
-
-  const applyDriveCatalogAssetToSelected = async (
-    driveItem: GoogleDriveAssetItem,
-    displayName: string,
-    overrideFinish?: MiniFinish
-  ) => {
-    if (!selectedMini) return;
-    setImportError(null);
-    setLoadingDriveAssetId(driveItem.id);
-    try {
-      const { assetId, name, format } = await downloadDriveAssetToStorage(driveItem);
-      onUpdateMini(selectedMini.id, {
-        format,
-        assetId,
-        assetName: name,
-        remoteUrl: undefined,
-        footprint: 1,
-        scaleMultiplier: 1,
-        fixZUp: false,
-        modelRotX: 0,
-        modelRotY: 0,
-        modelRotZ: 0,
-        showBase: true,
-        baseStyle: 'rune',
-        finish: overrideFinish || 'original',
-        isPropOnly: false,
-        collision: true,
-        collisionWidth: 1,
-        collisionDepth: 1,
-        autoRig: true,
-        rigConfig: undefined,
-      });
-      setShowCatalogModal(false);
-      showToast(`"${displayName}" aplicado em "${selectedMini.name}".`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Erro ao baixar do Google Drive.');
-    } finally {
-      setLoadingDriveAssetId(null);
-    }
-  };
-
   const spawnCatalogAsset = (
     item: CuratedAssetItem,
     overrideFinish?: MiniFinish,
     station?: { kind: AdventureStationKind; name: string }
   ) => {
-    setImportError(null);
     const offset = item.footprint % 2 === 0 ? 0.5 : 0;
     const isMonster = !item.isPropOnly && item.category === 'monster';
     const defaultSheet = item.isPropOnly
@@ -1249,7 +1096,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
 
   const applyCatalogAssetToSelected = (item: CuratedAssetItem, overrideFinish?: MiniFinish) => {
     if (!selectedMini) return;
-    setImportError(null);
     if (item.pickupItem?.armorPatch && !selectedMini.isPropOnly) {
       const url = selectedMini.remoteUrl || selectedMini.assetId;
       if (!isQuaterniusModularUrl(url)) {
@@ -1291,174 +1137,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
     setGmTab('scale');
   };
 
-  const handleCreateMonsterWithSheet = async () => {
-    const tpl =
-      MONSTER_SHEET_TEMPLATES.find((t) => t.id === newMonsterTplId) ||
-      MONSTER_SHEET_TEMPLATES[0];
-    const catItem =
-      getEffectiveCatalogItem(newMonsterAssetId) ||
-      (tpl.catalogAssetId && getEffectiveCatalogItem(tpl.catalogAssetId)) ||
-      getEffectiveCatalogItem('goblin-shaman') ||
-      CURATED_3D_CATALOG.find((c) => c.category === 'monster')!;
-
-    const offset = catItem.footprint % 2 === 0 ? 0.5 : 0;
-    const monsterName = (newMonsterName.trim() || tpl.label).slice(0, 32);
-
-    let format: ModelFormat = catItem.format;
-    let assetId: string = `cat:${catItem.id}`;
-    let assetName: string = catItem.name;
-    let remoteUrlField: string | undefined = catItem.url;
-    let fixZUp = catItem.fixZUp;
-    let showBase = catItem.showBase;
-    let finish: MiniFinish = catItem.finish || 'original';
-
-    if (newMonsterTazoFile) {
-      setCreatingMonsterTazo(true);
-      try {
-        const uploaded = await uploadImageFileAsTazoAsset(newMonsterTazoFile);
-        format = 'image';
-        assetId = uploaded.assetId;
-        assetName = uploaded.name;
-        remoteUrlField = undefined;
-        fixZUp = false;
-        showBase = false;
-        finish = 'original';
-      } catch (err) {
-        setImportError(err instanceof Error ? err.message : 'Falha ao enviar imagem do Tazo.');
-        setCreatingMonsterTazo(false);
-        return;
-      } finally {
-        setCreatingMonsterTazo(false);
-      }
-    }
-
-    const newMini: MiniatureData = {
-      id: `mini-${crypto.randomUUID().slice(0, 8)}`,
-      name: monsterName,
-      format,
-      assetId,
-      assetName,
-      remoteUrl: remoteUrlField,
-      x: 7 + offset,
-      z: 6 + offset,
-      rotationY: 0,
-      footprint: catItem.footprint,
-      scaleMultiplier: format === 'image' ? 1 : catItem.scaleMultiplier,
-      fixZUp,
-      modelRotX: format === 'image' ? 0 : catItem.modelRotX || 0,
-      modelRotY: format === 'image' ? 0 : catItem.modelRotY || 0,
-      modelRotZ: format === 'image' ? 0 : catItem.modelRotZ || 0,
-      showBase,
-      baseStyle: catItem.baseStyle,
-      color: format === 'image' ? '#ef4444' : catItem.color,
-      finish,
-      hp: tpl.suggestedHp,
-      maxHp: tpl.suggestedHp,
-      ownerName: '__GM__',
-      isPropOnly: false,
-      autoRig: format === 'image' ? false : catItem.autoRig,
-      rigConfig: format === 'image' ? null : catItem.rigConfig ?? undefined,
-      sheet: cloneSheet(tpl.sheet),
-    };
-    onCreateMini(newMini);
-    onSelectMini(newMini.id);
-    onSetToolMode('interact');
-    onCameraPreset('top');
-    clearUnusedModelCache({ ...roomState?.miniatures, [newMini.id]: newMini });
-    setNewMonsterName('');
-    setNewMonsterTazoFile(null);
-    if (newMonsterTazoPreview?.startsWith('blob:')) {
-      URL.revokeObjectURL(newMonsterTazoPreview);
-    }
-    setNewMonsterTazoPreview(null);
-    onOpenSheet(newMini.id);
-  };
-
-  const handleGmCreateHeroForPlayer = async () => {
-    const tpl =
-      HERO_SHEET_TEMPLATES.find((t) => t.id === gmHeroTplId) || HERO_SHEET_TEMPLATES[0];
-    const catItem =
-      (tpl.catalogAssetId && getEffectiveCatalogItem(tpl.catalogAssetId)) ||
-      getEffectiveCatalogItem('eirvana-barbarian') ||
-      CURATED_3D_CATALOG.find((c) => c.category === 'character')!;
-
-    const existingCount = Object.values(roomState?.miniatures || {}).length;
-    const spawnX = Math.max(1, Math.min(14, 5 + (existingCount % 6)));
-    const spawnZ = Math.max(1, Math.min(14, 9 + Math.floor(existingCount / 6)));
-    const charName = (gmHeroName.trim() || `${tpl.label.split(' ')[0]}`).slice(0, 32);
-
-    let format: ModelFormat = catItem.format;
-    let assetId: string = `cat:${catItem.id}`;
-    let assetName: string = catItem.name;
-    let remoteUrlField: string | undefined = catItem.url;
-    let fixZUp = catItem.fixZUp;
-    let showBase = catItem.showBase;
-    let finish: MiniFinish = catItem.finish;
-
-    if (gmHeroTazoFile) {
-      setCreatingGmHeroTazo(true);
-      try {
-        const uploaded = await uploadImageFileAsTazoAsset(gmHeroTazoFile);
-        format = 'image';
-        assetId = uploaded.assetId;
-        assetName = uploaded.name;
-        remoteUrlField = undefined;
-        fixZUp = false;
-        showBase = false;
-        finish = 'original';
-      } catch (err) {
-        setImportError(err instanceof Error ? err.message : 'Falha ao enviar imagem do Tazo.');
-        setCreatingGmHeroTazo(false);
-        return;
-      } finally {
-        setCreatingGmHeroTazo(false);
-      }
-    }
-
-    const newMini: MiniatureData = {
-      id: `mini-${crypto.randomUUID().slice(0, 8)}`,
-      name: charName,
-      format,
-      assetId,
-      assetName,
-      remoteUrl: remoteUrlField,
-      x: spawnX,
-      z: spawnZ,
-      rotationY: format === 'image' ? 0 : Math.PI,
-      footprint: catItem.footprint,
-      scaleMultiplier: format === 'image' ? 1 : catItem.scaleMultiplier,
-      fixZUp,
-      modelRotX: format === 'image' ? 0 : catItem.modelRotX || 0,
-      modelRotY: format === 'image' ? 0 : catItem.modelRotY || 0,
-      modelRotZ: format === 'image' ? 0 : catItem.modelRotZ || 0,
-      showBase,
-      baseStyle: catItem.baseStyle,
-      color: format === 'image' ? '#0ea5e9' : catItem.color,
-      finish,
-      hp: tpl.suggestedHp,
-      maxHp: tpl.suggestedHp,
-      ownerName: gmHeroOwner,
-      isPropOnly: false,
-      autoRig: format === 'image' ? false : catItem.autoRig,
-      rigConfig: format === 'image' ? null : catItem.rigConfig ?? undefined,
-      modularEquipment:
-        format === 'image'
-          ? null
-          : catItem.modularEquipment
-            ? { ...catItem.modularEquipment }
-            : undefined,
-      sheet: cloneSheet(tpl.sheet),
-    };
-    onCreateMini(newMini);
-    onSelectMini(newMini.id);
-    onSetToolMode('interact');
-    onCameraPreset('top');
-    clearUnusedModelCache({ ...roomState?.miniatures, [newMini.id]: newMini });
-    setGmHeroName('');
-    setGmHeroTazoFile(null);
-    onOpenSheet(newMini.id);
-  };
-
   const openHeroStudio = (equipment?: MiniatureData['modularEquipment']) => {
     const fromPlayerForm = role === 'player' && showPlayerCreator;
     setCustomCreation({
@@ -1474,185 +1152,12 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
     try {
       const tpl =
         HERO_SHEET_TEMPLATES.find((t) => t.id === playerHeroTplId) || HERO_SHEET_TEMPLATES[0];
-      let assetId = '';
-      let assetName = '';
-      let format: ModelFormat = 'glb';
-      let remoteUrlField: string | undefined;
-      let fixZUp = false;
-      let finish: MiniFinish = 'original';
-      let showBase = true;
-      let rotationY = 0;
-      let scaleMultiplier = 1;
-      let footprint: FootprintSize = 1;
-      let baseStyle: BaseStyle = 'rune';
-      let modelRotX = 0;
-      let modelRotY = 0;
-      let modelRotZ = 0;
-      let autoRig: boolean | undefined;
-      let rigConfig: MiniatureData['rigConfig'];
-      let modularEquipment: MiniatureData['modularEquipment'];
-      let aiDescription: string | undefined;
-
-      if (playerTokenMode === 'tazo') {
-        if (playerTazoFile) {
-          const uploaded = await uploadImageFileAsTazoAsset(playerTazoFile);
-          assetId = uploaded.assetId;
-          assetName = uploaded.name;
-        } else if (playerTazoUrl.trim()) {
-          if (!/^https?:\/\//i.test(playerTazoUrl.trim())) {
-            throw new Error('Informe uma URL HTTP/HTTPS valida para a imagem do Tazo.');
-          }
-          const res = await fetch(apiUrl('/api/assets/from-url'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: playerTazoUrl.trim() }),
-          });
-          const data = (await res.json().catch(() => ({}))) as {
-            assetId?: string;
-            name?: string;
-            format?: ModelFormat;
-            error?: string;
-          };
-          if (!res.ok || !data.assetId || data.format !== 'image') {
-            throw new Error(data.error || 'A URL informada nao retornou uma imagem PNG/JPG/WEBP valida.');
-          }
-          assetId = data.assetId;
-          assetName = data.name || 'tazo.png';
-        } else {
-          throw new Error('Escolha uma imagem (.PNG, .JPG, .WEBP) ou cole a URL para criar seu Tazo.');
-        }
-
-        format = 'image';
-        remoteUrlField = undefined;
-        fixZUp = false;
-        showBase = false;
-        finish = 'original';
-        rotationY = 0;
-        scaleMultiplier = 1;
-        footprint = 1;
-        modelRotX = 0;
-        modelRotY = 0;
-        modelRotZ = 0;
-        autoRig = false;
-        rigConfig = undefined;
-        aiDescription = undefined;
-      } else if (playerCustomFile) {
-        const ext = playerCustomFile.name.split('.').pop()?.toLowerCase() || '';
-        if (!['stl', 'obj', 'glb', 'gltf'].includes(ext)) {
-          throw new Error('Formato invalido. Use .STL, .OBJ, .GLB ou .GLTF.');
-        }
-        const readBlobAsBase64 = (blob: Blob) =>
-          new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => {
-              const str = String(reader.result || '');
-              resolve(str.includes(',') ? str.split(',')[1] : str);
-            };
-            reader.onerror = () => reject(new Error('Falha ao ler arquivo 3D no navegador.'));
-            reader.readAsDataURL(blob);
-          });
-        const CHUNK_SIZE = 3 * 1024 * 1024;
-        if (playerCustomFile.size > CHUNK_SIZE) {
-          const uploadId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-          const totalChunks = Math.ceil(playerCustomFile.size / CHUNK_SIZE);
-          let finalResult: { assetId?: string; name?: string } | null = null;
-          for (let i = 0; i < totalChunks; i += 1) {
-            const slice = playerCustomFile.slice(
-              i * CHUNK_SIZE,
-              Math.min(playerCustomFile.size, (i + 1) * CHUNK_SIZE)
-            );
-            const chunkBase64 = await readBlobAsBase64(slice);
-            const res = await fetch(apiUrl('/api/assets/chunk'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                uploadId,
-                chunkIndex: i,
-                totalChunks,
-                name: playerCustomFile.name,
-                format: ext,
-                dataBase64: chunkBase64,
-              }),
-            });
-            if (!res.ok) {
-              const errData = (await res.json().catch(() => ({}))) as {
-                error?: string;
-                message?: string | string[];
-              };
-              const detail = Array.isArray(errData.message)
-                ? errData.message.join(' ')
-                : errData.message || errData.error;
-              throw new Error(detail || `Falha ao enviar parte ${i + 1}/${totalChunks} do modelo 3D (HTTP ${res.status}).`);
-            }
-            finalResult = (await res.json()) as { assetId?: string; name?: string };
-          }
-          if (!finalResult?.assetId) {
-            throw new Error('Falha ao concluir envio do modelo 3D.');
-          }
-          assetId = finalResult.assetId;
-          assetName = finalResult.name || playerCustomFile.name;
-        } else {
-          const base64Payload = await readBlobAsBase64(playerCustomFile);
-          const res = await fetch(apiUrl('/api/assets'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              name: playerCustomFile.name,
-              format: ext,
-              dataBase64: base64Payload,
-            }),
-          });
-          if (!res.ok) {
-            const errData = (await res.json().catch(() => ({}))) as {
-              error?: string;
-              message?: string | string[];
-            };
-            const detail = Array.isArray(errData.message)
-              ? errData.message.join(' ')
-              : errData.message || errData.error;
-            throw new Error(detail || `Falha ao enviar modelo 3D (HTTP ${res.status}).`);
-          }
-          const uploaded = (await res.json()) as { assetId: string; name: string };
-          assetId = uploaded.assetId;
-          assetName = uploaded.name;
-        }
-        format = ext as ModelFormat;
-        remoteUrlField = undefined;
-        fixZUp = ext === 'stl';
-        finish = ext === 'glb' || ext === 'gltf' ? 'original' : 'stone';
-        footprint = 1;
-        baseStyle = 'rune';
-        modelRotX = 0;
-        modelRotY = 0;
-        modelRotZ = 0;
-        autoRig = undefined;
-        rigConfig = undefined;
-        aiDescription = undefined;
-      } else if (
+      const catItem =
         (playerHeroAssetId && getEffectiveCatalogItem(playerHeroAssetId)) ||
-        CURATED_3D_CATALOG[0]
-      ) {
-        const catItem =
-          getEffectiveCatalogItem(playerHeroAssetId) || CURATED_3D_CATALOG[0]!;
-        format = catItem.format;
-        assetId = `cat:${catItem.id}`;
-        assetName = catItem.name;
-        remoteUrlField = catItem.url;
-        fixZUp = catItem.fixZUp;
-        finish = catItem.finish;
-        showBase = catItem.showBase;
-        scaleMultiplier = catItem.scaleMultiplier;
-        footprint = catItem.footprint;
-        baseStyle = catItem.baseStyle;
-        modelRotX = catItem.modelRotX || 0;
-        modelRotY = catItem.modelRotY || 0;
-        modelRotZ = catItem.modelRotZ || 0;
-        autoRig = catItem.autoRig;
-        rigConfig = catItem.rigConfig ?? undefined;
-        modularEquipment = catItem.modularEquipment ? { ...catItem.modularEquipment } : undefined;
-        aiDescription = catItem.description;
-      } else {
-        throw new Error('Escolha um personagem no Catálogo 3D, envie um .GLB/.GLTF/.STL/.OBJ ou use uma imagem como Tazo.');
+        CURATED_3D_CATALOG.find((c) => c.category === 'character') ||
+        CURATED_3D_CATALOG[0];
+      if (!catItem) {
+        throw new Error('Escolha um personagem no Catálogo 3D Homologado.');
       }
 
       const existingCount = Object.values(roomState?.miniatures || {}).length;
@@ -1663,32 +1168,32 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
       const newMini: MiniatureData = {
         id: `mini-${crypto.randomUUID().slice(0, 8)}`,
         name: cleanName,
-        format,
-        assetId,
-        assetName,
-        remoteUrl: remoteUrlField,
+        format: catItem.format,
+        assetId: `cat:${catItem.id}`,
+        assetName: catItem.name,
+        remoteUrl: catItem.url,
         x: spawnX,
         z: spawnZ,
-        rotationY,
-        footprint,
-        scaleMultiplier,
-        fixZUp,
-        modelRotX,
-        modelRotY,
-        modelRotZ,
-        showBase,
-        baseStyle,
+        rotationY: 0,
+        footprint: catItem.footprint,
+        scaleMultiplier: catItem.scaleMultiplier,
+        fixZUp: catItem.fixZUp,
+        modelRotX: catItem.modelRotX || 0,
+        modelRotY: catItem.modelRotY || 0,
+        modelRotZ: catItem.modelRotZ || 0,
+        showBase: catItem.showBase,
+        baseStyle: catItem.baseStyle,
         color: playerHeroColor || userColor || '#0ea5e9',
-        finish,
+        finish: catItem.finish,
         hp: tpl.suggestedHp,
         maxHp: tpl.suggestedHp,
         ownerName: userName,
         ownerUid: firebaseUser?.uid,
         isPropOnly: false,
-        autoRig,
-        rigConfig,
-        modularEquipment,
-        aiDescription,
+        autoRig: catItem.autoRig,
+        rigConfig: catItem.rigConfig ?? undefined,
+        modularEquipment: catItem.modularEquipment ? { ...catItem.modularEquipment } : undefined,
+        aiDescription: catItem.description,
         sheet: {
           ...cloneSheet(tpl.sheet),
           isMonster: false,
@@ -1701,11 +1206,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
       onSetToolMode('interact');
       setShowPlayerCreator(false);
       setPlayerCharName('');
-      setPlayerCustomFile(null);
-      setPlayerTazoFile(null);
-      setPlayerTazoUrl('');
-      if (playerTazoPreview?.startsWith('blob:')) URL.revokeObjectURL(playerTazoPreview);
-      setPlayerTazoPreview(null);
       onOpenSheet(newMini.id);
     } catch (err) {
       setPlayerCreateError(
@@ -1946,6 +1446,19 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
               </button>
             )}
 
+            {/* Menu do Jogo & Mixer de Áudio (Esc) */}
+            {onOpenGameMenu && (
+              <button
+                type="button"
+                onClick={onOpenGameMenu}
+                title="Menu do Jogo e Mixer de Áudio (Esc)"
+                aria-label="Abrir menu do jogo e opções de som"
+                className="p-1 text-stone-300 hover:text-amber-300 transition-colors cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+              </button>
+            )}
+
             {/* Quick Help / Shortcuts */}
             <button
               type="button"
@@ -1971,7 +1484,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
             )}
           </div>
 
-          {/* Multi-Map Scene Selector Bar - Diretamente abaixo com o mesmo design do logo */}
+          {/* Multi-Map Scene Selector + Compact Synchronized YouTube Player — Row 2 Left (deixa o centro superior 100% livre para a Bússola) */}
+          <div className="flex flex-wrap items-center gap-1.5 max-w-full">
           <div className="dw-hud-pill pointer-events-auto flex items-center gap-1.5 px-2.5 py-1 text-xs overflow-x-auto max-w-full">
             {(() => {
               const currentScene = Object.values(scenes || {}).find(
@@ -2032,18 +1546,118 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
               </div>
             )}
           </div>
-        </div>
 
-        {/* Top-Center: Compact Synchronized YouTube Player */}
-        <YouTubeSyncPlayer
-          music={roomState?.music || null}
-          role={role}
-          onControlMusic={onControlMusic}
-          onOpenMusicTab={() => {
-            setDockCollapsed(false);
-            setGmTab('music');
-          }}
-        />
+          <YouTubeSyncPlayer
+            music={roomState?.music || null}
+            role={role}
+            onControlMusic={onControlMusic}
+            onOpenMusicTab={() => {
+              setDockCollapsed(false);
+              setGmTab('music');
+            }}
+          />
+
+          {/* Seletor compacto de camadas no Modo Jogar (exclusivo do Mestre; inicia sempre em Todas) */}
+          {role === 'gm' && onSetGmLayer && toolMode === 'game' && (
+            <div ref={gameLayerMenuRef} className="relative pointer-events-auto">
+              <button
+                type="button"
+                onClick={() => setGameLayerMenuOpen((open) => !open)}
+                aria-expanded={gameLayerMenuOpen}
+                title="Camadas do mapa (no Modo Jogar todas iniciam ativas; somente o Mestre pode alterar)"
+                className={`dw-hud-pill flex items-center gap-1.5 px-2.5 py-1 text-xs cursor-pointer transition-colors whitespace-nowrap ${
+                  gmLayer !== 'all' || showCollisionAreas
+                    ? 'border-amber-400/70 text-amber-200'
+                    : 'text-[#e8dcc2] hover:border-[#f5e2b5]/70 hover:text-[#fff6dc]'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="font-medium text-[11px]">
+                  {gmLayer === 'all'
+                    ? 'Camadas: Todas'
+                    : gmLayer === 'characters'
+                      ? 'Camada: Personagens'
+                      : 'Camada: Objetos'}
+                </span>
+                {showCollisionAreas && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-rose-400 shrink-0" aria-hidden="true" />
+                )}
+                <ChevronDown className="w-3 h-3 text-stone-400 shrink-0" />
+              </button>
+
+              {gameLayerMenuOpen && (
+                <div className="absolute left-0 top-full mt-1.5 z-50 w-56 rounded-xl border border-[#d9be83]/35 bg-[#0e1118]/98 p-2 shadow-2xl space-y-1">
+                  <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#b8ad97]">
+                    Camadas (Mestre)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSetGmLayer('all');
+                      setGameLayerMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                      gmLayer === 'all'
+                        ? 'bg-amber-600 text-stone-950 font-bold'
+                        : 'text-stone-200 hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <span>Todas as camadas</span>
+                    <span className="font-mono text-[10px] opacity-80">{charCount + propCount}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSetGmLayer('characters');
+                      setGameLayerMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                      gmLayer === 'characters'
+                        ? 'bg-sky-600 text-white font-bold'
+                        : 'text-stone-200 hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <span>🧙 Personagens</span>
+                    <span className="font-mono text-[10px] opacity-80">{charCount}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSetGmLayer('props');
+                      setGameLayerMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                      gmLayer === 'props'
+                        ? 'bg-emerald-600 text-stone-950 font-bold'
+                        : 'text-stone-200 hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <span>🧱 Objetos</span>
+                    <span className="font-mono text-[10px] opacity-80">{propCount}</span>
+                  </button>
+                  <div className="my-1 border-t border-stone-800" />
+                  <button
+                    type="button"
+                    onClick={() => onSetShowCollisionAreas(!showCollisionAreas)}
+                    aria-pressed={showCollisionAreas}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                      showCollisionAreas
+                        ? 'bg-rose-600 text-white font-bold'
+                        : 'text-stone-300 hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5">
+                      {showCollisionAreas ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                      <span>Colisões</span>
+                    </span>
+                    <span className="text-[10px] uppercase">{showCollisionAreas ? 'Visível' : 'Oculto'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          </div>
+        </div>
 
         {/* Top-Right: Camera Presets & Compact Smart Dice Roller */}
         <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 max-w-full ml-auto">
@@ -2065,14 +1679,14 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
                   : 'text-[#b8ad97] hover:text-[#fff3d2] hover:bg-white/[0.05]'
               }`}
             >
-              Tabuleiro
+              {role === 'gm' ? 'Modo Mestre' : 'Tabuleiro'}
             </button>
             <span className="h-4 w-px bg-[#d9be83]/25" aria-hidden="true" />
             <button
               type="button"
               onClick={() => onSetToolMode('game')}
               aria-pressed={toolMode === 'game'}
-              title="Modo Game · W/S para andar, A/D para girar e Shift para correr. Com arco ou magia, mire com o botão direito e segure e solte o esquerdo para disparar. Use 1–4 para trocar de magia."
+              title="Modo Jogar · W/S para andar, A/D para girar, Shift para correr, 1–8 para hotbar e V para alternar câmera."
               className={`flex items-center gap-1 px-2.5 py-1 rounded transition-colors cursor-pointer ${
                 toolMode === 'game'
                   ? 'bg-emerald-500/20 text-emerald-200 font-semibold'
@@ -2080,7 +1694,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
               }`}
             >
               <Gamepad2 className="w-3.5 h-3.5" />
-              Game
+              Jogar
             </button>
           </div>
 
@@ -2107,52 +1721,54 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
               </>
             )}
             {onChangeFollowCamera && !(role === 'player' && playerPhotoMode) && (
-              <>
+              toolMode === 'game' ? (
                 <button
                   type="button"
                   onClick={() =>
-                    onChangeFollowCamera(
-                      toolMode !== 'game' && followCameraMode === 'shoulder' ? 'none' : 'shoulder'
-                    )
+                    onChangeFollowCamera(followCameraMode === 'first-person' ? 'shoulder' : 'first-person')
                   }
-                  aria-pressed={followCameraMode === 'shoulder'}
-                  title={
-                    toolMode === 'game'
-                      ? 'Câmera no ombro: WASD para andar, Shift para correr e mouse direito para olhar'
-                      : 'Câmera no ombro (3ª pessoa) seguindo o personagem selecionado (clique novamente para voltar à câmera livre)'
-                  }
-                  className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
-                    followCameraMode === 'shoulder'
-                      ? 'bg-amber-500/25 text-amber-300 font-semibold'
-                      : 'text-stone-300 hover:text-white hover:bg-[#1f2633]'
-                  }`}
+                  title="Alternar câmera entre 3ª Pessoa (Ombro) e 1ª Pessoa (atalho V)"
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg text-amber-200 hover:bg-white/[0.06] transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  Ombro
+                  <span>{followCameraMode === 'first-person' ? '1ª Pessoa' : 'Ombro'}</span>
+                  <span className="dw-kbd text-[9px]">V</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangeFollowCamera(
-                      toolMode !== 'game' && followCameraMode === 'first-person'
-                        ? 'none'
-                        : 'first-person'
-                    )
-                  }
-                  aria-pressed={followCameraMode === 'first-person'}
-                  title={
-                    toolMode === 'game'
-                      ? 'Câmera em 1ª pessoa: WASD para andar, Shift para correr e mouse direito para olhar'
-                      : 'Câmera em 1ª pessoa pelos olhos do personagem (clique novamente para voltar à câmera livre)'
-                  }
-                  className={`px-2 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                    followCameraMode === 'first-person'
-                      ? 'bg-amber-500/25 text-amber-300 font-semibold'
-                      : 'text-stone-300 hover:text-white hover:bg-[#1f2633]'
-                  }`}
-                >
-                  1ª Pessoa
-                </button>
-              </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeFollowCamera(followCameraMode === 'shoulder' ? 'none' : 'shoulder')
+                    }
+                    aria-pressed={followCameraMode === 'shoulder'}
+                    title="Câmera no ombro (3ª pessoa) seguindo o personagem selecionado"
+                    className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                      followCameraMode === 'shoulder'
+                        ? 'bg-amber-500/25 text-amber-300 font-semibold'
+                        : 'text-stone-300 hover:text-white hover:bg-[#1f2633]'
+                    }`}
+                  >
+                    Ombro
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeFollowCamera(
+                        followCameraMode === 'first-person' ? 'none' : 'first-person'
+                      )
+                    }
+                    aria-pressed={followCameraMode === 'first-person'}
+                    title="Câmera em 1ª pessoa pelos olhos do personagem"
+                    className={`px-2 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                      followCameraMode === 'first-person'
+                        ? 'bg-amber-500/25 text-amber-300 font-semibold'
+                        : 'text-stone-300 hover:text-white hover:bg-[#1f2633]'
+                    }`}
+                  >
+                    1ª Pessoa
+                  </button>
+                </>
+              )
             )}
             {role === 'player' && onTogglePlayerPhotoMode && (
               <>
@@ -2187,7 +1803,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
             )}
           </div>
 
-          {/* Compact Smart Dice Roller */}
+          {/* Compact Smart Dice Roller (oculto no topo para jogadores no Modo Jogar para manter HUD limpo) */}
+          {(role === 'gm' || toolMode !== 'game') && (
           <div className="relative flex items-center">
             <div className="dw-hud-pill flex items-center p-0.5">
               <button
@@ -2339,12 +1956,16 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
               </div>
             )}
           </div>
+          )}
         </div>
       </div>
 
       {/* Modal / Painel Flutuante do Histórico de Rolagens */}
       {showDiceLog && (
-        <div className="dw-modal fixed top-14 right-4 w-88 max-w-[calc(100vw-2rem)] max-h-[75vh] z-50 flex flex-col pointer-events-auto animate-fade-in text-stone-200 overflow-hidden">
+        <div
+          style={{ top: 'calc(var(--hud-top-height, 60px) + 8px)' }}
+          className="dw-modal fixed right-4 w-88 max-w-[calc(100vw-2rem)] max-h-[72vh] z-[65] flex flex-col pointer-events-auto animate-fade-in text-stone-200 overflow-hidden"
+        >
           {/* Header */}
           <div className="dw-modal-header flex items-center justify-between px-3.5 py-2.5">
             <div className="flex items-center gap-2">
@@ -2652,6 +2273,18 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
                             <span>Bolsa{(selectedMini.inventory?.length || 0) > 0 ? ` (${selectedMini.inventory!.length})` : ''}</span>
                             <span className="dw-kbd hidden sm:inline-flex">I</span>
                           </button>
+
+                          {onOpenSkills && (
+                            <button
+                              type="button"
+                              onClick={onOpenSkills}
+                              title="Ver Habilidades & Níveis (Skills)"
+                              className="dw-btn flex items-center gap-1.5 px-3 py-1.5 text-[11px] cursor-pointer"
+                            >
+                              <Sparkles className="w-3.5 h-3.5 text-[#e8cf94]" />
+                              <span>Skills</span>
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -3321,7 +2954,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
                   </div>
                 )}
 
-                {/* GM Tab: Catálogo 3D e criação de heróis */}
+                {/* GM Tab: Catálogo 3D Homologado e criação de heróis */}
                 {gmTab === 'minis' && (
                   <div className="space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3337,7 +2970,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
                           className="dw-btn-primary flex items-center gap-1.5 px-4 py-1.5 text-xs cursor-pointer"
                         >
                           <Swords className="w-3.5 h-3.5" />
-                          <span>Catálogo 3D & Heróis</span>
+                          <span>Catálogo Homologado</span>
                         </button>
                         <button
                           type="button"
@@ -3349,12 +2982,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
                         </button>
                       </div>
                     </div>
-
-                    {importError && (
-                      <div className="text-xs text-rose-300 bg-rose-950/60 border border-rose-500/40 rounded-lg px-3 py-1.5">
-                        {importError}
-                      </div>
-                    )}
                   </div>
                 )}
 
@@ -3637,25 +3264,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
                             </button>
                           )}
 
-                          {role === 'gm' && !selectedMini.isPropOnly && (
-                            <button
-                              type="button"
-                              onClick={() => setRigMapperMiniId(selectedMini.id)}
-                              title="Abrir editor visual de Rig / Esqueleto 3D (estilo Mixamo/Meshy): posicione as juntas sobre o modelo e teste andar, correr e atacar"
-                              className={`flex items-center gap-1 px-2 py-1 text-xs rounded-lg border transition-colors cursor-pointer ${
-                                shouldUseHumanoidRig(selectedMini)
-                                  ? 'bg-sky-900/50 border-sky-500 text-sky-200'
-                                  : 'bg-[#181d27] border-stone-700 text-stone-300 hover:border-stone-500'
-                              }`}
-                            >
-                              <Bone className="w-3.5 h-3.5" />
-                              {selectedMini.rigConfig?.enabled
-                                ? 'Rig mapeado'
-                                : shouldUseHumanoidRig(selectedMini)
-                                  ? 'Rig humanoide'
-                                  : 'Mapear Rig'}
-                            </button>
-                          )}
                           {role === 'gm' && !selectedMini.isPropOnly && selectedMini.aiControlled && (
                             <span
                               title="Limite fixo aplicado pelo servidor a cada fala automática"
@@ -4446,6 +4054,20 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
                             </span>
                             <span className="dw-kbd hidden sm:inline-flex">I</span>
                           </button>
+                          {onOpenSkills && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectMini(m.id);
+                                onOpenSkills();
+                              }}
+                              title={`Ver Habilidades & Níveis de ${m.name}`}
+                              className="dw-btn flex items-center gap-1.5 px-2.5 py-1 text-[11px] cursor-pointer"
+                            >
+                              <Sparkles className="w-3.5 h-3.5 text-[#e8cf94]" />
+                              <span>Skills</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setModularCustomizerMiniId(m.id)}
@@ -4486,8 +4108,8 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
                       onClick={() => setShowPlayerCreator(v => !v)}
                       className="dw-btn flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer"
                     >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>Catálogo e importação</span>
+                      <Box className="w-3.5 h-3.5 text-[#e8cf94]" />
+                      <span>Catálogo homologado</span>
                     </button>
                   </div>
 
@@ -4626,37 +4248,9 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
                 {showPlayerCreator && (
                   <div className="p-2.5 bg-[#0c0f15] border border-emerald-500/40 rounded-lg space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-semibold text-emerald-300">
-                          Usar modelo pronto, arquivo 3D ou imagem
-                        </span>
-                        <div className="flex items-center gap-1 p-0.5 bg-[#161b24] border border-stone-700/80 rounded-lg">
-                          <button
-                            type="button"
-                            onClick={() => setPlayerTokenMode('3d')}
-                            className={`flex items-center gap-1 px-2 py-0.5 text-[11px] rounded-md cursor-pointer ${
-                              playerTokenMode === '3d'
-                                ? 'bg-amber-600 text-stone-950 font-semibold'
-                                : 'text-stone-300 hover:text-white'
-                            }`}
-                          >
-                            <Box className="w-3 h-3" />
-                            <span>Miniatura 3D</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPlayerTokenMode('tazo')}
-                            className={`flex items-center gap-1 px-2 py-0.5 text-[11px] rounded-md cursor-pointer ${
-                              playerTokenMode === 'tazo'
-                                ? 'bg-sky-500 text-stone-950 font-semibold'
-                                : 'text-stone-300 hover:text-white'
-                            }`}
-                          >
-                            <Disc className="w-3 h-3" />
-                            <span>Apenas Imagem (Tazo)</span>
-                          </button>
-                        </div>
-                      </div>
+                      <span className="text-xs font-semibold text-emerald-300">
+                        Escolher herói pronto do Catálogo Homologado
+                      </span>
                       <span className="text-[11px] text-stone-400">
                         A ficha abre assim que o personagem entra na mesa.
                       </span>
@@ -4691,155 +4285,45 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
                         ))}
                       </select>
 
-                      {playerTokenMode === 'tazo' ? (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <input
-                            ref={playerImageInputRef}
-                            type="file"
-                            accept=".png,.jpg,.jpeg,.webp"
-                            className="hidden"
-                            onChange={(e) => {
-                              const f = e.target.files?.[0];
-                              if (f) {
-                                if (playerTazoPreview?.startsWith('blob:')) {
-                                  URL.revokeObjectURL(playerTazoPreview);
-                                }
-                                setPlayerTazoFile(f);
-                                setPlayerTazoUrl('');
-                                setPlayerTazoPreview(URL.createObjectURL(f));
-                              }
-                              e.target.value = '';
-                            }}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => playerImageInputRef.current?.click()}
-                            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/50 rounded-lg text-sky-200 font-medium cursor-pointer"
-                          >
-                            <ImageIcon className="w-3.5 h-3.5 text-sky-400" />
-                            <span>
-                              {playerTazoFile ? playerTazoFile.name.slice(0, 18) : 'Escolher Imagem'}
-                            </span>
-                          </button>
+                      <select
+                        value={playerHeroAssetId}
+                        onChange={(e) => {
+                          setPlayerHeroAssetId(e.target.value);
+                          setPlayerCreateError(null);
+                        }}
+                        className="px-2.5 py-1.5 text-xs bg-[#161b24] border border-emerald-500/50 rounded-lg text-emerald-100 font-medium"
+                        title="Escolha um herói homologado ou clique em Personalizar Boneco ao lado!"
+                      >
+                        {CURATED_3D_CATALOG.filter((item) => item.category === 'character').map((item) => (
+                          <option key={item.id} value={item.id}>
+                            ⚔️ {item.name}
+                          </option>
+                        ))}
+                      </select>
 
-                          <input
-                            type="url"
-                            value={playerTazoUrl}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setPlayerTazoUrl(val);
-                              if (val.trim()) {
-                                setPlayerTazoFile(null);
-                                if (playerTazoPreview?.startsWith('blob:')) {
-                                  URL.revokeObjectURL(playerTazoPreview);
-                                }
-                                setPlayerTazoPreview(val.trim());
-                              } else {
-                                setPlayerTazoPreview(null);
-                              }
-                            }}
-                            placeholder="...ou cole link da imagem (.png/.jpg)"
-                            className="w-48 px-2.5 py-1.5 text-xs bg-[#161b24] border border-stone-700 rounded-lg text-stone-100 placeholder:text-stone-500 focus:outline-none focus:border-sky-500"
-                          />
+                      <button
+                        type="button"
+                        onClick={() => openHeroStudio(getEffectiveCatalogItem(playerHeroAssetId)?.modularEquipment)}
+                        className="flex items-center gap-1 px-2.5 py-1.5 text-xs bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/60 rounded-lg text-emerald-200 font-semibold cursor-pointer"
+                        title="Escolher raça, pele, cabelo, barba, roupa inicial e se começa sem armas"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Personalizar Boneco</span>
+                      </button>
 
-                          {playerTazoPreview && (
-                            <img
-                              src={playerTazoPreview}
-                              alt="Previa do Tazo"
-                              className="w-8 h-8 rounded-full object-cover border-2 bg-[#141923] shrink-0"
-                              style={{ borderColor: playerHeroColor }}
-                              onError={(e) => {
-                                (e.currentTarget as HTMLImageElement).style.display = 'none';
-                              }}
-                            />
-                          )}
-                        </div>
-                      ) : (
-                        <>
-                          <input
-                            ref={playerFileInputRef}
-                            type="file"
-                            accept=".stl,.obj,.glb,.gltf"
-                            className="hidden"
-                            onChange={async (e) => {
-                              const inputEl = e.currentTarget;
-                              const f = inputEl.files?.[0];
-                              if (!f) return;
-                              try {
-                                const buf = await readFileBufferSafe(f);
-                                setPlayerCustomFile(new File([buf], f.name, { type: f.type }));
-                                setPlayerCreateError(null);
-                              } catch (err) {
-                                const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
-                                setPlayerCreateError(
-                                  `Não foi possível ler o arquivo selecionado${detail}.`
-                                );
-                              } finally {
-                                inputEl.value = '';
-                              }
-                            }}
-                          />
-                          <select
-                            value={playerCustomFile ? '__custom__' : playerHeroAssetId}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              if (val !== '__custom__') {
-                                setPlayerHeroAssetId(val);
-                                setPlayerCustomFile(null);
-                                setPlayerCreateError(null);
-                              }
-                            }}
-                            className="px-2.5 py-1.5 text-xs bg-[#161b24] border border-emerald-500/50 rounded-lg text-emerald-100 font-medium"
-                            title="Escolha um boneco inicial ou clique em Personalizar Boneco ao lado!"
-                          >
-                            {CURATED_3D_CATALOG.filter((item) => item.category === 'character').map((item) => (
-                              <option key={item.id} value={item.id}>
-                                ⚔️ {item.name}
-                              </option>
-                            ))}
-                            {playerCustomFile && (
-                              <option value="__custom__">
-                                Arquivo: {playerCustomFile.name.slice(0, 22)}
-                              </option>
-                            )}
-                          </select>
-
-                          <button
-                            type="button"
-                            onClick={() => openHeroStudio(getEffectiveCatalogItem(playerHeroAssetId)?.modularEquipment)}
-                            className="flex items-center gap-1 px-2.5 py-1.5 text-xs bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/60 rounded-lg text-emerald-200 font-semibold cursor-pointer"
-                            title="Escolher raça, pele, cabelo, barba, roupa inicial e se começa sem armas"
-                          >
-                            <Sparkles className="w-3.5 h-3.5" />
-                            <span>Personalizar Boneco</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCatalogMode('player-character');
-                              setCatalogFilter('character');
-                              setPreviewCatalogId(playerHeroAssetId || CURATED_3D_CATALOG[0]?.id || '');
-                              setShowCatalogModal(true);
-                            }}
-                            className="flex items-center gap-1 px-2.5 py-1.5 text-xs bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/50 rounded-lg text-amber-200 font-medium cursor-pointer"
-                          >
-                            <Swords className="w-3.5 h-3.5" />
-                            <span>Catálogo 3D</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => playerFileInputRef.current?.click()}
-                            className="flex items-center gap-1 px-2.5 py-1.5 text-xs bg-[#181d27] hover:bg-[#222938] border border-stone-700 rounded-lg text-stone-300 cursor-pointer"
-                          >
-                            <Upload className="w-3.5 h-3.5 text-amber-400" />
-                            <span>
-                              {playerCustomFile ? playerCustomFile.name.slice(0, 18) : 'Enviar .GLB'}
-                            </span>
-                          </button>
-                        </>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCatalogMode('player-character');
+                          setCatalogFilter('character');
+                          setPreviewCatalogId(playerHeroAssetId || CURATED_3D_CATALOG[0]?.id || '');
+                          setShowCatalogModal(true);
+                        }}
+                        className="flex items-center gap-1 px-2.5 py-1.5 text-xs bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/50 rounded-lg text-amber-200 font-medium cursor-pointer"
+                      >
+                        <Swords className="w-3.5 h-3.5" />
+                        <span>Catálogo Homologado</span>
+                      </button>
 
                       <div className="flex items-center gap-1">
                         {MINI_COLORS.map((c) => (
@@ -4872,11 +4356,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
                           onClick={handlePlayerCreateOwnCharacter}
                           className="px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-stone-950 rounded-lg cursor-pointer"
                         >
-                          {playerCreating
-                            ? 'Criando...'
-                            : playerTokenMode === 'tazo'
-                            ? 'Criar Tazo & Abrir Ficha'
-                            : 'Colocar na Mesa & Abrir Ficha'}
+                          {playerCreating ? 'Criando...' : 'Colocar na Mesa & Abrir Ficha'}
                         </button>
                       </div>
                     </div>
@@ -5603,7 +5083,10 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
       )}
       {showQuickHelpModal && (
         <div
-          className="dw-backdrop fixed inset-0 z-[130] flex items-center justify-center p-2 sm:p-4"
+          className="dw-backdrop pointer-events-auto fixed inset-0 z-[250] flex items-center justify-center p-2 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Guia de Controles"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setShowQuickHelpModal(false);
           }}
@@ -5623,10 +5106,12 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div className="rounded-xl border border-stone-800 bg-[#0b0e14] p-3 space-y-1">
-                <p className="font-semibold text-amber-200">🎥 Câmera</p>
-                <p className="text-stone-300">• <strong>Botão direito + arrastar:</strong> girar câmera</p>
-                <p className="text-stone-300">• <strong>Scroll:</strong> aproximar / afastar zoom</p>
-                <p className="text-stone-300">• <strong>Botão Ombro:</strong> visão 3ª pessoa seguindo seu herói</p>
+                <p className="font-semibold text-amber-200">🎥 Câmera & Exploração</p>
+                <p className="text-stone-300">• <strong>WASD + Shift:</strong> andar e correr no Modo Jogar</p>
+                <p className="text-stone-300">• <strong>V:</strong> alternar câmera Ombro ↔ 1ª Pessoa</p>
+                <p className="text-stone-300">• <strong>1–8:</strong> usar armas, magias e consumíveis da Hotbar</p>
+                <p className="text-stone-300">• <strong>Esc:</strong> abrir Menu do Jogo e ajustar volume de ambiente, música, efeitos e vozes</p>
+                <p className="text-stone-300">• <strong>I / R / H / Enter:</strong> Bolsa · Sacar armas · Menu · Interagir</p>
               </div>
               <div className="rounded-xl border border-amber-800/50 bg-[#0b0e14] p-3 space-y-1">
                 <p className="font-semibold text-violet-200">Magias no Modo Game</p>
@@ -6690,7 +6175,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
 
       {showCatalogModal && typeof document !== 'undefined' && createPortal((() => {
         void catalogRevision;
-        const driveById: Record<string, GoogleDriveAssetItem> = {};
         const fullCatalog = [...getEffectiveCatalog()];
         const effectiveCatalog =
           catalogMode === 'player-character'
@@ -6740,11 +6224,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
                 <div className="min-w-0 flex-1">
                   <h2 className="font-display text-sm font-bold uppercase tracking-[0.1em] text-[#f6e6be] truncate">
                     {catalogMode === 'player-character'
-                      ? 'Escolher Personagem'
-                      : 'Catálogo 3D — Cenários, Heróis & Monstros'}
+                      ? 'Escolher Personagem — Catálogo Homologado'
+                      : 'Catálogo 3D Homologado — Cenários, Heróis & Monstros'}
                   </h2>
                   <p className="text-[11px] text-[#b8ad97]">
-                    {filteredCatalog.length} modelo(s) · Clique para inspecionar em 3D
+                    {filteredCatalog.length} modelo(s) homologado(s) · Clique para inspecionar em 3D
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
@@ -6858,7 +6342,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                       {filteredCatalog.map((item) => {
                         const isPreviewed = previewItem?.id === item.id;
-                        const image = item.id.startsWith('gdrive:') ? undefined : getCatalogPreviewUrl(item);
+                        const image = getCatalogPreviewUrl(item);
                         return (
                           <button
                             key={item.id}
@@ -6902,48 +6386,7 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
                   {previewItem && (
                     <>
                       <div className="w-full flex flex-col items-center gap-2.5">
-                        {previewItem.id.startsWith('gdrive:') ? (
-                          driveAssetCache[previewItem.id.slice(7)] ? (
-                            <ModelPreview3D
-                              format={driveAssetCache[previewItem.id.slice(7)].format}
-                              assetId={driveAssetCache[previewItem.id.slice(7)].assetId}
-                              footprint={previewItem.footprint}
-                              scaleMultiplier={previewItem.scaleMultiplier}
-                              fixZUp={false}
-                              showBase={true}
-                              baseStyle="rune"
-                              finish="original"
-                              color={previewItem.color}
-                              isPropOnly={false}
-                              label={previewItem.name}
-                              sizePx={230}
-                            />
-                          ) : (
-                            <div className="w-full h-[230px] rounded-xl border border-emerald-500/30 bg-emerald-950/20 flex flex-col items-center justify-center gap-2.5 p-4 text-center">
-                              <FolderDown className="w-8 h-8 text-emerald-400" />
-                              <div className="text-xs font-bold text-emerald-200">{previewItem.name}</div>
-                              <button
-                                type="button"
-                                disabled={Boolean(loadingDriveAssetId)}
-                                onClick={async () => {
-                                  const driveItem = driveById[previewItem.id];
-                                  if (!driveItem) return;
-                                  setLoadingDriveAssetId(driveItem.id);
-                                  try {
-                                    await downloadDriveAssetToStorage(driveItem);
-                                  } catch (err) {
-                                    showToast(err instanceof Error ? err.message : 'Erro ao carregar preview do Drive.');
-                                  } finally {
-                                    setLoadingDriveAssetId(null);
-                                  }
-                                }}
-                                className="px-3 py-1.5 text-[11px] font-semibold bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white rounded-lg cursor-pointer"
-                              >
-                                {loadingDriveAssetId === previewItem.id.slice(7) ? 'Carregando 3D...' : 'Visualizar em 3D'}
-                              </button>
-                            </div>
-                          )
-                        ) : previewItem.previewUrl ? (
+                        {previewItem.previewUrl ? (
                           <img src={previewItem.previewUrl} alt={previewItem.name} width={180} height={220} className="rounded-lg mx-auto" />
                         ) : (
                           <ModelPreview3D
@@ -7069,78 +6512,11 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
                       </div>
 
                       <div className="w-full flex flex-col gap-2 pt-2 border-t border-stone-800">
-                        {previewItem.id.startsWith('gdrive:') ? (
-                          catalogMode === 'player-character' ? (
-                            <button
-                              type="button"
-                              disabled={Boolean(loadingDriveAssetId)}
-                              onClick={async () => {
-                                const driveItem = driveById[previewItem.id];
-                                if (!driveItem) return;
-                                setLoadingDriveAssetId(driveItem.id);
-                                try {
-                                  const { assetId, name } = await downloadDriveAssetToStorage(driveItem);
-                                  const buf = await fetchAssetBuffer(assetId);
-                                  const file = new File([buf], name, { type: 'model/gltf-binary' });
-                                  setPlayerCustomFile(file);
-                                  setPlayerTokenMode('3d');
-                                  setShowCatalogModal(false);
-                                  showToast(`"${previewItem.name}" escolhido para seu personagem.`);
-                                } catch (err) {
-                                  showToast(err instanceof Error ? err.message : 'Erro ao baixar do Google Drive.');
-                                } finally {
-                                  setLoadingDriveAssetId(null);
-                                }
-                              }}
-                              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg cursor-pointer"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>{loadingDriveAssetId === previewItem.id.slice(7) ? 'Baixando do Drive...' : 'Escolher para meu personagem'}</span>
-                            </button>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                disabled={Boolean(loadingDriveAssetId)}
-                                onClick={() => {
-                                  const driveItem = driveById[previewItem.id];
-                                  if (driveItem) {
-                                    void spawnDriveCatalogAsset(
-                                      driveItem,
-                                      previewItem.name,
-                                      'original',
-                                      previewItem.category === 'monster'
-                                    );
-                                  }
-                                }}
-                                className="dw-btn-primary w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs disabled:opacity-50 cursor-pointer"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>{loadingDriveAssetId === previewItem.id.slice(7) ? 'Baixando do Drive...' : 'Colocar na Mesa'}</span>
-                              </button>
-                              {selectedMini && (
-                                <button
-                                  type="button"
-                                  disabled={Boolean(loadingDriveAssetId)}
-                                  onClick={() => {
-                                    const driveItem = driveById[previewItem.id];
-                                    if (driveItem) void applyDriveCatalogAssetToSelected(driveItem, previewItem.name, 'original');
-                                  }}
-                                  className="dw-btn w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs disabled:opacity-50 cursor-pointer"
-                                >
-                                  <Check className="w-3.5 h-3.5" />
-                                  <span>Aplicar em "{selectedMini.name}"</span>
-                                </button>
-                              )}
-                            </>
-                          )
-                        ) : catalogMode === 'player-character' ? (
+                        {catalogMode === 'player-character' ? (
                           <button
                             type="button"
                             onClick={() => {
                               setPlayerHeroAssetId(previewItem.id);
-                              setPlayerCustomFile(null);
-                              setPlayerTokenMode('3d');
                               setShowCatalogModal(false);
                               showToast(`Miniatura "${previewItem.title}" escolhida para seu personagem.`);
                             }}
@@ -7276,35 +6652,6 @@ export const TabletopHUD: React.FC<TabletopHUDProps> = React.memo(({
             showToast('Armadura e armas atualizadas na mesa 3D!');
           }}
           onClose={() => setModularCustomizerMiniId(null)}
-        />
-      )}
-
-      {rigMapperMiniId && roomState?.miniatures[rigMapperMiniId] && (
-        <RigMapperModal
-          mini={roomState.miniatures[rigMapperMiniId]}
-          onSave={(patch) => {
-            const target = roomState.miniatures[rigMapperMiniId];
-            onUpdateMini(rigMapperMiniId, patch);
-            // Persiste tambem como padrao homologado do catalogo e aplica em todas
-            // as copias desse mesmo personagem que ja estejam no tabuleiro!
-            if (target?.assetId?.startsWith('cat:')) {
-              const catId = target.assetId.slice(4);
-              saveCatalogOverride(catId, {
-                ...(patch.rigConfig !== undefined ? { rigConfig: patch.rigConfig } : {}),
-                ...(patch.autoRig !== undefined ? { autoRig: patch.autoRig } : {}),
-                ...(patch.modelRotX !== undefined ? { modelRotX: patch.modelRotX } : {}),
-                ...(patch.modelRotY !== undefined ? { modelRotY: patch.modelRotY } : {}),
-                ...(patch.modelRotZ !== undefined ? { modelRotZ: patch.modelRotZ } : {}),
-                ...(patch.fixZUp !== undefined ? { fixZUp: patch.fixZUp } : {}),
-              });
-              for (const other of Object.values(roomState.miniatures || {})) {
-                if (other.id !== target.id && !other.isPropOnly && other.assetId === target.assetId) {
-                  onUpdateMini(other.id, patch);
-                }
-              }
-            }
-          }}
-          onClose={() => setRigMapperMiniId(null)}
         />
       )}
     </>

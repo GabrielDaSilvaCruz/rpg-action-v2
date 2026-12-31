@@ -115,8 +115,13 @@ export function disposeMiningRock(root?: T.Object3D) {
   rocks.delete(root);
 }
 
-export function syncMiningRock(root: T.Object3D, station: AdventureStationData, material: T.Material,
-  debris: ReturnType<typeof createRockDebris>) {
+export function syncMiningRock(
+  root: T.Object3D,
+  station: AdventureStationData,
+  material: T.Material,
+  debris: ReturnType<typeof createRockDebris>,
+  onImpact?: (hit: { x: number; y: number; z: number; stage: number; broken: boolean }) => void
+) {
   const stage = rockStage(station,Date.now());
   let state = rocks.get(root);
   const first = !state;
@@ -155,7 +160,10 @@ export function syncMiningRock(root: T.Object3D, station: AdventureStationData, 
       if (face && state.stage < GATHER.hits) fracture(state,face);
     }
   } else state.stage = stage;
-  if (face && live) debris.burst(face,stage);
+  if (face && live) {
+    debris.burst(face,stage);
+    onImpact?.({ x: face.impact.x, y: face.impact.y, z: face.impact.z, stage, broken });
+  }
   if (broken) {
     reset(state);
     state.stage = stage;
